@@ -1203,6 +1203,12 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "devtools-relay",
         FamilyAnswer::NotApplicable("this host ships no devtools relay endpoint"),
     ),
+    (
+        "diff/keptMember",
+        FamilyAnswer::Pending(
+            "the structural diff has no kept members to compare until this host keeps them (WIRE_FORMAT 15.8)",
+        ),
+    ),
     ("diff/treeDiff", FamilyAnswer::Covered),
     ("elicitation-answer-accept", FamilyAnswer::Covered),
     ("elicitation-answer-reject", FamilyAnswer::Covered),
@@ -1221,6 +1227,12 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "grid-window-writer",
         FamilyAnswer::NotApplicable(
             "this host renders a grid as inert HTML and leaves event-to-store wiring to the app, so no viewport of its, server or wasm32 client, measures a viewport or writes a window descriptor",
+        ),
+    ),
+    (
+        "kept-member",
+        FamilyAnswer::Pending(
+            "the codec drops an undeclared member on re-encode; keeping it (WIRE_FORMAT 15.8, the ruling of 2026-11-28) is this host's own adoption, not yet made",
         ),
     ),
     (
