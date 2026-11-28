@@ -2351,3 +2351,284 @@ fn corpus_validate_vectors_raise_the_expected_findings() {
         "no validate vector exercises a code this host implements, so the leg asserts nothing"
     );
 }
+
+// ─── kept-member/ and diff/keptMember — keeping an undeclared member (§15.8) ──
+//
+// The ruling of 2026-11-28 (the reference host's D45): a member an object's shape
+// does not declare is kept on re-encode, at its ordinal place, as a canonical
+// value, unless its value holds a null. Each section of
+// `kept-member/kept-member-vectors.json` is run here, and the diff pairs of
+// `diff/kept-member-goldens.json`. The vectors are the oracle: every byte string
+// in them is compared as it stands.
+
+fn kept_vectors() -> JVal {
+    let corpus = common::corpus_root();
+    let raw = read_fixture(&corpus, "kept-member/kept-member-vectors.json");
+    parse(&raw).expect("kept-member-vectors.json parses")
+}
+
+fn kept_section<'a>(doc: &'a JVal, key: &str) -> &'a [JVal] {
+    match doc.field(key) {
+        Some(JVal::Arr(v)) if !v.is_empty() => v,
+        other => panic!("kept-member-vectors.json: section `{key}` is missing or empty: {other:?}"),
+    }
+}
+
+/// Every vector of a section that fails, as `id: why`. An empty list is the pass.
+fn kept_report(section: &str, failures: &[String]) {
+    assert!(
+        failures.is_empty(),
+        "kept-member `{section}`: {} vector(s) fail:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn kept_member_decode_vectors_re_encode_canonically() {
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    for v in kept_section(&doc, "decode") {
+        let id = str_field(v, "id").expect("a decode vector carries an id");
+        let input = str_field(v, "input").expect("a decode vector carries an input");
+        let want = str_field(v, "canonical").expect("a decode vector carries its canonical bytes");
+        match decode_node(&input) {
+            Ok(n) => {
+                let got = encode_node(&n);
+                if got != want {
+                    failures.push(format!("{id}: got {got}"));
+                }
+            }
+            Err(e) => failures.push(format!("{id}: refused {e:?}")),
+        }
+    }
+    kept_report("decode", &failures);
+}
+
+#[test]
+fn kept_member_op_vectors_re_encode_canonically() {
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    for v in kept_section(&doc, "ops") {
+        let id = str_field(v, "id").expect("an ops vector carries an id");
+        let input = str_field(v, "input").expect("an ops vector carries an input");
+        let want = str_field(v, "canonical").expect("an ops vector carries its canonical bytes");
+        match decode_op(&input) {
+            Ok(op) => {
+                let got = encode_op(&op);
+                if got != want {
+                    failures.push(format!("{id}: got {got}"));
+                }
+            }
+            Err(e) => failures.push(format!("{id}: refused {e:?}")),
+        }
+    }
+    kept_report("ops", &failures);
+}
+
+#[test]
+fn kept_member_apply_vectors_follow_the_object_local_rule() {
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    for v in kept_section(&doc, "apply") {
+        let id = str_field(v, "id").expect("an apply vector carries an id");
+        let tree = decode_node(&str_field(v, "tree").expect("an apply vector carries a tree"))
+            .unwrap_or_else(|e| panic!("{id}: the tree does not decode: {e:?}"));
+        let op = decode_op(&str_field(v, "op").expect("an apply vector carries an op"))
+            .unwrap_or_else(|e| panic!("{id}: the op does not decode: {e:?}"));
+        let expected = v
+            .field("expected")
+            .expect("an apply vector carries `expected`");
+        let verdict = str_field(expected, "verdict").expect("`expected` carries a verdict");
+        match (verdict.as_str(), fuaran_rs::ops::apply(&tree, &op)) {
+            ("accept", Ok(out)) => {
+                let want = str_field(expected, "tree").expect("an accept names its tree");
+                let got = encode_node(&out.new_tree);
+                if got != want {
+                    failures.push(format!("{id}: got {got}"));
+                }
+            }
+            ("reject", Err(e)) => {
+                let want = str_field(expected, "code").expect("a reject names its code");
+                if e.code.as_str() != want {
+                    failures.push(format!("{id}: refused {} (want {want})", e.code.as_str()));
+                }
+            }
+            (verdict, Ok(out)) => failures.push(format!(
+                "{id}: applied to {} (want {verdict})",
+                encode_node(&out.new_tree)
+            )),
+            (verdict, Err(e)) => failures.push(format!("{id}: refused {e:?} (want {verdict})")),
+        }
+    }
+    kept_report("apply", &failures);
+}
+
+/// The §23 policies this host's decoder offers. It offers none narrower than
+/// admit-all (`decode-policy` is declared not applicable above), so a vector
+/// naming another policy is one this host cannot run. The day a policy lands
+/// here this list grows, and its refusal vectors are then demanded.
+const KEPT_POLICIES_OFFERED: &[&str] = &["admit-all"];
+
+#[test]
+fn kept_member_policy_vectors_keep_under_admit_all() {
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for v in kept_section(&doc, "policy") {
+        let id = str_field(v, "id").expect("a policy vector carries an id");
+        let policy = str_field(v, "policy").expect("a policy vector names its policy");
+        if !KEPT_POLICIES_OFFERED.contains(&policy.as_str()) {
+            let declared = HOST_CORPUS_FAMILIES
+                .iter()
+                .find(|(f, _)| *f == "decode-policy")
+                .map(|(_, a)| *a);
+            assert!(
+                matches!(declared, Some(FamilyAnswer::NotApplicable(_))),
+                "{id}: names the policy `{policy}`, which this host does not offer, yet \
+                 decode-policy is no longer declared not applicable: a host with a §23 policy \
+                 must run the kept-member refusal vectors"
+            );
+            continue;
+        }
+        ran += 1;
+        let input = str_field(v, "input").expect("a policy vector carries an input");
+        let outcome = str_field(v, "outcome").expect("a policy vector names its outcome");
+        match (outcome.as_str(), decode_node(&input)) {
+            ("admit", Ok(n)) => {
+                let want = str_field(v, "canonical").expect("an admit names its canonical bytes");
+                let got = encode_node(&n);
+                if got != want {
+                    failures.push(format!("{id}: got {got}"));
+                }
+            }
+            (outcome, r) => failures.push(format!("{id}: {r:?} (want {outcome})")),
+        }
+    }
+    assert!(
+        ran > 0,
+        "no kept-member policy vector names a policy this host offers"
+    );
+    kept_report("policy", &failures);
+}
+
+#[test]
+fn kept_member_enumerated_refusals_stay_refusals() {
+    let corpus = common::corpus_root();
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    for v in kept_section(&doc, "reject") {
+        let id = str_field(v, "id").expect("a reject vector carries an id");
+        let rel = str_field(v, "document").expect("a reject vector names its document");
+        let input = read_fixture(&corpus.join("kept-member"), &rel);
+        let code = str_field(v, "expectedErrorCode").expect("a reject vector names its code");
+        let path = str_field(v, "expectedPath").expect("a reject vector names its path");
+        let result = match str_field(v, "decoder").as_deref() {
+            Some("op") => decode_op(&input).map(|_| ()),
+            _ => decode_node(&input).map(|_| ()),
+        };
+        match result {
+            Err(e) if e.code.as_str() == code && path_extends(&e.path, &path) => {}
+            Err(e) => failures.push(format!("{id}: refused {} at {}", e.code.as_str(), e.path)),
+            Ok(()) => failures.push(format!("{id}: decoded (want {code} at {path})")),
+        }
+    }
+    kept_report("reject", &failures);
+}
+
+/// The code §15.8 names for a kept member's warning.
+const KEPT_MEMBER_CODE: &str = "FUARAN175";
+
+/// The member path a FUARAN175 finding's message names. The vocabulary's message
+/// shape is `node '<nodeId>' carries '<path>', ...`, and a finding carries no
+/// separate path member.
+fn kept_finding_path(message: &str) -> Option<String> {
+    let rest = message.split_once(" carries '")?.1;
+    Some(rest.split_once('\'')?.0.to_string())
+}
+
+#[test]
+fn kept_member_validate_vectors_warn_once_per_kept_member() {
+    let doc = kept_vectors();
+    let mut failures = Vec::new();
+    for v in kept_section(&doc, "validate") {
+        let id = str_field(v, "id").expect("a validate vector carries an id");
+        let tree = decode_node(&str_field(v, "input").expect("a validate vector carries an input"))
+            .unwrap_or_else(|e| panic!("{id}: the input does not decode: {e:?}"));
+        let mut got: Vec<(String, String, String)> = fuaran_rs::validator::validate(&tree)
+            .into_iter()
+            .filter(|f| f.code == KEPT_MEMBER_CODE)
+            .map(|f| {
+                (
+                    format!("{:?}", f.severity),
+                    f.node_id.clone(),
+                    kept_finding_path(&f.message).unwrap_or_default(),
+                )
+            })
+            .collect();
+        let Some(JVal::Arr(expected)) = v.field("expected") else {
+            panic!("{id}: no `expected` array");
+        };
+        let mut want: Vec<(String, String, String)> = expected
+            .iter()
+            .map(|e| {
+                (
+                    str_field(e, "severity").expect("an expected finding carries a severity"),
+                    str_field(e, "nodeId").expect("an expected finding carries a node id"),
+                    str_field(e, "path").expect("an expected finding carries a path"),
+                )
+            })
+            .collect();
+        got.sort();
+        want.sort();
+        if got != want {
+            failures.push(format!("{id}: got {got:?}, want {want:?}"));
+        }
+    }
+    kept_report("validate", &failures);
+}
+
+#[test]
+fn kept_member_diff_goldens_take_their_floors() {
+    use fuaran_rs::canonical::render_canonical;
+    let corpus = common::corpus_root();
+    let raw = read_fixture(&corpus, "diff/kept-member-goldens.json");
+    let doc = parse(&raw).expect("diff/kept-member-goldens.json parses");
+    let Some(JVal::Arr(pairs)) = doc.field("goldens") else {
+        panic!("diff/kept-member-goldens.json carries no `goldens` array");
+    };
+    assert!(!pairs.is_empty(), "diff/keptMember is empty");
+    let mut failures = Vec::new();
+    for p in pairs {
+        let id = str_field(p, "id").expect("a diff pair carries an id");
+        let node = |k: &str| {
+            decode_node(&render_canonical(p.field(k).expect("a diff pair side")))
+                .unwrap_or_else(|e| panic!("{id}.{k} does not decode: {e:?}"))
+        };
+        let (before, after) = (node("before"), node("after"));
+        let want: Vec<String> = match p.field("ops") {
+            Some(JVal::Arr(ops)) => ops.iter().map(render_canonical).collect(),
+            other => panic!("{id}: no `ops` array: {other:?}"),
+        };
+        let script = fuaran_rs::diff::diff(&before, &after);
+        let got: Vec<String> = script.iter().map(encode_op).collect();
+        if got != want {
+            failures.push(format!("{id}: diff gave {got:?}"));
+            continue;
+        }
+        let mut tree = before.clone();
+        for op in &script {
+            match fuaran_rs::ops::apply(&tree, op) {
+                Ok(out) => tree = out.new_tree,
+                Err(e) => {
+                    failures.push(format!("{id}: the script does not apply: {e:?}"));
+                    break;
+                }
+            }
+        }
+        if encode_node(&tree) != encode_node(&after) {
+            failures.push(format!("{id}: apply(diff) gave {}", encode_node(&tree)));
+        }
+    }
+    kept_report("diff/keptMember", &failures);
+}
