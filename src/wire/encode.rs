@@ -1181,9 +1181,13 @@ pub(super) fn encode_op_kept(k: &KeptOp) -> String {
 
 /// `json` (canonical, as this encoder wrote it) with each kept member added to
 /// the object it was read from. Re-rendering canonical JSON is a fixed point, so
-/// only the kept members move the bytes. A member whose object is not in `json`
-/// (a lenient input whose shape the encoder normalised) has no place to be
-/// written, and one whose name the object already carries is the object's own.
+/// only the kept members move the bytes. An object the encoder omitted because
+/// every member it declares is at its default (an empty `state`, a default
+/// `style`) is written again to hold its kept members, as a host declaring them
+/// writes it. A member whose place is not an object path in `json` (a lenient
+/// input whose shape the encoder normalised, a map read as a list) has no place
+/// to be written, and one whose name its object already carries is the object's
+/// own.
 fn with_kept(kept: &KeptMembers, json: String) -> String {
     if kept.is_empty() {
         return json;
@@ -1207,10 +1211,20 @@ fn object_at<'a>(v: &'a mut JVal, at: &[KeptStep]) -> Option<&'a mut JVal> {
     };
     let next = match (v, step) {
         (JVal::Obj(fields), KeptStep::Key(k)) => {
-            fields.iter_mut().find(|(n, _)| n == k).map(|(_, x)| x)
+            let i = match fields.iter().position(|(n, _)| n == k) {
+                Some(i) => i,
+                // Recreated only where every step left names a member, so a
+                // place that cannot be reached never leaves an empty object.
+                None if rest.iter().all(|s| matches!(s, KeptStep::Key(_))) => {
+                    fields.push((k.clone(), JVal::Obj(Vec::new())));
+                    fields.len() - 1
+                }
+                None => return None,
+            };
+            &mut fields[i].1
         }
-        (JVal::Arr(items), KeptStep::Index(i)) => items.get_mut(*i),
-        _ => None,
-    }?;
+        (JVal::Arr(items), KeptStep::Index(i)) => items.get_mut(*i)?,
+        _ => return None,
+    };
     object_at(next, rest)
 }

@@ -1760,6 +1760,14 @@ fn codec_owner<'a>(
 }
 
 type HookUse = std::collections::BTreeSet<(String, String)>;
+/// A `HOST_SLOTS` entry: `(owner, field, encode hook, decode hook, reason)`.
+type HostSlot = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 type OwnerUse = std::collections::BTreeSet<String>;
 type FieldHook = (&'static str, &'static str, &'static str, Hook, &'static str);
 type OwnerHook = (&'static str, &'static str, Hook, &'static str);
@@ -1816,19 +1824,7 @@ struct Emit {
 
 /// The `HOST_SLOTS` entry for a host-only field this host carries, with the
 /// members its `FIELDS` entry gives it.
-fn host_slot<'a>(
-    o: &'a CodecOwner,
-    i: usize,
-) -> Option<(
-    &'static (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ),
-    &'a [Member],
-)> {
+fn host_slot<'a>(o: &'a CodecOwner, i: usize) -> Option<(&'static HostSlot, &'a [Member])> {
     let fd = o.fields[i];
     if fd.optionality != "hostOnly" {
         return None;

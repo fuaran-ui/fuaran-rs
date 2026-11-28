@@ -1190,30 +1190,43 @@ fn wire_key(name: &str) -> String {
     }
 }
 
-/// The member an op writes whole: the target node, the member's place inside
-/// the node, and where the op's own JSON holds the value it writes (`None` for
-/// an `UpdateProp`, whose value is a payload judged against the written member).
-fn written(op: &TreeOp) -> Option<(&str, Vec<KeptStep>, Option<Vec<KeptStep>>)> {
+/// The member an op writes whole.
+struct Written<'a> {
+    /// The node the op writes.
+    target: &'a str,
+    /// The member's place inside the node.
+    place: Vec<KeptStep>,
+    /// Where the op's own JSON holds the value it writes; `None` for an
+    /// `UpdateProp`, whose value is a payload judged against the written member.
+    from_op: Option<Vec<KeptStep>>,
+}
+
+fn written(op: &TreeOp) -> Option<Written<'_>> {
     let key = |k: &str| KeptStep::Key(k.to_string());
+    let w = |target, place, from_op| Written {
+        target,
+        place,
+        from_op,
+    };
     match op {
         TreeOp::EditNode { target, .. } => {
-            Some((target, vec![key("kind")], Some(vec![key("newKind")])))
+            Some(w(target, vec![key("kind")], Some(vec![key("newKind")])))
         }
-        TreeOp::UpdateAccessibility { target, .. } => Some((
+        TreeOp::UpdateAccessibility { target, .. } => Some(w(
             target,
             vec![key("accessibility")],
             Some(vec![key("accessibility")]),
         )),
         TreeOp::UpdateStyle { target, .. } => {
-            Some((target, vec![key("style")], Some(vec![key("style")])))
+            Some(w(target, vec![key("style")], Some(vec![key("style")])))
         }
         TreeOp::UpdateTooltip { target, .. } => {
-            Some((target, vec![key("tooltip")], Some(vec![key("tooltip")])))
+            Some(w(target, vec![key("tooltip")], Some(vec![key("tooltip")])))
         }
         TreeOp::UpdateState { target, .. } => {
-            Some((target, vec![key("state")], Some(vec![key("state")])))
+            Some(w(target, vec![key("state")], Some(vec![key("state")])))
         }
-        TreeOp::ReplaceBinding { target, slot, .. } => Some((
+        TreeOp::ReplaceBinding { target, slot, .. } => Some(w(
             target,
             vec![key("kind"), KeptStep::Key(wire_key(slot))],
             Some(vec![key("binding")]),
@@ -1226,7 +1239,7 @@ fn written(op: &TreeOp) -> Option<(&str, Vec<KeptStep>, Option<Vec<KeptStep>>)> 
                     place.push(KeptStep::Index(i));
                 }
             }
-            Some((target, place, None))
+            Some(w(target, place, None))
         }
         TreeOp::PatchStyle { .. }
         | TreeOp::InsertChild { .. }
@@ -1255,7 +1268,12 @@ fn apply_one_kept(
         _ => (apply_one(op, kept, root, telem), None),
     };
     let mut tree = result?;
-    if let Some((target, place, from_op)) = written(op) {
+    if let Some(Written {
+        target,
+        place,
+        from_op,
+    }) = written(op)
+    {
         let incoming = match (carried, from_op) {
             (Some(k), _) => k,
             (None, Some(at)) => kept.under(&at),
