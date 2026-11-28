@@ -479,6 +479,13 @@ impl KeptMembers {
         m.at.len() >= prefix.len() && m.at[..prefix.len()] == *prefix
     }
 
+    /// The kept members `value` carries, measured by running `decode` (which
+    /// decodes `value` into the member it is written to) with the decoder's read
+    /// log kept: what the decode did not read of a shaped object is undeclared.
+    pub(crate) fn of_value<T>(value: &JVal, decode: impl FnOnce() -> T) -> (T, KeptMembers) {
+        super::decode::kept_of_value(value, decode)
+    }
+
     /// The members at or under `prefix`, re-rooted at it.
     pub(crate) fn under(&self, prefix: &[KeptStep]) -> KeptMembers {
         KeptMembers(

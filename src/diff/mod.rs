@@ -20,9 +20,16 @@
 //! then recursed as usual. Every host's diff records these edits as the same ops,
 //! so two restyles of different fields of one node carry disjoint field sets
 //! wherever they were recorded.
+//!
+//! Kept members (WIRE_FORMAT §15.8, Phase 2883) are in the canonical encoding,
+//! so they are in every comparison here. No op names one, so a change confined to
+//! them has no field-level op: inside the kind it takes the `EditNode` floor, the
+//! op's slot carrying the new kind's kept members ([`diff_kept`]); on the node
+//! envelope it takes the whole-node floor above, `RemoveNode` then `InsertChild`
+//! at the node's seat, or `ReplaceRoot` at the root.
 
 use crate::ops::children::{ordered_list, ordered_list_mut};
-use crate::wire::{Node, SemanticStyle, StyleDelta, TreeOp, encode_node};
+use crate::wire::{KeptOp, KeptStep, Node, SemanticStyle, StyleDelta, TreeOp, encode_node};
 
 // The structural (positional, layout) children of a node — the resizable list a
 // recursion or an `InsertChild`/`RemoveNode` addresses. `None` for kinds whose
@@ -115,7 +122,7 @@ fn trait_edits(a: &Node, b: &Node) -> Vec<TreeOp> {
 /// parent's full ordered child id list. The id list is needed because 0.4.0's
 /// `InsertChild` APPENDS — a re-inserted node lands last, so unless the seat was
 /// already last the original order has to be restated.
-fn diff_node(a: &Node, b: &Node, parent: Option<(&str, usize, &[String])>, ops: &mut Vec<TreeOp>) {
+fn diff_node(a: &Node, b: &Node, parent: Option<(&str, usize, &[String])>, ops: &mut Vec<KeptOp>) {
     if encode_node(a) == encode_node(b) {
         return; // identical subtree — nothing to do
     }
@@ -126,11 +133,34 @@ fn diff_node(a: &Node, b: &Node, parent: Option<(&str, usize, &[String])>, ops: 
         tooltip: b.tooltip.clone(),
         ..a.clone()
     };
-    let mut edits: Vec<TreeOp> = style_edit(&a.id, &a.style, &b.style).into_iter().collect();
-    edits.extend(trait_edits(a, b));
+    let edits: Vec<KeptOp> = style_edit(&a.id, &a.style, &b.style)
+        .into_iter()
+        .chain(trait_edits(a, b))
+        .map(KeptOp::from)
+        .collect();
     if encode_node(&faceted) == encode_node(b) {
         ops.extend(edits); // the facets are the only difference
         return;
+    }
+    // A change confined to the kind's kept members: the `EditNode` floor, its
+    // slot carrying `b`'s kind members (WIRE_FORMAT §15.8).
+    let kind = [KeptStep::Key("kind".to_string())];
+    let b_kind_kept = b.kept_members.under(&kind);
+    if faceted.kept_members.under(&kind) != b_kind_kept {
+        let mut with_b_kind = faceted.clone();
+        with_b_kind.kept_members = faceted.kept_members.replaced_under(&kind, &b_kind_kept);
+        if encode_node(&with_b_kind) == encode_node(b) {
+            ops.extend(edits);
+            let new_kind = [KeptStep::Key("newKind".to_string())];
+            ops.push(KeptOp::with_kept(
+                TreeOp::EditNode {
+                    target: b.id.clone(),
+                    new_kind: b.kind.clone(),
+                },
+                b_kind_kept.rooted_at(&new_kind),
+            ));
+            return;
+        }
     }
     let recurse = match (structural_children(a), structural_children(b)) {
         (Some(ak), Some(bk)) => own_content_same(&faceted, b) && child_ids(ak) == child_ids(bk),
@@ -146,24 +176,33 @@ fn diff_node(a: &Node, b: &Node, parent: Option<(&str, usize, &[String])>, ops: 
         }
     } else {
         match parent {
-            None => ops.push(TreeOp::ReplaceRoot { node: b.clone() }),
+            None => ops.push(TreeOp::ReplaceRoot { node: b.clone() }.into()),
             Some((parent_id, position, sibling_ids)) => {
                 // Remove the old node and re-insert it (same id, so no
                 // duplicate-id collision). InsertChild appends, so unless the
                 // seat was already last, restate the parent's order — an exact
                 // permutation, since remove+insert leaves the id SET unchanged.
-                ops.push(TreeOp::RemoveNode {
-                    target: a.id.clone(),
-                });
-                ops.push(TreeOp::InsertChild {
-                    parent_id: parent_id.to_string(),
-                    child: b.clone(),
-                });
-                if position + 1 != sibling_ids.len() {
-                    ops.push(TreeOp::ReorderChildren {
+                ops.push(
+                    TreeOp::RemoveNode {
+                        target: a.id.clone(),
+                    }
+                    .into(),
+                );
+                ops.push(
+                    TreeOp::InsertChild {
                         parent_id: parent_id.to_string(),
-                        new_order: sibling_ids.to_vec(),
-                    });
+                        child: b.clone(),
+                    }
+                    .into(),
+                );
+                if position + 1 != sibling_ids.len() {
+                    ops.push(
+                        TreeOp::ReorderChildren {
+                            parent_id: parent_id.to_string(),
+                            new_order: sibling_ids.to_vec(),
+                        }
+                        .into(),
+                    );
                 }
             }
         }
@@ -173,13 +212,28 @@ fn diff_node(a: &Node, b: &Node, parent: Option<(&str, usize, &[String])>, ops: 
 /// Derive the `TreeOp` script transforming `before` into `after`. Empty when the
 /// trees are identical. When their roots have different ids the whole tree is
 /// replaced (`ReplaceRoot`); otherwise the diff localises to the changed nodes.
-/// Guarantee: `apply(diff(before, after), before) == after`.
+/// Guarantee: `apply(diff(before, after), before) == after`, up to the kept
+/// members an `EditNode` brings, which [`diff_kept`] keeps.
 pub fn diff(before: &Node, after: &Node) -> Vec<TreeOp> {
+    diff_kept(before, after)
+        .into_iter()
+        .map(KeptOp::into_op)
+        .collect()
+}
+
+/// [`diff`] with each op's own kept members (WIRE_FORMAT §15.8): folding the
+/// script through `ops::apply_kept` against `before` reconstructs `after`, kept
+/// members included. A change confined to the kind's kept members takes the
+/// `EditNode` floor, its slot carrying the new kind's.
+pub fn diff_kept(before: &Node, after: &Node) -> Vec<KeptOp> {
     let mut ops = Vec::new();
     if before.id != after.id {
-        ops.push(TreeOp::ReplaceRoot {
-            node: after.clone(),
-        });
+        ops.push(
+            TreeOp::ReplaceRoot {
+                node: after.clone(),
+            }
+            .into(),
+        );
         return ops;
     }
     diff_node(before, after, None, &mut ops);

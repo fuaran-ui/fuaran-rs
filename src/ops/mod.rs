@@ -28,7 +28,7 @@ use self::children::Reach;
 use crate::canonical::{JVal, ordinal_cmp};
 use crate::limits::{MAX_NODE_DEPTH, MAX_NODES};
 use crate::wire::coerce;
-use crate::wire::{Accessibility, Binding, Node, NodeKind, TreeOp};
+use crate::wire::{Accessibility, Binding, KeptMembers, KeptOp, KeptStep, Node, NodeKind, TreeOp};
 
 // ─── Error + result surface ──────────────────────────────────────────────────
 
@@ -1169,7 +1169,111 @@ fn set_kind(root: &Node, target: &str, kind: NodeKind) -> Option<Node> {
     Some(new_tree)
 }
 
-fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) -> AResult<Node> {
+// ─── Kept members (WIRE_FORMAT §15.8, Phase 2883) ────────────────────────────
+//
+// No op writes or names a kept member. An op that writes a declared member
+// replaces that member's whole value, so the kept members under it go and the
+// op's own value brings the kept members its bytes carry; `EditNode` replaces the
+// kind's. `RemoveNode` takes the node's slot with the node, and the structural
+// ops (`InsertChild`, `MoveNode`, `ReorderChildren`) and `PatchStyle` touch no
+// kept member of any node. Every other object keeps its kept members through
+// every op. No structural op here rebuilds a list that holds no nodes (the
+// parallel `Tabs` lists are written only by `UpdateProp`), so no kept member is
+// ever re-keyed.
+
+/// `ActiveStep` → `activeStep`: the wire name of a field or slot an op names.
+fn wire_key(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The member an op writes whole: the target node, the member's place inside
+/// the node, and where the op's own JSON holds the value it writes (`None` for
+/// an `UpdateProp`, whose value is a payload judged against the written member).
+fn written(op: &TreeOp) -> Option<(&str, Vec<KeptStep>, Option<Vec<KeptStep>>)> {
+    let key = |k: &str| KeptStep::Key(k.to_string());
+    match op {
+        TreeOp::EditNode { target, .. } => {
+            Some((target, vec![key("kind")], Some(vec![key("newKind")])))
+        }
+        TreeOp::UpdateAccessibility { target, .. } => Some((
+            target,
+            vec![key("accessibility")],
+            Some(vec![key("accessibility")]),
+        )),
+        TreeOp::UpdateStyle { target, .. } => {
+            Some((target, vec![key("style")], Some(vec![key("style")])))
+        }
+        TreeOp::UpdateTooltip { target, .. } => {
+            Some((target, vec![key("tooltip")], Some(vec![key("tooltip")])))
+        }
+        TreeOp::UpdateState { target, .. } => {
+            Some((target, vec![key("state")], Some(vec![key("state")])))
+        }
+        TreeOp::ReplaceBinding { target, slot, .. } => Some((
+            target,
+            vec![key("kind"), KeptStep::Key(wire_key(slot))],
+            Some(vec![key("binding")]),
+        )),
+        TreeOp::UpdateProp { target, path, .. } => {
+            let mut place = vec![key("kind")];
+            for seg in parse_path(path).ok()? {
+                place.push(KeptStep::Key(wire_key(&seg.field)));
+                if let Some(i) = seg.index {
+                    place.push(KeptStep::Index(i));
+                }
+            }
+            Some((target, place, None))
+        }
+        TreeOp::PatchStyle { .. }
+        | TreeOp::InsertChild { .. }
+        | TreeOp::RemoveNode { .. }
+        | TreeOp::MoveNode { .. }
+        | TreeOp::ReorderChildren { .. }
+        | TreeOp::ReplaceRoot { .. }
+        | TreeOp::Batch(_) => None,
+    }
+}
+
+/// [`apply_one`] under the object-local rule: `kept` is the op's own slot.
+fn apply_one_kept(
+    op: &TreeOp,
+    kept: &KeptMembers,
+    root: &Node,
+    telem: &mut Vec<OpApplyTelemetryRecord>,
+) -> AResult<Node> {
+    let (result, carried) = match op {
+        // The value is a payload: what it carries undeclared is measured by
+        // decoding it into the member it writes.
+        TreeOp::UpdateProp { value, .. } => {
+            let (r, k) = KeptMembers::of_value(value, || apply_one(op, kept, root, telem));
+            (r, Some(k))
+        }
+        _ => (apply_one(op, kept, root, telem), None),
+    };
+    let mut tree = result?;
+    if let Some((target, place, from_op)) = written(op) {
+        let incoming = match (carried, from_op) {
+            (Some(k), _) => k,
+            (None, Some(at)) => kept.under(&at),
+            (None, None) => KeptMembers::empty(),
+        };
+        if let Some(node) = find_node_mut(&mut tree, target) {
+            node.kept_members = node.kept_members.replaced_under(&place, &incoming);
+        }
+    }
+    Ok(tree)
+}
+
+fn apply_one(
+    op: &TreeOp,
+    kept: &KeptMembers,
+    root: &Node,
+    telem: &mut Vec<OpApplyTelemetryRecord>,
+) -> AResult<Node> {
     match op {
         TreeOp::EditNode { target, new_kind } => {
             let Some(new_tree) = set_kind(root, target, new_kind.clone()) else {
@@ -1540,6 +1644,7 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
                 &TreeOp::RemoveNode {
                     target: target.clone(),
                 },
+                &KeptMembers::empty(),
                 root,
                 &mut vec![],
             )?;
@@ -1548,6 +1653,7 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
                     parent_id: new_parent_id.clone(),
                     child: moving,
                 },
+                &KeptMembers::empty(),
                 &after_remove,
                 &mut vec![],
             )?;
@@ -1622,7 +1728,9 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
         TreeOp::Batch(ops) => {
             let mut state = root.clone();
             for (i, inner) in ops.iter().enumerate() {
-                match apply_one(inner, &state, telem) {
+                let inner_kept =
+                    kept.under(&[KeptStep::Key("ops".to_string()), KeptStep::Index(i)]);
+                match apply_one_kept(inner, &inner_kept, &state, telem) {
                     Ok(next) => state = next,
                     Err(e) => {
                         // All-or-nothing: the caller discards partial telemetry
@@ -1647,8 +1755,20 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
 /// mutated. Fold across an op list to apply many; wrap in [`TreeOp::Batch`]
 /// for atomic all-or-nothing application.
 pub fn apply(tree: &Node, op: &TreeOp) -> Result<ApplyOutcome, ApplyError> {
+    apply_with(tree, op, &KeptMembers::empty())
+}
+
+/// [`apply`] for a decoded op beside its own kept members (WIRE_FORMAT §15.8):
+/// the members an op's JSON carried undeclared on the value it writes land on
+/// the target node at that value's place. `apply` is this with the empty slot,
+/// which an authored op carries.
+pub fn apply_kept(tree: &Node, op: &KeptOp) -> Result<ApplyOutcome, ApplyError> {
+    apply_with(tree, &op.op, op.kept_members())
+}
+
+fn apply_with(tree: &Node, op: &TreeOp, kept: &KeptMembers) -> Result<ApplyOutcome, ApplyError> {
     let mut telem = Vec::new();
-    let new_tree = apply_one(op, tree, &mut telem)?;
+    let new_tree = apply_one_kept(op, kept, tree, &mut telem)?;
     // The §21 apply-time guard. Only the ops that can grow the tree pay for it,
     // and it runs on the RESULT because the op alone does not determine either
     // figure — the same insert is fine under a shallow parent and over the line

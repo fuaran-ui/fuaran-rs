@@ -4479,13 +4479,13 @@ pub(super) fn decode_op_kept(json: &str) -> Result<KeptOp, DecodeError> {
     }
 }
 
-/// The kept members a value decoded at `path`'s place would carry: run `decode`
-/// over `value` while the read log is kept, then collect what it did not read.
+/// The kept members `value` carries: run `decode` (which decodes `value`) while
+/// the read log is kept, then collect what it did not read.
 /// The apply engine judges an `UpdateProp` value this way (§15.8: the op's own
 /// value brings the kept members its bytes carry).
-pub(crate) fn kept_of_value<T>(value: &JVal, decode: impl FnOnce(&JVal) -> T) -> (T, KeptMembers) {
+pub(super) fn kept_of_value<T>(value: &JVal, decode: impl FnOnce() -> T) -> (T, KeptMembers) {
     let _scope = kept_log::KeptScope::enter();
-    let out = decode(value);
+    let out = decode();
     let kept = kept_log::collect_value(value);
     (out, kept)
 }

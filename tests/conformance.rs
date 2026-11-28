@@ -44,7 +44,7 @@ use fuaran_rs::elicitation::{
     decode_answer_doc, decode_elicitation, decode_outcome, encode_elicitation, encode_outcome,
 };
 use fuaran_rs::envelope::{decode_envelope, encode_envelope};
-use fuaran_rs::wire::{decode_node, decode_op, encode_node, encode_op};
+use fuaran_rs::wire::{KeptOp, decode_node, decode_op, encode_node, encode_op};
 
 #[derive(Clone)]
 struct Fixture {
@@ -2413,9 +2413,9 @@ fn kept_member_op_vectors_re_encode_canonically() {
         let id = str_field(v, "id").expect("an ops vector carries an id");
         let input = str_field(v, "input").expect("an ops vector carries an input");
         let want = str_field(v, "canonical").expect("an ops vector carries its canonical bytes");
-        match decode_op(&input) {
+        match KeptOp::decode(&input) {
             Ok(op) => {
-                let got = encode_op(&op);
+                let got = op.encode();
                 if got != want {
                     failures.push(format!("{id}: got {got}"));
                 }
@@ -2434,13 +2434,13 @@ fn kept_member_apply_vectors_follow_the_object_local_rule() {
         let id = str_field(v, "id").expect("an apply vector carries an id");
         let tree = decode_node(&str_field(v, "tree").expect("an apply vector carries a tree"))
             .unwrap_or_else(|e| panic!("{id}: the tree does not decode: {e:?}"));
-        let op = decode_op(&str_field(v, "op").expect("an apply vector carries an op"))
+        let op = KeptOp::decode(&str_field(v, "op").expect("an apply vector carries an op"))
             .unwrap_or_else(|e| panic!("{id}: the op does not decode: {e:?}"));
         let expected = v
             .field("expected")
             .expect("an apply vector carries `expected`");
         let verdict = str_field(expected, "verdict").expect("`expected` carries a verdict");
-        match (verdict.as_str(), fuaran_rs::ops::apply(&tree, &op)) {
+        match (verdict.as_str(), fuaran_rs::ops::apply_kept(&tree, &op)) {
             ("accept", Ok(out)) => {
                 let want = str_field(expected, "tree").expect("an accept names its tree");
                 let got = encode_node(&out.new_tree);
@@ -2610,15 +2610,15 @@ fn kept_member_diff_goldens_take_their_floors() {
             Some(JVal::Arr(ops)) => ops.iter().map(render_canonical).collect(),
             other => panic!("{id}: no `ops` array: {other:?}"),
         };
-        let script = fuaran_rs::diff::diff(&before, &after);
-        let got: Vec<String> = script.iter().map(encode_op).collect();
+        let script = fuaran_rs::diff::diff_kept(&before, &after);
+        let got: Vec<String> = script.iter().map(KeptOp::encode).collect();
         if got != want {
             failures.push(format!("{id}: diff gave {got:?}"));
             continue;
         }
         let mut tree = before.clone();
         for op in &script {
-            match fuaran_rs::ops::apply(&tree, op) {
+            match fuaran_rs::ops::apply_kept(&tree, op) {
                 Ok(out) => tree = out.new_tree,
                 Err(e) => {
                     failures.push(format!("{id}: the script does not apply: {e:?}"));
