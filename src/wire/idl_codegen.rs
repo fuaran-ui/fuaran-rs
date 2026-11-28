@@ -1619,8 +1619,9 @@ impl Codec<'_> {
         let f = o.fields[i];
         let ms = &o.per_field[i];
         if ms.is_empty() && ty_tag(&f.ty) == "fn" {
-            // Rule: nothing reads a closure slot this host carries no member for.
-            return Some(String::new());
+            // Rule: a closure slot this host carries no member for is declared,
+            // so it is read and dropped, never kept (WIRE_FORMAT 15.8).
+            return Some(format!("host_only(fields, \"{}\");", f.name));
         }
         if ms.len() != 1 {
             return None;

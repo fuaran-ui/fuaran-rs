@@ -34,6 +34,7 @@
 //! | `FUARAN097` | Error | a declared TEMPORAL x-axis over a grounded non-date column (Phase 882) |
 //! | `FUARAN108` | Error | a `Media` node with an empty literal label — a transport has no decorative case (Phase 1076) |
 //! | `FUARAN084` | Warning / Error | `Binding.Computed` — host-only, erases on the wire (Error in orchestrated runs) |
+//! | `FUARAN175` | Warning | a member the node's JSON carried that its shape does not declare: kept on re-encode and never read (WIRE_FORMAT 15.8; Phase 2883), one finding per kept member |
 
 use std::collections::HashSet;
 
@@ -52,6 +53,12 @@ pub(crate) const DUPLICATE_ID: &str = "FUARAN-DUP-ID";
 /// decoder refuses one as `EMPTY_NODE_ID`; this is the pre-emit re-check of a
 /// tree built by hand.
 pub(crate) const EMPTY_ID: &str = "FUARAN-EMPTY-ID";
+
+/// The code of a kept member (WIRE_FORMAT §15.8, the vocabulary's `KeptMember`).
+/// Always a warning: a kept member is valid, and a validator judges declared
+/// content only. It names the member so an author's mistaken one (a misspelt
+/// or misplaced member) does not round-trip unremarked.
+pub(crate) const KEPT_MEMBER: &str = "FUARAN175";
 
 /// Finding severity, matching the sibling validators' two-level surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +116,20 @@ impl Walker {
             );
         }
         *self.seen_ids.entry(n.id.clone()).or_insert(0) += 1;
+
+        // ── FUARAN175 — a kept member, one finding each (§15.8) ──
+        for m in n.kept_members.iter() {
+            let path = m.path();
+            self.push(
+                Severity::Warning,
+                KEPT_MEMBER,
+                &n.id,
+                format!(
+                    "node '{}' carries '{path}', a member its shape does not declare — it is kept on re-encode and never read here (WIRE_FORMAT 15.8); drop it, or check the spelling against the declared members (Phase 2880)",
+                    n.id
+                ),
+            );
+        }
 
         self.check_kind(&n.id, &n.kind);
 

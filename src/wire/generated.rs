@@ -5513,6 +5513,7 @@ pub(super) mod gen_decode {
         let m_file_ref = field_req(path, fields, "fileRef", &[], "Action.ReadFileBody.fileRef: string", dec_string)?;
         host_only(fields, "fileHandle");
         let m_encoding = field_req(path, fields, "encoding", &[], "Action.ReadFileBody.encoding: FileReadEncoding", decode_file_read_encoding)?;
+        host_only(fields, "onRead");
         Ok(Action::ReadFileBody { file_ref: m_file_ref, encoding: m_encoding })
     }
 
@@ -5745,7 +5746,8 @@ pub(super) mod gen_decode {
         Ok(CellFormat::RelativeTime { unit: m_unit })
     }
 
-    pub(in super::super) fn decode_cell_format_custom(_path: &str, _fields: &Fields) -> DResult<CellFormat> {
+    pub(in super::super) fn decode_cell_format_custom(_path: &str, fields: &Fields) -> DResult<CellFormat> {
+        host_only(fields, "fn");
         Ok(CellFormat::Custom)
     }
 
@@ -5784,16 +5786,20 @@ pub(super) mod gen_decode {
         Ok(CellKindErased::Date)
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_editable(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_editable(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "onEdit");
         Ok(CellKindErased::Editable)
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_checkbox(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_checkbox(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "get");
+        host_only(fields, "onToggle");
         Ok(CellKindErased::Checkbox)
     }
 
     pub(in super::super) fn decode_cell_kind_erased_button(path: &str, fields: &Fields) -> DResult<CellKindErased> {
         let m_label = field_req(path, fields, "label", &[], "CellKindErased.Button.label: TextSource", decode_text_source)?;
+        host_only(fields, "onClick");
         Ok(CellKindErased::Button { label: m_label })
     }
 
@@ -5802,11 +5808,15 @@ pub(super) mod gen_decode {
         Ok(CellKindErased::ButtonGroup { labels: m_labels })
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_link(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_link(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "hrefFn");
+        host_only(fields, "labelFn");
         Ok(CellKindErased::Link)
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_pill(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_pill(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "labelFn");
+        host_only(fields, "toneFn");
         Ok(CellKindErased::Pill)
     }
 
@@ -5817,11 +5827,14 @@ pub(super) mod gen_decode {
         Ok(CellKindErased::TonedPill { field: m_field, map: m_map, default_tone: m_default_tone })
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_progress(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_progress(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "fractionFn");
+        host_only(fields, "labelFn");
         Ok(CellKindErased::Progress)
     }
 
-    pub(in super::super) fn decode_cell_kind_erased_custom(_path: &str, _fields: &Fields) -> DResult<CellKindErased> {
+    pub(in super::super) fn decode_cell_kind_erased_custom(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
+        host_only(fields, "fn");
         Ok(CellKindErased::Custom)
     }
 

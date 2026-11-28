@@ -2632,3 +2632,76 @@ fn kept_member_diff_goldens_take_their_floors() {
     }
     kept_report("diff/keptMember", &failures);
 }
+
+/// The kept members a decoded tree carries, as `node: path`, over every node the
+/// validator walks.
+fn kept_paths_of_tree(tree: &fuaran_rs::wire::Node) -> Vec<String> {
+    fuaran_rs::validator::validate(tree)
+        .into_iter()
+        .filter(|f| f.code == KEPT_MEMBER_CODE)
+        .map(|f| {
+            format!(
+                "{}: {}",
+                f.node_id,
+                kept_finding_path(&f.message).unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+/// The control half of the kept-member family: the decoder keeps only what a
+/// shape does not declare. Every node, op and lenient fixture of the root corpus
+/// holds declared members only (canonical forms, and the §16 spellings the
+/// lenient family exercises), so decoding any of them must keep NOTHING. A
+/// decoder that failed to read a declared member (a hand decoder skipping a
+/// sentinel, an alias it does not log) keeps it, re-emits nothing new — the
+/// object already carries the name — and so passes every byte comparison; this
+/// is the test that sees it.
+#[test]
+fn no_corpus_fixture_keeps_a_declared_member() {
+    let corpus = common::corpus_root();
+    let mut failures = Vec::new();
+    let mut ran = 0;
+    for fixture in load_manifest(&corpus) {
+        let decoder = match fixture.kind.as_str() {
+            "node-round-trip" => "node",
+            "op-round-trip" => "op",
+            "lenient-accept" => fixture.decoder.as_str(),
+            _ => continue,
+        };
+        ran += 1;
+        let input = read_fixture(&corpus, &fixture.input_file);
+        let kept: Vec<String> = match decoder {
+            "node" => match decode_node(&input) {
+                Ok(n) => kept_paths_of_tree(&n),
+                Err(_) => continue,
+            },
+            _ => match KeptOp::decode(&input) {
+                Ok(k) => {
+                    let mut out: Vec<String> = k
+                        .kept_members()
+                        .iter()
+                        .map(|m| format!("op: {}", m.path()))
+                        .collect();
+                    for f in fuaran_rs::validator::validate_op(&k.op) {
+                        if f.code == KEPT_MEMBER_CODE {
+                            out.push(format!("{}: {}", f.node_id, f.message));
+                        }
+                    }
+                    out
+                }
+                Err(_) => continue,
+            },
+        };
+        if !kept.is_empty() {
+            failures.push(format!("{}: kept {kept:?}", fixture.id));
+        }
+    }
+    assert!(ran > 0, "no root-corpus fixture was read");
+    assert!(
+        failures.is_empty(),
+        "{} fixture(s) keep a member their shape declares:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

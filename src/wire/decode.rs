@@ -341,8 +341,10 @@ pub(super) fn get_aliased<'a>(
     }
 }
 
-/// A `hostOnly` row of the IDL (a `"<closure>"` sentinel, a wire-omitted envelope
-/// member): declared, so a decoder that meets it reads it and drops it (§15.8).
+/// A declared member this host carries no Rust member for — a `hostOnly` row of
+/// the IDL (a wire-omitted envelope member) or a closure slot (the `"<closure>"`
+/// sentinel): declared, so a decoder that meets it reads it and drops it, and it
+/// is never kept as an undeclared member (§15.8).
 pub(super) fn host_only(fields: &Fields, key: &str) {
     let _ = get(fields, key);
 }
@@ -2057,7 +2059,12 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
                 default_declared: parsed.is_some(),
             })
         }
-        Some(BindingTag::Computed) => Ok(Binding::Computed),
+        Some(BindingTag::Computed) => {
+            // `fn` is declared (the closure sentinel): read, and carried as the
+            // case itself, never kept (§15.8).
+            host_only(fields, "fn");
+            Ok(Binding::Computed)
+        }
         // Phase 765 — the host-furnished INSTANT is never on the wire. The
         // instant is already the wire-shaped string, so a decoded reader
         // receives it as-is (the sibling hosts' identity projection; this
@@ -2092,6 +2099,9 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             Ok(Binding::I18n { key, args })
         }
         Some(BindingTag::Local) => {
+            // The two closure slots are declared and carried by no member here.
+            host_only(fields, "format");
+            host_only(fields, "parse");
             let initial_j = req(path, fields, "initialFrom", "Local InitialFrom Binding")?;
             let initial_from =
                 decode_binding_slot(&format!("{path}.initialFrom"), initial_j, slot)?;
@@ -3597,6 +3607,7 @@ pub(super) fn decode_button_group(path: &str, fields: &Fields) -> DResult<Vec<Te
     field_req(path, fields, "buttons", &[], "button group list", |p, j| {
         dec_list(p, j, |bp, item| {
             let bf = as_obj(bp, item)?;
+            host_only(bf, "onClick");
             req_text_source(bp, bf, "label", "button label TextSource")
         })
     })
