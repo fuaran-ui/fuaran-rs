@@ -4448,13 +4448,22 @@ pub(crate) fn document_bytes_error(json: &str) -> Option<DecodeError> {
 
 /// Decode a canonical-JSON `Node` payload into the storage-shape typed tree.
 pub fn decode_node(json: &str) -> Result<Node, DecodeError> {
+    decode_document(json, |ast| decode_node_ast("$", ast))
+}
+
+/// One document through `decode`: the §21.7 ceiling checked before parsing, the
+/// parse, and a fresh §21 walk.
+fn decode_document<T>(
+    json: &str,
+    decode: impl FnOnce(&JVal) -> DResult<T>,
+) -> Result<T, DecodeError> {
     if let Some(e) = document_bytes_error(json) {
         return Err(e);
     }
     match parse(json) {
         Ok(ast) => {
             crate::limits::reset_walk();
-            decode_node_ast("$", &ast)
+            decode(&ast)
         }
         Err(e) => Err(parse_failure(&e)),
     }
@@ -4470,24 +4479,17 @@ pub(super) fn decode_node_kept(_path: &str, fields: &Fields) -> DResult<KeptMemb
 /// Decode a canonical-JSON `TreeOp`, keeping the members its objects do not
 /// declare: the op's own in the returned carrier, a carried node's in that node.
 pub(super) fn decode_op_kept(json: &str) -> Result<KeptOp, DecodeError> {
-    if let Some(e) = document_bytes_error(json) {
-        return Err(e);
-    }
-    match parse(json) {
-        Ok(ast) => {
-            crate::limits::reset_walk();
-            // Held across the decode AND the collection: the read log is the
-            // decode's, and the collection reads it.
-            let _scope = kept_log::KeptScope::enter();
-            let op = decode_tree_op_ast("$", &ast)?;
-            let kept = match &ast {
-                JVal::Obj(fields) => kept_log::collect(fields, false),
-                _ => KeptMembers::empty(),
-            };
-            Ok(KeptOp::with_kept(op, kept))
-        }
-        Err(e) => Err(parse_failure(&e)),
-    }
+    decode_document(json, |ast| {
+        // Held across the decode AND the collection: the read log is the
+        // decode's, and the collection reads it.
+        let _scope = kept_log::KeptScope::enter();
+        let op = decode_tree_op_ast("$", ast)?;
+        let kept = match ast {
+            JVal::Obj(fields) => kept_log::collect(fields, false),
+            _ => KeptMembers::empty(),
+        };
+        Ok(KeptOp::with_kept(op, kept))
+    })
 }
 
 /// The kept members `value` carries: run `decode` (which decodes `value`) while
@@ -4678,16 +4680,7 @@ mod kept_log {
 
 /// Decode a canonical-JSON `TreeOp` payload into the storage-shape typed op.
 pub fn decode_op(json: &str) -> Result<TreeOp, DecodeError> {
-    if let Some(e) = document_bytes_error(json) {
-        return Err(e);
-    }
-    match parse(json) {
-        Ok(ast) => {
-            crate::limits::reset_walk();
-            decode_tree_op_ast("$", &ast)
-        }
-        Err(e) => Err(parse_failure(&e)),
-    }
+    decode_document(json, |ast| decode_tree_op_ast("$", ast))
 }
 
 // ─── Coercion bridge (apply-engine UpdateProp) ───────────────────────────────
