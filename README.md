@@ -40,6 +40,7 @@ let tree = Node {
             tooltip: None,
             visible: None,
             fallback: None,
+            kept_members: Default::default(),
         }],
         heading: None,
         layout: BoxLayout::Auto,
@@ -53,6 +54,7 @@ let tree = Node {
     tooltip: None,
     visible: None,
     fallback: None,
+    kept_members: Default::default(),
 };
 
 let wire: String = encode_node(&tree);   // canonical wire JSON, byte-identical to every host

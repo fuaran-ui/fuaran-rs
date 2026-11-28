@@ -2036,10 +2036,11 @@ fn audio_has_no_autoplay_pathway_even_when_the_wire_states_one() {
     let html = render(json);
     assert!(!html.contains("autoplay"), "{html}");
     assert!(!html.contains("muted"), "{html}");
-    // And it does not survive the round trip either — there is no slot for it,
-    // so re-encoding drops it rather than preserving a declaration no renderer
-    // will honour.
-    assert!(!encode_node(&node(json)).contains("autoplay"));
+    // Phase 2883 — and no slot reads it: `Audio` does not declare `autoplay`, so
+    // the member is KEPT on re-encode (WIRE_FORMAT 15.8, the ruling of
+    // 2026-11-28) and never acted on. Keeping is the round trip's answer; the
+    // absence of a pathway is the renderer's, asserted above.
+    assert!(encode_node(&node(json)).contains(r#""autoplay":true"#));
 }
 
 /// §3.6.6 — both URLs cross the destination floor, and they differ in what a

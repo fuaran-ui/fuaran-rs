@@ -373,3 +373,212 @@ impl StyleDelta {
         }
     }
 }
+
+// ─── Kept members (WIRE_FORMAT §15.8, Phase 2883) ────────────────────────────
+//
+// The ruling of 2026-11-28: a member an object's shape does not declare is KEPT
+// on re-encode. This host holds the members a node's JSON carried and its shape
+// did not declare in one host-only slot per node (`Node::kept_members`), keyed
+// by the member's place inside the node and stopping at child nodes, and an op's
+// own in one slot beside the op ([`KeptOp`]). The slot is filled by the decoder
+// alone: no public constructor adds an entry, so the typed authoring surface
+// stays closed and an authored node carries the empty slot.
+
+/// One step from a node (or an op) to the object a kept member sits on.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeptStep {
+    /// A member of an object, by its canonical name.
+    Key(String),
+    /// An element of an array.
+    Index(usize),
+}
+
+/// One kept member: the object it was read from (as steps from its node or op),
+/// its name, and its value, held as the structured payload rule 12 re-encodes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptMember {
+    at: Vec<KeptStep>,
+    key: String,
+    value: JVal,
+}
+
+impl KeptMember {
+    pub(crate) fn new(at: Vec<KeptStep>, key: String, value: JVal) -> Self {
+        KeptMember { at, key, value }
+    }
+
+    /// The steps from the node (or op) to the object the member sits on; empty
+    /// for a member of the node envelope (or of the op object) itself.
+    pub fn at(&self) -> &[KeptStep] {
+        &self.at
+    }
+
+    /// The member's name.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The member's value, never one that holds a null.
+    pub fn value(&self) -> &JVal {
+        &self.value
+    }
+
+    /// The member's `$`-rooted path inside its node (or op): `$.kind.zzz`.
+    pub fn path(&self) -> String {
+        let mut p = String::from("$");
+        for s in &self.at {
+            match s {
+                KeptStep::Key(k) => {
+                    p.push('.');
+                    p.push_str(k);
+                }
+                KeptStep::Index(i) => p.push_str(&format!("[{i}]")),
+            }
+        }
+        p.push('.');
+        p.push_str(&self.key);
+        p
+    }
+}
+
+/// The host-only slot of one node or one op: the members its JSON carried that
+/// its shape does not declare (§15.8). Never read, written back at their places
+/// on re-encode, and part of the node's equality as of its encoding. The empty
+/// slot is the only one a caller can make.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KeptMembers(Vec<KeptMember>);
+
+impl KeptMembers {
+    /// The empty slot: what every authored node and op carries.
+    pub const fn empty() -> Self {
+        KeptMembers(Vec::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The kept members, ordered by place then name.
+    pub fn iter(&self) -> std::slice::Iter<'_, KeptMember> {
+        self.0.iter()
+    }
+
+    /// A slot of these members, in its one order (so equal slots compare equal
+    /// whatever order the JSON listed them in).
+    pub(crate) fn from_members(mut members: Vec<KeptMember>) -> Self {
+        members.sort_by(|a, b| (&a.at, &a.key).cmp(&(&b.at, &b.key)));
+        members.dedup_by(|a, b| a.at == b.at && a.key == b.key);
+        KeptMembers(members)
+    }
+
+    fn starts_with(m: &KeptMember, prefix: &[KeptStep]) -> bool {
+        m.at.len() >= prefix.len() && m.at[..prefix.len()] == *prefix
+    }
+
+    /// The members at or under `prefix`, re-rooted at it.
+    pub(crate) fn under(&self, prefix: &[KeptStep]) -> KeptMembers {
+        KeptMembers(
+            self.0
+                .iter()
+                .filter(|m| Self::starts_with(m, prefix))
+                .map(|m| {
+                    KeptMember::new(
+                        m.at[prefix.len()..].to_vec(),
+                        m.key.clone(),
+                        m.value.clone(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The members NOT at or under `prefix`.
+    pub(crate) fn outside(&self, prefix: &[KeptStep]) -> KeptMembers {
+        KeptMembers(
+            self.0
+                .iter()
+                .filter(|m| !Self::starts_with(m, prefix))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// These members with `prefix` put in front of each place.
+    pub(crate) fn rooted_at(&self, prefix: &[KeptStep]) -> KeptMembers {
+        KeptMembers(
+            self.0
+                .iter()
+                .map(|m| {
+                    let mut at = prefix.to_vec();
+                    at.extend(m.at.iter().cloned());
+                    KeptMember::new(at, m.key.clone(), m.value.clone())
+                })
+                .collect(),
+        )
+    }
+
+    /// This slot with the members under `prefix` replaced by `incoming` (each
+    /// place relative to `prefix`): the object-local rule for an op that writes
+    /// the member at `prefix` whole.
+    pub(crate) fn replaced_under(
+        &self,
+        prefix: &[KeptStep],
+        incoming: &KeptMembers,
+    ) -> KeptMembers {
+        let mut members = self.outside(prefix).0;
+        members.extend(incoming.rooted_at(prefix).0);
+        KeptMembers::from_members(members)
+    }
+}
+
+/// A decoded [`TreeOp`] beside its host-only slot: the members its JSON carried
+/// that the op's objects do not declare (§15.8), at their places inside the op
+/// and stopping at the nodes it carries, which hold their own. `TreeOp` keeps its
+/// shape; a replicated op reproduces its producer's bytes only through this
+/// carrier ([`KeptOp::decode`] then [`KeptOp::encode`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptOp {
+    pub op: TreeOp,
+    kept: KeptMembers,
+}
+
+impl KeptOp {
+    pub(crate) fn with_kept(op: TreeOp, kept: KeptMembers) -> Self {
+        KeptOp { op, kept }
+    }
+
+    /// The op's own kept members.
+    pub fn kept_members(&self) -> &KeptMembers {
+        &self.kept
+    }
+
+    /// The op without its slot.
+    pub fn into_op(self) -> TreeOp {
+        self.op
+    }
+
+    /// Decode a canonical-JSON `TreeOp`, keeping the members its objects do not
+    /// declare: the op's own in the carrier, a carried node's in that node.
+    pub fn decode(json: &str) -> Result<KeptOp, super::DecodeError> {
+        super::decode::decode_op_kept(json)
+    }
+
+    /// The canonical wire JSON of the op with its kept members at their places.
+    pub fn encode(&self) -> String {
+        super::encode::encode_op_kept(self)
+    }
+}
+
+impl From<TreeOp> for KeptOp {
+    /// An authored op: the empty slot.
+    fn from(op: TreeOp) -> Self {
+        KeptOp {
+            op,
+            kept: KeptMembers::empty(),
+        }
+    }
+}

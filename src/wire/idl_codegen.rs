@@ -85,8 +85,8 @@ mod dialect;
 
 use dialect::{
     CATEGORIES, Check, DECODE_ALIASES, DECODE_CHECKS, DECODE_ENTER, DECODE_HOOKS, DECODE_OWNERS,
-    DERIVES, ENCODE_HOOKS, ENCODE_OWNERS, ENUM_ALIASES, FIELDS, HAND_TYPES, Hook, INLINED,
-    KIND_PAYLOADS, NOTES, TYPE_NAMES, UNION_PRE,
+    DERIVES, ENCODE_HOOKS, ENCODE_OWNERS, ENUM_ALIASES, FIELDS, HAND_TYPES, HOST_SLOTS, Hook,
+    INLINED, KIND_PAYLOADS, NOTES, TYPE_NAMES, UNION_PRE,
 };
 
 /// Rust keywords an IDL field or case name can collide with, and how this host
@@ -1809,6 +1809,33 @@ struct Emit {
     dec_used: HookUse,
     enc_owners: OwnerUse,
     dec_owners: OwnerUse,
+    /// The `HOST_SLOTS` entries an owner's codec used.
+    slots_used: HookUse,
+}
+
+/// The `HOST_SLOTS` entry for a host-only field this host carries, with the
+/// members its `FIELDS` entry gives it.
+fn host_slot<'a>(
+    o: &'a CodecOwner,
+    i: usize,
+) -> Option<(
+    &'static (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ),
+    &'a [Member],
+)> {
+    let fd = o.fields[i];
+    if fd.optionality != "hostOnly" {
+        return None;
+    }
+    HOST_SLOTS
+        .iter()
+        .find(|h| h.0 == o.key && h.1 == fd.name)
+        .map(|h| (h, o.per_field[i].as_slice()))
 }
 
 impl Emit {
@@ -1825,6 +1852,21 @@ impl Emit {
             }
             return Ok(format!("{hook}({})", args(&o.members)));
         }
+        let mut wrapped = wrap.to_string();
+        for i in 0..o.fields.len() {
+            if let Some(((_, field, enc, _, _), ms)) = host_slot(o, i) {
+                if ms.is_empty() {
+                    return Err(format!(
+                        "dialect host slot {}.{field} has no Rust member: give it a FIELDS entry",
+                        o.key
+                    ));
+                }
+                self.slots_used
+                    .insert((o.key.clone(), (*field).to_string()));
+                wrapped = format!("{enc}({}, {wrapped})", args(ms));
+            }
+        }
+        let wrap = wrapped.as_str();
         let mut stmts = Vec::new();
         for (i, fd) in o.fields.iter().enumerate() {
             if fd.optionality == "hostOnly" {
@@ -1891,6 +1933,12 @@ impl Emit {
         let mut bound: Vec<String> = Vec::new();
         for (i, fd) in o.fields.iter().enumerate() {
             if fd.optionality == "hostOnly" {
+                // Declared, never carried: read and dropped, so it is never
+                // kept as an undeclared member (WIRE_FORMAT 15.8). A host slot
+                // this host carries is decoded after every other field.
+                if host_slot(o, i).is_none() {
+                    let _ = writeln!(body, "    host_only(fields, \"{}\");", fd.name);
+                }
                 continue;
             }
             let fresh: Vec<Member> = o.per_field[i]
@@ -1928,6 +1976,18 @@ impl Emit {
             bound.extend(fresh.iter().map(|m| m.ident.clone()));
             if !stmt.is_empty() {
                 let _ = writeln!(body, "    {stmt}");
+            }
+        }
+        for i in 0..o.fields.len() {
+            if let Some(((_, _, _, dec, _), ms)) = host_slot(o, i) {
+                match ms {
+                    [m] => {
+                        let _ = writeln!(body, "    let {} = {dec}(path, fields)?;", bind(m));
+                    }
+                    _ => {
+                        let _ = writeln!(body, "    let ({}) = {dec}(path, fields)?;", args(ms));
+                    }
+                }
             }
         }
         let built = pattern(o);
@@ -2115,11 +2175,17 @@ impl Emit {
                 Some((_, hook, _, _)) => format!("    {hook}(path, fields)"),
                 None => self.dec_body(c, o)?,
             };
-            // A case that reads nothing names its parameters unused.
-            let (p, fs) = if body.contains("path") {
-                ("path", "fields")
+            // A case that reads nothing names its parameters unused (one that
+            // only drops a host-only row reads its fields and not its path).
+            let p = if body.contains("path") {
+                "path"
             } else {
-                ("_path", "_fields")
+                "_path"
+            };
+            let fs = if body.contains("fields") {
+                "fields"
+            } else {
+                "_fields"
             };
             let _ = writeln!(
                 case_fns,
@@ -2149,6 +2215,7 @@ fn write_codec(w: &mut String, idl: &Idl) -> Result<(), String> {
         dec_used: HookUse::new(),
         enc_owners: OwnerUse::new(),
         dec_owners: OwnerUse::new(),
+        slots_used: HookUse::new(),
     };
     let hand =
         |n: &str| INLINED.iter().any(|(i, _)| *i == n) || HAND_TYPES.iter().any(|(h, _)| *h == n);
@@ -2362,6 +2429,16 @@ pub(super) mod gen_decode {{
 
 /// Every codec entry of the dialect names something the IDL defines, and was used.
 fn check_codec_dialect(idl: &Idl, e: &Emit) -> Result<(), String> {
+    for (owner, field, _, _, _) in HOST_SLOTS {
+        if !e
+            .slots_used
+            .contains(&((*owner).to_string(), (*field).to_string()))
+        {
+            return Err(format!(
+                "dialect host slot {owner}.{field} names no host-only field the IDL has; delete it"
+            ));
+        }
+    }
     for (owner, field, _, _, _) in ENCODE_HOOKS {
         if !e
             .enc_used

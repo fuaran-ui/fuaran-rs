@@ -2379,6 +2379,12 @@ pub struct Node {
     /// renders in place of its placeholder. A current reader decodes, preserves
     /// and re-encodes it byte-for-byte and never renders it. Omitted when absent.
     pub fallback: Option<Box<Node>>,
+    /// Phase 2883 — the members this node's JSON carried that its shape does not
+    /// declare (WIRE_FORMAT.md 15.8), by their place inside the node, stopping at
+    /// child nodes. Never read; written back at their places on re-encode, so they
+    /// are in the node's encoding and its equality. Only the decoder fills it: an
+    /// authored node carries `KeptMembers::empty()`.
+    pub kept_members: KeptMembers,
     /// Restored to empty when the wire omits it (the common case).
     pub state: StateBehaviour,
     /// Restored to all-default when the wire omits it (the common case).
@@ -4372,7 +4378,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn node(v: &Node) -> String {
-        let Node { id: m_id, kind: m_kind, accessibility: m_accessibility, fallback: m_fallback, state: m_state, style: m_style, tooltip: m_tooltip, visible: m_visible } = v;
+        let Node { id: m_id, kind: m_kind, accessibility: m_accessibility, fallback: m_fallback, kept_members: m_kept_members, state: m_state, style: m_style, tooltip: m_tooltip, visible: m_visible } = v;
         let mut f: Vec<Field> = vec![field("id", s(m_id)), field("kind", node_kind(m_kind))];
         if let Some(x) = m_accessibility {
             f.push(field("accessibility", accessibility(x)));
@@ -4392,7 +4398,7 @@ pub(super) mod gen_encode {
         if let Some(x) = m_visible {
             f.push(field("visible", binding(x)));
         }
-        obj(f)
+        encode_node_kept(m_kept_members, obj(f))
     }
 
     pub(in super::super) fn tree_op(v: &TreeOp) -> String {
@@ -4475,6 +4481,7 @@ pub(super) mod gen_decode {
         let m_on_click = field_req(path, fields, "onClick", &[], "Button.onClick: Action", decode_action)?;
         let m_variant = field_or(path, fields, "variant", &[], defaults::BUTTON_VARIANT, decode_button_variant)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
+        host_only(fields, "tooltip");
         let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
         let m_affordance = field_opt(path, fields, "affordance", &[], decode_affordance)?;
         let v = ButtonSpec { label: m_label, on_click: m_on_click, variant: m_variant, icon: m_icon, disabled: m_disabled, affordance: m_affordance };
@@ -5491,7 +5498,8 @@ pub(super) mod gen_decode {
         Ok(Action::WriteToClipboard { text: m_text })
     }
 
-    pub(in super::super) fn decode_action_dispatch(_path: &str, _fields: &Fields) -> DResult<Action> {
+    pub(in super::super) fn decode_action_dispatch(_path: &str, fields: &Fields) -> DResult<Action> {
+        host_only(fields, "msg");
         Ok(Action::Dispatch)
     }
 
@@ -5503,6 +5511,7 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_action_read_file_body(path: &str, fields: &Fields) -> DResult<Action> {
         let m_file_ref = field_req(path, fields, "fileRef", &[], "Action.ReadFileBody.fileRef: string", dec_string)?;
+        host_only(fields, "fileHandle");
         let m_encoding = field_req(path, fields, "encoding", &[], "Action.ReadFileBody.encoding: FileReadEncoding", decode_file_read_encoding)?;
         Ok(Action::ReadFileBody { file_ref: m_file_ref, encoding: m_encoding })
     }
@@ -6383,12 +6392,15 @@ pub(super) mod gen_decode {
         let m_id = decode_node_id(path, fields)?;
         let m_kind = field_req(path, fields, "kind", &[], "Node.kind: NodeKind", decode_node_kind)?;
         let m_accessibility = field_opt(path, fields, "accessibility", &[], decode_accessibility)?;
+        host_only(fields, "extraAttributes");
         let m_fallback = field_opt(path, fields, "fallback", &[], |p, j| (decode_node_ast)(p, j).map(Box::new))?;
+        host_only(fields, "motion");
         let m_state = decode_node_state(path, fields)?;
         let m_style = decode_node_style(path, fields)?;
         let m_tooltip = field_opt(path, fields, "tooltip", &[], decode_text_source)?;
         let m_visible = field_opt(path, fields, "visible", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
-        Ok(Node { id: m_id, kind: m_kind, accessibility: m_accessibility, fallback: m_fallback, state: m_state, style: m_style, tooltip: m_tooltip, visible: m_visible })
+        let m_kept_members = decode_node_kept(path, fields)?;
+        Ok(Node { id: m_id, kind: m_kind, accessibility: m_accessibility, fallback: m_fallback, kept_members: m_kept_members, state: m_state, style: m_style, tooltip: m_tooltip, visible: m_visible })
     }
 
     pub(in super::super) fn decode_tree_op_ast(path: &str, j: &JVal) -> DResult<TreeOp> {

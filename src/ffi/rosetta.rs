@@ -73,6 +73,7 @@ fn metric(id: &str, label: &str, value: f64) -> Node {
         tooltip: None,
         visible: None,
         fallback: None,
+        kept_members: crate::wire::KeptMembers::empty(),
     }
 }
 
@@ -105,6 +106,7 @@ fn flex_box(
         tooltip: None,
         visible: None,
         fallback: None,
+        kept_members: crate::wire::KeptMembers::empty(),
     }
 }
 

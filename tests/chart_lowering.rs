@@ -371,6 +371,7 @@ fn lowered_json(name: &str, input: &str) -> String {
         &rows,
     );
     let node = Node {
+        kept_members: fuaran_rs::wire::KeptMembers::empty(),
         id: format!("chart-{name}"),
         kind: NodeKind::Drawing(drawing),
         state: StateBehaviour::default(),

@@ -131,6 +131,8 @@ pub(crate) fn resolve_node(sources: &BindingSources, node: &Node) -> Node {
         // it here would substitute an answer for the question.
         visible: node.visible.clone(),
         fallback: node.fallback.clone(),
+        // Phase 2883 — the node's kept members travel with it (WIRE_FORMAT 15.8).
+        kept_members: node.kept_members.clone(),
     }
 }
 

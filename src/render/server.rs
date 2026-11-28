@@ -3897,6 +3897,7 @@ fn render_grid_cell(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal) -> String {
                 tooltip: None,
                 visible: None,
                 fallback: None,
+                kept_members: crate::wire::KeptMembers::empty(),
             };
             render_node(ctx, &placeholder)
         }

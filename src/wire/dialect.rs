@@ -556,6 +556,14 @@ pub(super) const FIELDS: &[FieldEntry] = &[
         "an absent style is the default SemanticStyle (`is_default`), which the encoder \
          omits",
     ),
+    (
+        "Node",
+        "keptMembers",
+        &[("kept_members", "KeptMembers")],
+        "a host-only row this host DOES carry: the node's slot for the members its JSON held \
+         that its shape does not declare (WIRE_FORMAT 15.8), filled and written by the hooks \
+         HOST_SLOTS names",
+    ),
 ];
 
 /// Prose the IDL does not carry: the rustdoc of a generated item, keyed by its
@@ -1675,6 +1683,14 @@ and errored included: hiding on absence is the one failure a reader
 cannot see, cannot report and cannot work around."#,
     ),
     (
+        "Node.kept_members",
+        r#"Phase 2883 — the members this node's JSON carried that its shape does not
+declare (WIRE_FORMAT.md 15.8), by their place inside the node, stopping at
+child nodes. Never read; written back at their places on re-encode, so they
+are in the node's encoding and its equality. Only the decoder fills it: an
+authored node carries `KeptMembers::empty()`."#,
+    ),
+    (
         "Node.fallback",
         r#"Phase 1812 — the author-declared degraded rendering: a full node a BEHIND
 reader (one that meets this node's kind as a transport-only `Unknown`)
@@ -2378,6 +2394,21 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "a positive auto-advance interval",
     ),
 ];
+
+/// `(owner, host-only IDL field, encode hook, decode hook, reason)`: a `hostOnly`
+/// row this host carries as a Rust member (its `FIELDS` entry names the member).
+/// The row never reaches the wire as a field of its own, so its hooks wrap the
+/// owner instead: the encode hook is `fn(&Member, String) -> String` over the
+/// owner's finished JSON, and the decode hook `fn(path, fields) -> DResult<Member>`
+/// runs after every other field is read.
+pub(super) const HOST_SLOTS: &[(&str, &str, &str, &str, &str)] = &[(
+    "Node",
+    "keptMembers",
+    "encode_node_kept",
+    "decode_node_kept",
+    "the kept members are written back at their places inside the node's JSON, and \
+     collected from what the decoder did not read once the node is decoded (WIRE_FORMAT 15.8)",
+)];
 
 /// `(owner, hand function, reason)`: `fn(path) -> DResult<Guard>`, held while the
 /// owner decodes.

@@ -214,6 +214,7 @@ fn collect_op_missing(gate: &CapabilityGate, op: &TreeOp, missing: &mut BTreeSet
                 tooltip: None,
                 visible: None,
                 fallback: None,
+                kept_members: crate::wire::KeptMembers::empty(),
             };
             collect_node_missing(gate, &scratch, missing);
         }

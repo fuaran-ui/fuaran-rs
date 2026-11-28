@@ -132,9 +132,22 @@ pub(super) fn unwrap_static_envelope(j: &JVal) -> &JVal {
 
 pub(super) fn as_obj<'a>(path: &str, j: &'a JVal) -> DResult<&'a Fields> {
     match j {
-        JVal::Obj(fields) => Ok(fields),
+        JVal::Obj(fields) => {
+            kept_log::entered(fields);
+            Ok(fields)
+        }
         _ => Err(wrong_type(path, "JSON object")),
     }
+}
+
+/// An object read as a MAP: every member is an entry, so every member is read
+/// (none is an undeclared member to keep, §15.8).
+pub(super) fn as_map<'a>(path: &str, j: &'a JVal) -> DResult<&'a Fields> {
+    let fields = as_obj(path, j)?;
+    for i in 0..fields.len() {
+        kept_log::read(fields, i, None);
+    }
+    Ok(fields)
 }
 
 pub(super) fn as_str<'a>(path: &str, j: &'a JVal) -> DResult<&'a str> {
@@ -221,7 +234,9 @@ pub(super) fn as_arr<'a>(path: &str, j: &'a JVal) -> DResult<&'a [JVal]> {
 }
 
 pub(super) fn get<'a>(fields: &'a Fields, key: &str) -> Option<&'a JVal> {
-    fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    let i = fields.iter().position(|(k, _)| k == key)?;
+    kept_log::read(fields, i, None);
+    Some(&fields[i].1)
 }
 
 pub(super) fn req<'a>(
@@ -305,7 +320,31 @@ pub(super) fn get_aliased<'a>(
     canonical: &str,
     aliases: &[&str],
 ) -> Option<&'a JVal> {
-    get(fields, canonical).or_else(|| aliases.iter().find_map(|a| get(fields, a)))
+    if let Some(v) = get(fields, canonical) {
+        // A foreign spelling beside the canonical one is declared, and loses:
+        // read, and dropped (§15.8: an alias is not an undeclared member).
+        for a in aliases {
+            if let Some(i) = fields.iter().position(|(k, _)| k == a) {
+                kept_log::read(fields, i, None);
+            }
+        }
+        return Some(v);
+    }
+    {
+        aliases.iter().find_map(|a| {
+            let i = fields.iter().position(|(k, _)| k == a)?;
+            // Read under its foreign spelling: its place inside the node is the
+            // canonical member the encoder writes.
+            kept_log::read(fields, i, Some(canonical));
+            Some(&fields[i].1)
+        })
+    }
+}
+
+/// A `hostOnly` row of the IDL (a `"<closure>"` sentinel, a wire-omitted envelope
+/// member): declared, so a decoder that meets it reads it and drops it (§15.8).
+pub(super) fn host_only(fields: &Fields, key: &str) {
+    let _ = get(fields, key);
 }
 
 /// Require a canonical field or one of its aliases; the nested path always uses
@@ -420,7 +459,7 @@ pub(super) fn decode_jval(path: &str, j: &JVal) -> DResult<JVal> {
 /// absence is structural (Phase 677), has no bare spelling, and `decode_binding`
 /// is already this host's one implementation of it.
 pub(super) fn decode_i18n_args(path: &str, j: &JVal) -> DResult<Vec<(String, I18nArg)>> {
-    let fields = as_obj(path, j)?;
+    let fields = as_map(path, j)?;
     let mut out = Vec::with_capacity(fields.len());
     for (k, v) in fields {
         let arg_path = format!("{path}.{k}");
@@ -1929,6 +1968,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             Ok(Binding::Static { value })
         }
         Some(BindingTag::Query) => {
+            host_only(fields, "accessor");
             let name = req_string(path, fields, "name", "query name string")?;
             // Field aliases: deps / dependencies → dependsOn.
             let depends_on = match get_aliased(fields, "dependsOn", &["deps", "dependencies"]) {
@@ -1957,6 +1997,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             })
         }
         Some(BindingTag::Selection) => {
+            host_only(fields, "accessor");
             let node_id = req_string(path, fields, "nodeId", "selection NodeId string")?;
             // 0.2.9 — optional `defaultValue` (the Filter.defaultValue
             // convention); 0.2.10 — optional `field` (the declarative
@@ -2028,6 +2069,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
         // the host cannot honour must not be rendered at a neighbouring
         // resolution in silence.
         Some(BindingTag::Now) => {
+            host_only(fields, "accessor");
             let grain = match get(fields, "grain") {
                 None => None,
                 Some(v) => Some(decode_time_grain(&format!("{path}.grain"), v)?),
@@ -2039,7 +2081,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             let args = match get(fields, "args") {
                 None => None,
                 Some(v) => {
-                    let arg_fields = as_obj(&format!("{path}.args"), v)?;
+                    let arg_fields = as_map(&format!("{path}.args"), v)?;
                     let mut out = Vec::with_capacity(arg_fields.len());
                     for (k, arg) in arg_fields {
                         out.push((k.clone(), decode_binding(&format!("{path}.args.{k}"), arg)?));
@@ -2876,7 +2918,7 @@ pub(super) const TONE_MAP_KEYS: [&str; 3] = ["map", "toneMap", "tones"];
 /// report when the map has nine entries. A non-string value is a `WRONG_TYPE` and
 /// already reports at the right path, so it passes through untouched.
 pub(super) fn decode_tone_map(path: &str, j: &JVal) -> DResult<BTreeMap<String, ToneVariant>> {
-    let fields = as_obj(path, j)?;
+    let fields = as_map(path, j)?;
     let mut map = BTreeMap::new();
     for (key, v) in fields {
         let entry_path = format!("{path}.{key}");
@@ -3183,7 +3225,7 @@ pub(super) fn decode_fragment_arg(path: &str, j: &JVal) -> DResult<FragmentArg> 
 }
 
 pub(super) fn decode_fragment_args(path: &str, j: &JVal) -> DResult<Vec<(String, FragmentArg)>> {
-    let fields = as_obj(path, j)?;
+    let fields = as_map(path, j)?;
     let mut out = Vec::with_capacity(fields.len());
     for (key, value) in fields {
         out.push((
@@ -3259,7 +3301,7 @@ pub(super) fn dec_map<T>(
     j: &JVal,
     f: impl Fn(&str, &JVal) -> DResult<T>,
 ) -> DResult<Vec<(String, T)>> {
-    let entries = as_obj(path, j)?;
+    let entries = as_map(path, j)?;
     let mut out = Vec::with_capacity(entries.len());
     for (k, v) in entries {
         out.push((k.clone(), f(&format!("{path}.{k}"), v)?));
@@ -4198,8 +4240,9 @@ pub(super) fn check_move_node(path: &str, fields: &Fields) -> DResult<()> {
 
 /// `Node` — the §21 node-depth and total-node bounds, entered on the way DOWN;
 /// the guard pops in `Drop`, so the count is right on every error path.
-pub(super) fn enter_node(path: &str) -> DResult<crate::limits::NodeGuard> {
-    crate::limits::NodeGuard::enter().map_err(|b| limit_error(path, b))
+pub(super) fn enter_node(path: &str) -> DResult<(crate::limits::NodeGuard, kept_log::KeptScope)> {
+    let guard = crate::limits::NodeGuard::enter().map_err(|b| limit_error(path, b))?;
+    Ok((guard, kept_log::KeptScope::enter()))
 }
 
 /// `TreeOp` — the op axis, counted separately and held to the same ceiling
@@ -4403,6 +4446,222 @@ pub fn decode_node(json: &str) -> Result<Node, DecodeError> {
             decode_node_ast("$", &ast)
         }
         Err(e) => Err(parse_failure(&e)),
+    }
+}
+
+/// `Node.keptMembers` (dialect `HOST_SLOTS`): the members of this node's JSON
+/// that its decode did not read, at their places inside the node and stopping
+/// at child nodes (§15.8). Runs after every other field of the node is read.
+pub(super) fn decode_node_kept(_path: &str, fields: &Fields) -> DResult<KeptMembers> {
+    Ok(kept_log::collect(fields, true))
+}
+
+/// Decode a canonical-JSON `TreeOp`, keeping the members its objects do not
+/// declare: the op's own in the returned carrier, a carried node's in that node.
+pub(super) fn decode_op_kept(json: &str) -> Result<KeptOp, DecodeError> {
+    if let Some(e) = document_bytes_error(json) {
+        return Err(e);
+    }
+    match parse(json) {
+        Ok(ast) => {
+            crate::limits::reset_walk();
+            // Held across the decode AND the collection: the read log is the
+            // decode's, and the collection reads it.
+            let _scope = kept_log::KeptScope::enter();
+            let op = decode_tree_op_ast("$", &ast)?;
+            let kept = match &ast {
+                JVal::Obj(fields) => kept_log::collect(fields, false),
+                _ => KeptMembers::empty(),
+            };
+            Ok(KeptOp::with_kept(op, kept))
+        }
+        Err(e) => Err(parse_failure(&e)),
+    }
+}
+
+/// The kept members a value decoded at `path`'s place would carry: run `decode`
+/// over `value` while the read log is kept, then collect what it did not read.
+/// The apply engine judges an `UpdateProp` value this way (§15.8: the op's own
+/// value brings the kept members its bytes carry).
+pub(crate) fn kept_of_value<T>(value: &JVal, decode: impl FnOnce(&JVal) -> T) -> (T, KeptMembers) {
+    let _scope = kept_log::KeptScope::enter();
+    let out = decode(value);
+    let kept = kept_log::collect_value(value);
+    (out, kept)
+}
+
+/// The decoder's read log, for keeping an undeclared member (WIRE_FORMAT §15.8,
+/// Phase 2883). Every member a decoder reads goes through [`get`] (or
+/// [`get_aliased`]), and every object it decodes against a shape through
+/// [`as_obj`], so "undeclared" is measured here rather than restated: a member
+/// of a shaped object that nothing read is one its shape does not declare.
+/// Objects are identified by their member buffer's address, which is stable for
+/// as long as the parsed document lives, and the log lives exactly that long: it
+/// is cleared when the outermost decode scope opens and when it closes.
+mod kept_log {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+
+    use super::Fields;
+    use crate::canonical::JVal;
+    use crate::wire::model::{KeptMember, KeptMembers, KeptStep};
+
+    #[derive(Default)]
+    struct Log {
+        depth: usize,
+        /// Objects decoded against a shape.
+        entered: HashSet<usize>,
+        /// Node objects: a node's members are its own slot's, never its parent's.
+        nodes: HashSet<usize>,
+        /// `(object, member index)` read, with the canonical name when the member
+        /// was read under a foreign spelling.
+        read: HashMap<(usize, usize), Option<String>>,
+    }
+
+    impl Log {
+        fn clear(&mut self) {
+            self.entered.clear();
+            self.nodes.clear();
+            self.read.clear();
+        }
+    }
+
+    thread_local! {
+        static LOG: RefCell<Log> = RefCell::new(Log::default());
+    }
+
+    fn id(fields: &Fields) -> usize {
+        fields.as_ptr() as usize
+    }
+
+    /// One decode scope: the outermost one opens a fresh log and clears it on
+    /// close, so no address outlives the document it was taken from.
+    pub(crate) struct KeptScope(());
+
+    impl KeptScope {
+        pub(crate) fn enter() -> KeptScope {
+            LOG.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.depth == 0 {
+                    l.clear();
+                }
+                l.depth += 1;
+            });
+            KeptScope(())
+        }
+    }
+
+    impl Drop for KeptScope {
+        fn drop(&mut self) {
+            LOG.with(|l| {
+                let mut l = l.borrow_mut();
+                l.depth -= 1;
+                if l.depth == 0 {
+                    l.clear();
+                }
+            });
+        }
+    }
+
+    pub(super) fn entered(fields: &Fields) {
+        if fields.is_empty() {
+            return;
+        }
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth > 0 {
+                l.entered.insert(id(fields));
+            }
+        });
+    }
+
+    pub(super) fn read(fields: &Fields, i: usize, canonical: Option<&str>) {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth == 0 {
+                return;
+            }
+            let slot = l.read.entry((id(fields), i)).or_insert(None);
+            if let Some(c) = canonical {
+                *slot = Some(c.to_string());
+            }
+        });
+    }
+
+    /// The kept members of the object `fields` and every object inside it,
+    /// stopping at node objects. `is_node` marks `fields` itself as a node, so a
+    /// parent's collection stops at it.
+    pub(super) fn collect(fields: &Fields, is_node: bool) -> KeptMembers {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth == 0 {
+                return KeptMembers::empty();
+            }
+            if is_node {
+                l.nodes.insert(id(fields));
+            }
+            let mut out = Vec::new();
+            members(&l, fields, &mut Vec::new(), &mut out);
+            KeptMembers::from_members(out)
+        })
+    }
+
+    /// [`collect`] over a value that is not itself a node.
+    pub(super) fn collect_value(v: &JVal) -> KeptMembers {
+        LOG.with(|l| {
+            let l = l.borrow();
+            if l.depth == 0 {
+                return KeptMembers::empty();
+            }
+            let mut out = Vec::new();
+            value(&l, v, &mut Vec::new(), &mut out);
+            KeptMembers::from_members(out)
+        })
+    }
+
+    fn value(l: &Log, v: &JVal, at: &mut Vec<KeptStep>, out: &mut Vec<KeptMember>) {
+        match v {
+            JVal::Obj(fields) if !l.nodes.contains(&id(fields)) => members(l, fields, at, out),
+            JVal::Arr(items) => {
+                for (i, x) in items.iter().enumerate() {
+                    at.push(KeptStep::Index(i));
+                    value(l, x, at, out);
+                    at.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn members(l: &Log, fields: &Fields, at: &mut Vec<KeptStep>, out: &mut Vec<KeptMember>) {
+        let oid = id(fields);
+        let shaped = !fields.is_empty() && l.entered.contains(&oid);
+        for (i, (k, v)) in fields.iter().enumerate() {
+            match l.read.get(&(oid, i)) {
+                None if shaped => {
+                    // Undeclared on a shaped object: kept, unless it holds a
+                    // null (§15.8 canonical form, rule 3: dropped, never written).
+                    if !holds_null(v) {
+                        out.push(KeptMember::new(at.clone(), k.clone(), v.clone()));
+                    }
+                }
+                read => {
+                    let name = read.cloned().flatten().unwrap_or_else(|| k.clone());
+                    at.push(KeptStep::Key(name));
+                    value(l, v, at, out);
+                    at.pop();
+                }
+            }
+        }
+    }
+
+    fn holds_null(v: &JVal) -> bool {
+        match v {
+            JVal::Null => true,
+            JVal::Arr(items) => items.iter().any(holds_null),
+            JVal::Obj(fields) => fields.iter().any(|(_, x)| holds_null(x)),
+            _ => false,
+        }
     }
 }
 

@@ -67,6 +67,8 @@ fn project_node(sources: &BindingSources, node: &Node) -> Node {
         // a node from a tree that is also used for editing.
         visible: node.visible.clone(),
         fallback: node.fallback.clone(),
+        // Phase 2883 — the node's kept members travel with it (WIRE_FORMAT 15.8).
+        kept_members: node.kept_members.clone(),
     }
 }
 

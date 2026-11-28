@@ -84,6 +84,7 @@ fn series_of(input: &str) -> Vec<f64> {
 /// encode rather than a bare spec encode.
 fn encode_as_node(name: &str, drawing: fuaran_rs::wire::DrawingSpec) -> String {
     let node = Node {
+        kept_members: fuaran_rs::wire::KeptMembers::empty(),
         id: format!("sparkline-{name}"),
         kind: NodeKind::Drawing(drawing),
         state: StateBehaviour::default(),
@@ -203,6 +204,7 @@ fn the_golden_comparison_discriminates() {
 
 fn render_series(values: &[f64]) -> String {
     let node = Node {
+        kept_members: fuaran_rs::wire::KeptMembers::empty(),
         id: "spark".to_string(),
         kind: NodeKind::Sparkline(SparklineSpec {
             source: Binding::Static {
