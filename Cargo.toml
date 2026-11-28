@@ -141,6 +141,20 @@ name = "fuaran-ui"
 # TABLE_ROW_LIMIT}` and `render::server::{ChartTablePolicy, chart_table_id,
 # render_to_html_with_chart_table}`; `ChartTablePolicy::Off` renders every chart
 # byte for byte as before. No signature moves.
+# Phase 2883 rides it, BREAKING in surface (the class the draft already
+# carries) and WIRE-VISIBLE: a member an object's shape does not declare is KEPT
+# on re-encode (WIRE_FORMAT 15.8, the ruling of 2026-11-28), where it was
+# dropped. `Node` gains one public field, `kept_members: KeptMembers`, so a full
+# `Node` literal no longer compiles; add `kept_members: KeptMembers::empty()`
+# (or `Default::default()`). No other type changes shape: `TreeOp` keeps its
+# shape and a decoded op's own kept members ride beside it in the new `KeptOp`.
+# New public items: `wire::{KeptMembers, KeptMember, KeptStep, KeptOp}`,
+# `ops::apply_kept`, `diff::diff_kept`, and the validator code `FUARAN175`
+# (a Warning per kept member). BEHAVIOUR: re-encoding writes a kept member back
+# at its ordinal place as a canonical value (one holding a null is dropped), so
+# a kept member is in every hash and digest over the encoding; `ops::apply` and
+# `diff::diff` follow the object-local rule; the diff takes the `EditNode` floor
+# for a change confined to a kind's kept members.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

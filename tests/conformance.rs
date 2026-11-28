@@ -1203,12 +1203,7 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "devtools-relay",
         FamilyAnswer::NotApplicable("this host ships no devtools relay endpoint"),
     ),
-    (
-        "diff/keptMember",
-        FamilyAnswer::Pending(
-            "the structural diff has no kept members to compare until this host keeps them (WIRE_FORMAT 15.8)",
-        ),
-    ),
+    ("diff/keptMember", FamilyAnswer::Covered), // kept_member_diff_goldens_take_their_floors
     ("diff/treeDiff", FamilyAnswer::Covered),
     ("elicitation-answer-accept", FamilyAnswer::Covered),
     ("elicitation-answer-reject", FamilyAnswer::Covered),
@@ -1229,12 +1224,10 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
             "this host renders a grid as inert HTML and leaves event-to-store wiring to the app, so no viewport of its, server or wasm32 client, measures a viewport or writes a window descriptor",
         ),
     ),
-    (
-        "kept-member",
-        FamilyAnswer::Pending(
-            "the codec drops an undeclared member on re-encode; keeping it (WIRE_FORMAT 15.8, the ruling of 2026-11-28) is this host's own adoption, not yet made",
-        ),
-    ),
+    // The kept_member_* legs below and tests/kept_member.rs (Phase 2883). The
+    // policy vectors naming a policy narrower than admit-all are not run while
+    // decode-policy is not applicable here, and a leg below reds when it is not.
+    ("kept-member", FamilyAnswer::Covered),
     (
         "laws/canonicalFormLaws",
         FamilyAnswer::Pending(
