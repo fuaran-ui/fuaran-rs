@@ -141,6 +141,12 @@ name = "fuaran-ui"
 # TABLE_ROW_LIMIT}` and `render::server::{ChartTablePolicy, chart_table_id,
 # render_to_html_with_chart_table}`; `ChartTablePolicy::Off` renders every chart
 # byte for byte as before. No signature moves.
+# Phase 2872 rides it, a BEHAVIOUR change in rendered output plus ADDITIVE items:
+# a chart whose `yFields` is empty reads its series off its rows (every numeric
+# column but `xField`, Ordinal-ordered, named by column; more than 32 is the
+# refusal drawing), where it drew none and offered no table. New public items:
+# `render::chart_lowering::{lower_spec, derived_series_fields, series_fields_of,
+# MAX_SERIES}`. A chart naming its series renders as before. No signature moves.
 # Phase 2883 rides it, BREAKING in surface (the class the draft already
 # carries) and WIRE-VISIBLE: a member an object's shape does not declare is KEPT
 # on re-encode (WIRE_FORMAT 15.8, the ruling of 2026-11-28), where it was

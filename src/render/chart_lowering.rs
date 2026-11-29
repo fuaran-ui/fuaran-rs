@@ -4030,6 +4030,139 @@ pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[Stri
     }
 }
 
+// ─── Series read from the rows (Phase 2568, WIRE_FORMAT §3.6.29) ─────────────
+//
+// An EMPTY `y_fields` means the chart's series are its rows' numeric columns:
+// every column other than `x_field` that at least one row carries as a number and
+// no row carries as anything else, one series per column, named by the column. An
+// empty cell (a `null`, or a key the row does not hold) says nothing either way,
+// so a ragged feed's sparse column still plots; so does a value of no recognised
+// type, as in the reference host's cell projection. A string or a boolean
+// disqualifies the column: a boolean is a flag, and a date (which reaches this
+// host as a string) is an axis. ORDER IS ORDINAL BY COLUMN NAME (UTF-16 code
+// units, the canonical writer's member order), the one order every host derives
+// alike. A non-empty `y_fields` is returned as authored, so every authored chart
+// lowers to the bytes it lowered to before.
+
+/// The reference host's series cap (`ChartLimits.defaults.MaxSeries`): more
+/// derived series than this is the refusal drawing, never a truncation.
+pub const MAX_SERIES: usize = 32;
+
+/// The numeric columns of `rows` other than `x_field`, Ordinal-ordered — the
+/// series an empty `y_fields` derives (Phase 2568).
+pub fn derived_series_fields(x_field: &str, rows: &[crate::canonical::JVal]) -> Vec<String> {
+    use crate::canonical::JVal;
+    use std::collections::BTreeSet;
+    let mut numeric: BTreeSet<&str> = BTreeSet::new();
+    let mut disqualified: BTreeSet<&str> = BTreeSet::new();
+    for row in rows {
+        let JVal::Obj(members) = row else { continue };
+        for (column, v) in members {
+            if column == x_field {
+                continue;
+            }
+            match v {
+                JVal::Num(_) => {
+                    numeric.insert(column);
+                }
+                JVal::Str(_) | JVal::Bool(_) => {
+                    disqualified.insert(column);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut fields: Vec<String> = numeric
+        .difference(&disqualified)
+        .map(|c| (*c).to_string())
+        .collect();
+    fields.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    fields
+}
+
+/// The series a chart plots over `rows`: its authored `y_fields`, or — when the
+/// list is empty — the columns [`derived_series_fields`] reads off the rows.
+pub fn series_fields_of(
+    spec: &crate::wire::ChartSpec,
+    rows: &[crate::canonical::JVal],
+) -> Vec<String> {
+    if spec.y_fields.is_empty() {
+        derived_series_fields(&spec.x_field, rows)
+    } else {
+        spec.y_fields.clone()
+    }
+}
+
+/// The drawing a refused lowering produces: the canvas, no shapes, and the
+/// refusal as the accessible description — the reference host's refusal drawing.
+fn refusal_drawing(title: Option<&TextSource>, description: String) -> DrawingSpec {
+    DrawingSpec {
+        view_box: ViewBox {
+            min_x: 0.0,
+            min_y: 0.0,
+            width: W,
+            height: H,
+        },
+        shapes: Vec::new(),
+        style: DrawStyle::default(),
+        title: title.cloned(),
+        description: Some(TextSource::Literal(description)),
+    }
+}
+
+/// Lower a wire `Chart` over its resolved rows under `style`: the series it
+/// plots ([`series_fields_of`]), each row projected onto them, then
+/// [`lower_chart_with`] with the spec's own declarations. A chart whose rows
+/// yield more derived series than [`MAX_SERIES`] is the refusal drawing. A
+/// heatmap's two fields are its row and value columns, never series, so they are
+/// never derived (the reference admits a heatmap before it reads any series).
+pub fn lower_spec(
+    spec: &crate::wire::ChartSpec,
+    rows: &[crate::canonical::JVal],
+    style: &ChartLowerStyle,
+) -> DrawingSpec {
+    let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
+        spec.y_fields.clone()
+    } else {
+        series_fields_of(spec, rows)
+    };
+    if y_fields.len() > MAX_SERIES {
+        return refusal_drawing(
+            spec.title.as_ref(),
+            format!(
+                "Chart not rendered: {} series exceeds the limit of {MAX_SERIES}.",
+                y_fields.len()
+            ),
+        );
+    }
+    let lowered_rows: Vec<LowerRow> = rows
+        .iter()
+        .map(|row| project_row(row, &spec.x_field, &y_fields))
+        .collect();
+    lower_chart_with(
+        spec.kind,
+        spec.stacked,
+        &spec.x_field,
+        &y_fields,
+        spec.title.as_ref(),
+        // The author's axis names, subtitle, legend placement, data labels, x
+        // scale and annotations travel with the spec; each label crosses
+        // UNRESOLVED, and every fallback is the lowering's.
+        &ChartTitles {
+            x_title: spec.x_title.as_ref(),
+            y_title: spec.y_title.as_ref(),
+            subtitle: spec.subtitle.as_ref(),
+            legend_position: spec.legend_position,
+            data_labels: spec.data_labels,
+            x_scale: spec.x_scale,
+            annotations: spec.annotations.as_deref(),
+        },
+        spec.value_format.as_ref(),
+        style,
+        &lowered_rows,
+    )
+}
+
 // ═══ The data-table alternative (Phase 2804) ════════════════════════════════
 //
 // The Rust twin of the reference host's `Charts.tableModel` (Phase 2776). A
@@ -4052,8 +4185,8 @@ pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[Stri
 // THE TABLE IS THE DRAWING'S VALUES, so this host offers one only for a chart
 // whose every plotted field this lowering reads. It does not yet read the
 // reference's withheld rows (Phase 2809), the interval, size, path and sort
-// channels (Phase 2654), the heatmap grid (Phase 2655) or series read off the
-// rows (Phase 2568). A chart declaring one of those where it applies is drawn
+// channels (Phase 2654) or the heatmap grid (Phase 2655). A chart declaring one
+// of those where it applies is drawn
 // here without it, and a table built by the reference's rule would then state
 // values, or an order, that this host's drawing does not; one built from this
 // drawing would show what the author withheld. Such a chart offers no table.
@@ -4061,8 +4194,8 @@ pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[Stri
 /// The most rows a chart's data table holds: the bound grid's limit.
 pub const TABLE_ROW_LIMIT: usize = 1000;
 
-/// The reference host's cost caps (`ChartLimits.defaults`).
-const TABLE_MAX_SERIES: usize = 32;
+/// The reference host's point cap (`ChartLimits.defaults`); its series cap is
+/// [`MAX_SERIES`].
 const TABLE_MAX_POINTS: usize = 10_000;
 
 /// A chart's data table: what the server renderer draws behind the disclosure.
@@ -4080,7 +4213,7 @@ pub struct ChartTable {
 
 /// Whether a chart declares, where it applies, a field this lowering does not
 /// read (see the section comment): such a chart offers no table.
-fn declares_an_unread_field(spec: &crate::wire::ChartSpec) -> bool {
+fn declares_an_unread_field(spec: &crate::wire::ChartSpec, y_fields: &[String]) -> bool {
     let one_series_kind = matches!(
         spec.kind,
         ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter
@@ -4091,9 +4224,8 @@ fn declares_an_unread_field(spec: &crate::wire::ChartSpec) -> bool {
     );
     let scatter = matches!(spec.kind, ChartKind::Scatter);
     matches!(spec.kind, ChartKind::Heatmap)
-        || spec.y_fields.is_empty()
         || spec.withheld_field.is_some()
-        || (spec.interval.is_some() && spec.y_fields.len() == 1 && one_series_kind)
+        || (spec.interval.is_some() && y_fields.len() == 1 && one_series_kind)
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
         || (spec.sort_by.is_some() && sortable_kind && spec.x_scale != Some(ChartXScale::Temporal))
 }
@@ -4116,11 +4248,11 @@ pub fn table_model(
     spec: &crate::wire::ChartSpec,
     rows: &[crate::canonical::JVal],
 ) -> Option<ChartTable> {
-    if rows.is_empty()
-        || rows.len() > TABLE_MAX_POINTS
-        || spec.y_fields.len() > TABLE_MAX_SERIES
-        || declares_an_unread_field(spec)
-    {
+    if rows.is_empty() || rows.len() > TABLE_MAX_POINTS {
+        return None;
+    }
+    let y_fields = series_fields_of(spec, rows);
+    if y_fields.len() > MAX_SERIES || declares_an_unread_field(spec, &y_fields) {
         return None;
     }
     let fmt = spec.value_format.as_ref();
@@ -4128,16 +4260,16 @@ pub fn table_model(
     let caption = spec.title.clone().unwrap_or_else(|| {
         TextSource::Literal(format!("{} data", summary_kind_words(spec.kind, stacked)))
     });
-    let mut columns = Vec::with_capacity(spec.y_fields.len() + 1);
+    let mut columns = Vec::with_capacity(y_fields.len() + 1);
     columns.push(spec.x_field.clone());
-    columns.extend(spec.y_fields.iter().cloned());
+    columns.extend(y_fields.iter().cloned());
     let table_rows = rows
         .iter()
         .take(TABLE_ROW_LIMIT)
         .map(|row| {
             let mut cells = Vec::with_capacity(columns.len());
             cells.push(project_row(row, &spec.x_field, &[]).category);
-            cells.extend(spec.y_fields.iter().map(|f| {
+            cells.extend(y_fields.iter().map(|f| {
                 present_value_of(row, f)
                     .map_or_else(String::new, |v| format_value(fmt, 1.0, false, v, v))
             }));

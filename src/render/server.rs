@@ -4532,41 +4532,13 @@ fn render_chart(ctx: &Ctx<'_>, node_id: &str, state: &StateBehaviour, spec: &Cha
     {
         return render_node(ctx, empty);
     }
-    let lowered_rows: Vec<super::chart_lowering::LowerRow> = rows
-        .iter()
-        .map(|row| super::chart_lowering::project_row(row, &spec.x_field, &spec.y_fields))
-        .collect();
-    // Phase 876 — the declared value-axis number format travels with the spec
-    // into the lowering (the style stays the host's default).
-    let drawing = super::chart_lowering::lower_chart_with(
-        spec.kind,
-        spec.stacked,
-        &spec.x_field,
-        &spec.y_fields,
-        spec.title.as_ref(),
-        // Phase 878 — the author's axis names + subtitle travel with the spec;
-        // the field-name fallback is the lowering's, not the renderer's.
-        &super::chart_lowering::ChartTitles {
-            x_title: spec.x_title.as_ref(),
-            y_title: spec.y_title.as_ref(),
-            subtitle: spec.subtitle.as_ref(),
-            // Phase 880 — the author's legend placement; the host DEFAULT lives in
-            // `ChartLowerStyle`, so absent here means "whatever the style says".
-            legend_position: spec.legend_position,
-            // Phase 881 — whether the values are written onto the picture.
-            data_labels: spec.data_labels,
-            // Phase 882 — what the x column MEANS. Absent here means `Category`,
-            // which is the default, so a pre-882 chart lowers unchanged.
-            x_scale: spec.x_scale,
-            // Phase 1490 — the data-addressed annotations (§4l). Semantic through
-            // and through: WHERE in the data a threshold, an episode or a shock
-            // sits is the author's meaning, and the lowering owns every pixel that
-            // draws it. Each label crosses UNRESOLVED, whichever arm it carries.
-            annotations: spec.annotations.as_deref(),
-        },
-        spec.value_format.as_ref(),
+    // Phase 2872 — the series it plots (authored, or read off the rows when it
+    // names none), the rows projected onto them, and every declaration of the spec
+    // travel into the lowering through one call; the style stays the host's default.
+    let drawing = super::chart_lowering::lower_spec(
+        spec,
+        rows,
         &super::chart_lowering::ChartLowerStyle::default(),
-        &lowered_rows,
     );
     // Phase 2804 — the data table, when the policy offers it and the lowering has
     // values to give (`table_model`): the drawing and its disclosure in one host

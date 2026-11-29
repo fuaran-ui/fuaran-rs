@@ -18,8 +18,8 @@ mod common;
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::render::BindingSources;
 use fuaran_rs::render::chart_lowering::{
-    ChartAxisUnitMode, ChartLowerStyle, ChartTable, ChartTitles, TABLE_ROW_LIMIT, lower_chart_with,
-    project_row, table_model,
+    ChartAxisUnitMode, ChartLowerStyle, ChartTable, ChartTitles, MAX_SERIES, TABLE_ROW_LIMIT,
+    derived_series_fields, lower_chart_with, lower_spec, project_row, table_model,
 };
 use fuaran_rs::render::egress::deny_non_local_egress;
 use fuaran_rs::render::server::{ChartTablePolicy, render_to_html_with_chart_table};
@@ -416,6 +416,169 @@ fn lowering_is_deterministic() {
     }
 }
 
+// ── Phase 2568 — series read from the rows (`chart-lowering/derived-series/`) ──
+//
+// A subfamily, so the top-level enumeration above does not reach it: an empty
+// `yFields` plots every numeric column but `xField`, Ordinal-ordered and named by
+// column, and a table over the series cap is the refusal drawing. Each case is
+// read as the wire `Chart` it describes and lowered through `lower_spec`, the path
+// the server renderer takes.
+
+/// The derived-series cases whose golden draws a MISSING value as a gap (WIRE_FORMAT
+/// §3.6.36's gap rule, re-cut by the reference host's Phase 2809), which this host's
+/// lowering does not yet apply: it still draws a missing value as a zero-height mark.
+/// The gap rule, and the byte-identity of these cases with it, are Phase 2808's
+/// (fuaran#2808). Until then each is pinned to the derived SERIES the reference
+/// reads and to the substitution law below, and asserted to differ from its golden,
+/// so the entry turns red the moment the gap rule lands and must then be removed.
+const DERIVED_AWAITING_THE_GAP_RULE: &[&str] = &["derived-mixed-columns"];
+
+fn derived_dir() -> std::path::PathBuf {
+    common::corpus_root()
+        .join("chart-lowering")
+        .join("derived-series")
+}
+
+fn drawing_json(id: &str, drawing: fuaran_rs::wire::DrawingSpec) -> String {
+    fuaran_rs::wire::encode_node(&Node {
+        kept_members: fuaran_rs::wire::KeptMembers::empty(),
+        id: id.to_string(),
+        kind: NodeKind::Drawing(drawing),
+        state: StateBehaviour::default(),
+        style: SemanticStyle::default(),
+        accessibility: None,
+        tooltip: None,
+        visible: None,
+        fallback: None,
+    })
+}
+
+fn derived_case(name: &str) -> (fuaran_rs::wire::ChartSpec, Vec<JVal>) {
+    let input = std::fs::read_to_string(derived_dir().join(format!("{name}.input.json")))
+        .unwrap_or_else(|e| panic!("{name}: input missing: {e}"));
+    chart_of_input(input.trim())
+}
+
+fn derived_lowered(id: &str, spec: &fuaran_rs::wire::ChartSpec, rows: &[JVal]) -> String {
+    drawing_json(id, lower_spec(spec, rows, &ChartLowerStyle::default()))
+}
+
+#[test]
+fn every_derived_series_case_lowers_to_its_golden() {
+    let names = discover_cases(&derived_dir());
+    for name in [
+        "derived-no-numeric",
+        "derived-one-numeric",
+        "derived-over-series-cap",
+    ] {
+        assert!(
+            names.iter().any(|n| n == name),
+            "{name} is no longer a case"
+        );
+    }
+    for awaiting in DERIVED_AWAITING_THE_GAP_RULE {
+        assert!(
+            names.iter().any(|n| n == awaiting),
+            "{awaiting} is no longer a case"
+        );
+    }
+    let mut certified = 0;
+    for name in &names {
+        let (spec, rows) = derived_case(name);
+        assert!(spec.y_fields.is_empty(), "{name}: names its series");
+        let golden = std::fs::read_to_string(derived_dir().join(format!("{name}.expected.json")))
+            .expect("golden");
+        let produced = derived_lowered(&format!("chart-{name}"), &spec, &rows);
+        if DERIVED_AWAITING_THE_GAP_RULE.contains(&name.as_str()) {
+            assert_ne!(
+                produced,
+                golden.trim(),
+                "{name} now matches its golden: remove it from DERIVED_AWAITING_THE_GAP_RULE"
+            );
+        } else {
+            assert_eq!(
+                produced,
+                golden.trim(),
+                "{name}: lowering drifted from the F# golden"
+            );
+            certified += 1;
+        }
+    }
+    assert!(certified >= 5, "only {certified} derived cases certified");
+}
+
+#[test]
+fn derived_series_ignore_the_column_order_the_document_writes() {
+    for name in discover_cases(&derived_dir()) {
+        let (spec, rows) = derived_case(&name);
+        let reversed: Vec<JVal> = rows
+            .iter()
+            .map(|r| match r {
+                JVal::Obj(m) => JVal::Obj(m.iter().rev().cloned().collect()),
+                other => other.clone(),
+            })
+            .collect();
+        assert_eq!(
+            derived_lowered("c", &spec, &reversed),
+            derived_lowered("c", &spec, &rows),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn derived_series_lower_to_the_bytes_of_the_chart_naming_the_same_columns() {
+    for name in discover_cases(&derived_dir()) {
+        if name == "derived-over-series-cap" {
+            continue;
+        }
+        let (spec, rows) = derived_case(&name);
+        let named = fuaran_rs::wire::ChartSpec {
+            y_fields: derived_series_fields(&spec.x_field, &rows),
+            ..spec.clone()
+        };
+        assert_eq!(
+            derived_lowered("c", &spec, &rows),
+            derived_lowered("c", &named, &rows),
+            "{name}"
+        );
+    }
+    let (spec, rows) = derived_case("derived-mixed-columns");
+    assert_eq!(
+        derived_series_fields(&spec.x_field, &rows),
+        ["orders", "revenue"]
+    );
+}
+
+#[test]
+fn over_the_series_cap_is_the_refusal_never_a_truncation() {
+    let (spec, rows) = derived_case("derived-over-series-cap");
+    assert_eq!(
+        derived_series_fields(&spec.x_field, &rows).len(),
+        MAX_SERIES + 1
+    );
+    let drawing = lower_spec(&spec, &rows, &ChartLowerStyle::default());
+    assert!(drawing.shapes.is_empty());
+    assert_eq!(table_model(&spec, &rows), None);
+}
+
+#[test]
+fn derived_series_read_numeric_columns_only_ordinal_ignoring_empty_cells() {
+    let rows = vec![
+        parse(r#"{"x":"a","b":1,"a":2.5,"t":"text","f":true,"n":null,"o":[1]}"#).unwrap(),
+        parse(
+            r#"{"x":"b","b":null,"a":3,"t":"more","f":false,"n":4,"\u00e9":1,"\ud83d\ude00":2,"\uff5e":3}"#,
+        )
+        .unwrap(),
+    ];
+    // Ordinal is UTF-16 code units: the astral character's lead surrogate sorts
+    // before U+FF5E, where a code-point sort would put it after.
+    assert_eq!(
+        derived_series_fields("x", &rows),
+        ["a", "b", "n", "\u{e9}", "\u{1f600}", "\u{ff5e}"]
+    );
+}
+
 // ── Phase 2804 — the data-table alternative ──────────────────────────────────
 //
 // The table model against the corpus's `chart-lowering/table-model/` goldens (the
@@ -427,13 +590,11 @@ fn lowering_is_deterministic() {
 // `render-oracle.fsx` there; its header carries the command).
 
 /// The cases this host does not certify, and why: each declares a field this
-/// host's lowering does not yet read (series read off the rows, the heatmap grid,
-/// withheld rows, the interval / size / path / sort channels — the subfamilies
-/// this suite does not run either), so its drawing here is drawn without it and
-/// the chart offers no table rather than one that disagrees with its drawing.
+/// host's lowering does not yet read (the heatmap grid, withheld rows, the
+/// interval / size / path / sort channels — the subfamilies this suite does not
+/// run either), so its drawing here is drawn without it and the chart offers no
+/// table rather than one that disagrees with its drawing.
 const TABLE_MODEL_NOT_CERTIFIED: &[&str] = &[
-    "derived-mixed-columns",
-    "derived-over-series-cap",
     "heatmap-missing-cells",
     "heatmap-refusal-cell-cap",
     "bar-withheld",
@@ -559,7 +720,15 @@ fn every_certified_table_model_case_yields_its_golden_byte_for_byte() {
         );
         certified += 1;
     }
-    assert!(certified >= 14, "only {certified} cases certified");
+    assert!(certified >= 16, "only {certified} cases certified");
+    // The two charts that name no series are certified with the rest (Phase 2872).
+    for derived in ["derived-mixed-columns", "derived-over-series-cap"] {
+        assert!(
+            names.iter().any(|n| n == derived),
+            "{derived} is no longer a case"
+        );
+        assert!(!TABLE_MODEL_NOT_CERTIFIED.contains(&derived));
+    }
 }
 
 #[test]
