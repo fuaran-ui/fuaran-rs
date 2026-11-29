@@ -39,6 +39,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use common::path_extends;
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::elicitation::{
     decode_answer_doc, decode_elicitation, decode_outcome, encode_elicitation, encode_outcome,
@@ -55,16 +56,6 @@ struct Fixture {
     expected_file: Option<String>,
     expected_error_code: Option<String>,
     expected_path: Option<String>,
-}
-
-/// WIRE_FORMAT §6: an `expectedPath` is a prefix of the reported path at a SEGMENT boundary, so it
-/// matches the whole path or the path followed by `.` or `[` — `$.kind.map.40` never accepts
-/// `$.kind.map.404`, and `$.kind.items` never accepts `$.kind.itemsX`.
-fn path_extends(path: &str, expected: &str) -> bool {
-    path == expected
-        || path
-            .strip_prefix(expected)
-            .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
 }
 
 #[test]

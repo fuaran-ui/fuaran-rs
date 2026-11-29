@@ -73,3 +73,14 @@ pub fn corpus_root() -> PathBuf {
     )
     .unwrap_or_else(|e| panic!("{e}"))
 }
+
+/// WIRE_FORMAT §6: an `expectedPath` is a prefix of the reported path at a SEGMENT boundary, so it
+/// matches the whole path or the path followed by `.` or `[` — `$.kind.map.40` never accepts
+/// `$.kind.map.404`, and `$.kind.items` never accepts `$.kind.itemsX`. Every corpus leg that
+/// checks an `expectedPath` uses this one matcher (fuaran#2381).
+pub fn path_extends(path: &str, expected: &str) -> bool {
+    path == expected
+        || path
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+}

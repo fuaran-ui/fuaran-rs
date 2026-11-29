@@ -66,9 +66,25 @@ fn every_reject_vector_refuses_with_the_recorded_code_and_path() {
         );
         let want = text(&vector, "expectedPath");
         assert!(
-            error.path.starts_with(&want),
+            common::path_extends(&error.path, &want),
             "{id}: {} vs {want}",
             error.path
         );
     }
+}
+
+#[test]
+fn the_reject_leg_matches_an_expected_path_by_whole_segments() {
+    assert!(!common::path_extends(
+        "$.kind.affordanceX",
+        "$.kind.affordance"
+    ));
+    assert!(!common::path_extends(
+        "$.kind.options.10",
+        "$.kind.options.1"
+    ));
+    assert!(common::path_extends(
+        "$.kind.affordance.pattern",
+        "$.kind.affordance"
+    ));
 }
