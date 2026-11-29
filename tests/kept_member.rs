@@ -1029,11 +1029,21 @@ fn an_auto_binding_holding_a_kept_member_is_written_with_it() {
         r#"{"$type":"Text","value":{"$type":"State","key":"f","zzProbe":1}}"#,
     );
     assert_eq!(round_trip(&text), text);
-    let range = form(
-        "f",
-        r#"{"$type":"Range","value":{"$type":"State","defaultValue":{"max":0,"min":0,"zzProbe":1},"key":"f"}}"#,
-    );
-    assert_eq!(round_trip(&range), range);
+    // The auto-binding spelled in full, its default the slot's placeholder, is
+    // the auto-binding: written to hold its kept member, its declared members at
+    // their defaults are not written, as a default `style` holding a kept member
+    // is written holding it alone (`kept-style-otherwise-default`).
+    let range = |default: &str| {
+        form(
+            "f",
+            &format!(
+                r#"{{"$type":"Range","value":{{"$type":"State","defaultValue":{default},"key":"f"}}}}"#
+            ),
+        )
+    };
+    let kept = range(r#"{"zzProbe":1}"#);
+    assert_eq!(round_trip(&range(r#"{"max":0,"min":0,"zzProbe":1}"#)), kept);
+    assert_eq!(round_trip(&kept), kept);
     let chip = filters(
         "q",
         r#"{"$type":"Text","value":{"$type":"Filter","name":"q","zzProbe":1}}"#,

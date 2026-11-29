@@ -504,6 +504,25 @@ pub(super) enum ControlAutoBind<'a> {
     FormFieldId(&'a str),
 }
 
+impl ControlAutoBind<'_> {
+    /// The auto-binding itself, as the encoder writes it when it is not
+    /// omitted: its default is undeclared, so the slot's placeholder is never
+    /// written and none is needed here.
+    fn written(self) -> String {
+        binding(&match self {
+            ControlAutoBind::FilterChip(name) => Binding::Filter {
+                name: name.to_string(),
+                default_value: None,
+            },
+            ControlAutoBind::FormFieldId(key) => Binding::State {
+                key: key.to_string(),
+                default_value: StaticValue::Ast(JVal::Null),
+                default_declared: false,
+            },
+        })
+    }
+}
+
 /// The typed auto-bind placeholders — must stay byte-identical to the decode
 /// side's `control_value_defaults`.
 pub(super) mod control_value_defaults {
@@ -1181,13 +1200,14 @@ pub(super) fn encode_op_kept(k: &KeptOp) -> String {
 
 /// `json` (canonical, as this encoder wrote it) with each kept member added to
 /// the object it was read from. Re-rendering canonical JSON is a fixed point, so
-/// only the kept members move the bytes. An object the encoder omitted because
-/// every member it declares is at its default (an empty `state`, a default
-/// `style`) is written again to hold its kept members, as a host declaring them
-/// writes it. A member whose place is not an object path in `json` (a lenient
-/// input whose shape the encoder normalised, a map read as a list) has no place
-/// to be written, and one whose name its object already carries is the object's
-/// own.
+/// only the kept members move the bytes. An object the encoder omitted at its
+/// default is written again to hold its kept members, as a host declaring them
+/// writes it (§15.8 canonical form, rule 5): an empty `state` or a default
+/// `style` as the object holding the kept members alone, and a control's
+/// `value` omitted as its auto-binding as that binding. A member whose place is
+/// not an object path in `json` (a lenient input whose shape the encoder
+/// normalised, a map read as a list) has no place to be written, and one whose
+/// name its object already carries is the object's own.
 fn with_kept(kept: &KeptMembers, json: String) -> String {
     if kept.is_empty() {
         return json;
@@ -1195,8 +1215,9 @@ fn with_kept(kept: &KeptMembers, json: String) -> String {
     let Ok(mut doc) = crate::canonical::parse(&json) else {
         return json;
     };
+    let written = doc.clone();
     for m in kept.iter() {
-        if let Some(JVal::Obj(fields)) = object_at(&mut doc, m.at())
+        if let Some(JVal::Obj(fields)) = object_at(&mut doc, &written, &[], m.at())
             && !fields.iter().any(|(k, _)| k == m.key())
         {
             fields.push((m.key().to_string(), m.value().clone()));
@@ -1205,7 +1226,14 @@ fn with_kept(kept: &KeptMembers, json: String) -> String {
     crate::canonical::render_canonical(&doc)
 }
 
-fn object_at<'a>(v: &'a mut JVal, at: &[KeptStep]) -> Option<&'a mut JVal> {
+/// The object at `at` below `v`, where `v` is at `above` in the encoder's own
+/// output `written`.
+fn object_at<'a>(
+    v: &'a mut JVal,
+    written: &JVal,
+    above: &[KeptStep],
+    at: &[KeptStep],
+) -> Option<&'a mut JVal> {
     let Some((step, rest)) = at.split_first() else {
         return Some(v);
     };
@@ -1216,7 +1244,9 @@ fn object_at<'a>(v: &'a mut JVal, at: &[KeptStep]) -> Option<&'a mut JVal> {
                 // Recreated only where every step left names a member, so a
                 // place that cannot be reached never leaves an empty object.
                 None if rest.iter().all(|s| matches!(s, KeptStep::Key(_))) => {
-                    fields.push((k.clone(), JVal::Obj(Vec::new())));
+                    let omitted =
+                        omitted_value(written, above, k).unwrap_or_else(|| JVal::Obj(Vec::new()));
+                    fields.push((k.clone(), omitted));
                     fields.len() - 1
                 }
                 None => return None,
@@ -1226,5 +1256,48 @@ fn object_at<'a>(v: &'a mut JVal, at: &[KeptStep]) -> Option<&'a mut JVal> {
         (JVal::Arr(items), KeptStep::Index(i)) => items.get_mut(*i)?,
         _ => return None,
     };
-    object_at(next, rest)
+    let above = [above, std::slice::from_ref(step)].concat();
+    object_at(next, written, &above, rest)
+}
+
+/// The value the encoder omitted as member `key` of the object at `at` in its
+/// own output `written`, where that value is not the empty object: a control's
+/// `value` omitted as the auto-binding its form field or filter chip implies
+/// (see `control_value_field`).
+fn omitted_value(written: &JVal, at: &[KeptStep], key: &str) -> Option<JVal> {
+    let [
+        owner @ ..,
+        KeptStep::Key(list),
+        KeptStep::Index(i),
+        KeptStep::Key(kind),
+    ] = at
+    else {
+        return None;
+    };
+    if key != "value" || kind != "kind" {
+        return None;
+    }
+    let owner = owner.iter().try_fold(written, |v, s| match (v, s) {
+        (JVal::Obj(_), KeptStep::Key(k)) => v.field(k),
+        (JVal::Arr(items), KeptStep::Index(i)) => items.get(*i),
+        _ => None,
+    })?;
+    let record = match owner.field(list)? {
+        JVal::Arr(items) => items.get(*i)?,
+        _ => return None,
+    };
+    // A `Form`'s fields are `FormField`s, auto-bound by id; a `Filters`' items
+    // are `FilterSpec`s, auto-bound by name.
+    let auto = match (owner.field("$type")?, list.as_str()) {
+        (JVal::Str(t), "fields") if t == "Form" => match record.field("id")? {
+            JVal::Str(id) => ControlAutoBind::FormFieldId(id),
+            _ => return None,
+        },
+        (JVal::Str(t), "items") if t == "Filters" => match record.field("name")? {
+            JVal::Str(name) => ControlAutoBind::FilterChip(name),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    crate::canonical::parse(&auto.written()).ok()
 }

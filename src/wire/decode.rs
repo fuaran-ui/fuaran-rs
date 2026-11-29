@@ -341,6 +341,16 @@ pub(super) fn get_aliased<'a>(
     }
 }
 
+/// A lenient wrapper's member, already read, whose value the encoder writes in
+/// the wrapper's place (a `Static` envelope round a bare pair, a `Bound` wrapper
+/// round a binding): a member kept inside the value is kept where the wrapper
+/// was, on the object the value re-spells (§15.8 carriage).
+pub(super) fn elide_wrapper(fields: &Fields, key: &str) {
+    if let Some(i) = fields.iter().position(|(k, _)| k == key) {
+        kept_log::elide(fields, i);
+    }
+}
+
 /// A declared member this host carries no Rust member for — a `hostOnly` row of
 /// the IDL (a wire-omitted envelope member) or a closure slot (the `"<closure>"`
 /// sentinel): declared, so a decoder that meets it reads it and drops it, and it
@@ -1772,7 +1782,10 @@ impl StaticSlot {
             StaticSlot::FloatPair => match v {
                 // Canonical: the bare `{min, max}` object (Phase 423 shape);
                 // lenient: a two-element `[min, max]` array (§3.6 coercion).
-                JVal::Obj(pf) => {
+                JVal::Obj(_) => {
+                    // Decoded against its closed table, so a member it does not
+                    // declare is kept (§15.8, ruled 2026-11-29).
+                    let pf = as_obj(path, v)?;
                     let (Some(min_j), Some(max_j)) = (get(pf, "min"), get(pf, "max")) else {
                         return Err(wrong_type(path, "object with min and max numbers"));
                     };
@@ -1817,7 +1830,9 @@ impl StaticSlot {
                 match v {
                     // Canonical: the bare `{from, to}` object (no `Static`
                     // envelope); lenient: a two-element `[from, to]` array.
-                    JVal::Obj(pf) => {
+                    JVal::Obj(_) => {
+                        // Decoded against its closed table, as the Range pair is.
+                        let pf = as_obj(path, v)?;
                         let (Some(from_j), Some(to_j)) = (get(pf, "from"), get(pf, "to")) else {
                             return Err(wrong_type(
                                 path,
@@ -1956,6 +1971,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
     // Decode-only; the canonical encoder never wraps bare-Binding slots.
     if tag == "Bound" {
         let inner = req(path, fields, "binding", "the wrapped Binding object")?;
+        elide_wrapper(fields, "binding");
         return decode_binding_slot(&format!("{path}.binding"), inner, slot);
     }
     match BindingTag::of(tag) {
@@ -1966,6 +1982,11 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // same per-slot parse, so the two cannot disagree.
             let null = JVal::Null;
             let v = get(fields, "value").unwrap_or(&null);
+            // A pair rides bare: the encoder strips this envelope (see
+            // `form_field_kind`), so the pair's own kept members go where it was.
+            if matches!(slot, StaticSlot::FloatPair | StaticSlot::StringPair) {
+                elide_wrapper(fields, "value");
+            }
             let value = slot.parse(&format!("{path}.value"), v)?;
             Ok(Binding::Static { value })
         }
@@ -2673,14 +2694,13 @@ pub(super) fn decode_form_field_kind(
         // `$type`) — accept it before the generic binding dispatch.
         Some(FormFieldKindTag::Range) => Ok(FormFieldKind::Range {
             value: match get(fields, "value") {
-                Some(JVal::Obj(pf))
+                Some(v @ JVal::Obj(pf))
                     if get(pf, "$type").is_none()
                         && get(pf, "min").is_some()
                         && get(pf, "max").is_some() =>
                 {
                     Binding::Static {
-                        value: StaticSlot::FloatPair
-                            .parse(&format!("{path}.value"), &JVal::Obj(pf.clone()))?,
+                        value: StaticSlot::FloatPair.parse(&format!("{path}.value"), v)?,
                     }
                 }
                 _ => value_or(StaticSlot::FloatPair, control_value_defaults::range())?,
@@ -2753,14 +2773,13 @@ pub(super) fn decode_form_field_kind(
             // lenient forms: `decode_binding_slot` routes a bare two-element array
             // and a `Static` envelope into `slot.parse`.
             let value = match get(fields, "value") {
-                Some(JVal::Obj(pf))
+                Some(v @ JVal::Obj(pf))
                     if get(pf, "$type").is_none()
                         && get(pf, "from").is_some()
                         && get(pf, "to").is_some() =>
                 {
                     Binding::Static {
-                        value: StaticSlot::StringPair
-                            .parse(&format!("{path}.value"), &JVal::Obj(pf.clone()))?,
+                        value: StaticSlot::StringPair.parse(&format!("{path}.value"), v)?,
                     }
                 }
                 _ => value_or(
@@ -3580,6 +3599,9 @@ pub(super) fn decode_button_group(path: &str, fields: &Fields) -> DResult<Vec<Te
 }
 
 /// `BoxLayout` — a `Grid` naming neither a column count nor a template is `Auto`.
+/// The `Auto` is the same object re-spelled, so a member `Grid` does not declare
+/// is kept on it; `Grid`'s own members have no place on `Auto` and go (§15.8
+/// carriage, ruled 2026-11-29).
 pub(super) fn grid_without_columns(path: &str, j: &JVal) -> Option<DResult<BoxLayout>> {
     match j {
         JVal::Obj(fields)
@@ -3587,7 +3609,11 @@ pub(super) fn grid_without_columns(path: &str, j: &JVal) -> Option<DResult<BoxLa
                 && get_aliased(fields, "cols", &["columns"]).is_none() =>
         {
             match opt_string(path, fields, "templateColumns") {
-                Ok(None) => Some(Ok(BoxLayout::Auto)),
+                Ok(None) => {
+                    kept_log::entered(fields);
+                    let _ = get(fields, "gap");
+                    Some(Ok(BoxLayout::Auto))
+                }
                 Ok(Some(_)) => None,
                 Err(e) => Some(Err(e)),
             }
@@ -4492,9 +4518,20 @@ mod kept_log {
         entered: HashSet<usize>,
         /// Node objects: a node's members are its own slot's, never its parent's.
         nodes: HashSet<usize>,
-        /// `(object, member index)` read, with the canonical name when the member
-        /// was read under a foreign spelling.
-        read: HashMap<(usize, usize), Option<String>>,
+        /// `(object, member index)` read, and the step its place takes.
+        read: HashMap<(usize, usize), Step>,
+    }
+
+    /// The step a read member takes in the place of what lies inside it.
+    enum Step {
+        /// Its own name.
+        Own,
+        /// The canonical name: the member was read under a foreign spelling.
+        Canonical(String),
+        /// No step: the member's value takes the place of the object holding
+        /// it, a lenient wrapper the encoder strips (§15.8 carriage: an object a
+        /// declared canonicalisation re-spells is the same object).
+        Elided,
     }
 
     impl Log {
@@ -4560,9 +4597,20 @@ mod kept_log {
             if l.depth == 0 {
                 return;
             }
-            let slot = l.read.entry((id(fields), i)).or_insert(None);
+            let slot = l.read.entry((id(fields), i)).or_insert(Step::Own);
             if let Some(c) = canonical {
-                *slot = Some(c.to_string());
+                *slot = Step::Canonical(c.to_string());
+            }
+        });
+    }
+
+    /// Mark member `i` of `fields`, already read, as a stripped wrapper's: what
+    /// lies inside it is placed where `fields` is.
+    pub(super) fn elide(fields: &Fields, i: usize) {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth > 0 {
+                l.read.insert((id(fields), i), Step::Elided);
             }
         });
     }
@@ -4624,8 +4672,12 @@ mod kept_log {
                         out.push(KeptMember::new(at.clone(), k.clone(), v.clone()));
                     }
                 }
+                Some(Step::Elided) => value(l, v, at, out),
                 read => {
-                    let name = read.cloned().flatten().unwrap_or_else(|| k.clone());
+                    let name = match read {
+                        Some(Step::Canonical(c)) => c.clone(),
+                        _ => k.clone(),
+                    };
                     at.push(KeptStep::Key(name));
                     value(l, v, at, out);
                     at.pop();
