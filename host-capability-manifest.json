@@ -575,6 +575,7 @@
     "Kind.DataGrid",
     "Kind.DataGrid.columns",
     "Kind.DataGrid.defaultSort",
+    "Kind.DataGrid.editOpKey",
     "Kind.DataGrid.editStateKey",
     "Kind.DataGrid.editable",
     "Kind.DataGrid.exportable",

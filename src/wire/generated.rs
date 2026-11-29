@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "845dd130d6ae7cbcbea4126d4db697ebba4864f4467ab18feaa303a2362fd7a3";
+pub const IDL_SHA256: &str = "b71362a5005ced13aa365d0e390016fc243963b6d903f9d0faca7ca1945045f9";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -629,6 +629,7 @@ pub struct GridSpec {
     /// Phase 863 — the declared edit DESTINATION: a State key on the grid, not
     /// a per-cell host closure (which carries no destination across the wire).
     pub edit_state_key: Option<String>,
+    pub edit_op_key: Option<String>,
     /// Phase 934 — declarative row reorder; omitted-when-false, the same
     /// convention as `editable`. Edits and reorders share one destination.
     pub reorderable: bool,
@@ -2717,7 +2718,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn grid_spec(v: &GridSpec) -> String {
-        let GridSpec { columns: m_columns, editable: m_editable, row_key: m_row_key, row_key_field: m_row_key_field, sort_state_key: m_sort_state_key, page_size: m_page_size, page_state_key: m_page_state_key, default_sort: m_default_sort, edit_state_key: m_edit_state_key, reorderable: m_reorderable, transfer_in_key: m_transfer_in_key, transfer_out_key: m_transfer_out_key, keep_rows_together: m_keep_rows_together, repeat_header: m_repeat_header, exportable: m_exportable, window_state_key: m_window_state_key, row_total: m_row_total, source: m_source, static_rows: m_static_rows, on_row_click: m_on_row_click } = v;
+        let GridSpec { columns: m_columns, editable: m_editable, row_key: m_row_key, row_key_field: m_row_key_field, sort_state_key: m_sort_state_key, page_size: m_page_size, page_state_key: m_page_state_key, default_sort: m_default_sort, edit_state_key: m_edit_state_key, edit_op_key: m_edit_op_key, reorderable: m_reorderable, transfer_in_key: m_transfer_in_key, transfer_out_key: m_transfer_out_key, keep_rows_together: m_keep_rows_together, repeat_header: m_repeat_header, exportable: m_exportable, window_state_key: m_window_state_key, row_total: m_row_total, source: m_source, static_rows: m_static_rows, on_row_click: m_on_row_click } = v;
         let mut f: Vec<Field> = vec![field("columns", enc_list(m_columns, column_erased))];
         if *m_editable != defaults::DATA_GRID_EDITABLE {
             f.push(field("editable", boolean(*m_editable)));
@@ -2742,6 +2743,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_edit_state_key {
             f.push(field("editStateKey", s(x)));
+        }
+        if let Some(x) = m_edit_op_key {
+            f.push(field("editOpKey", s(x)));
         }
         if *m_reorderable != defaults::DATA_GRID_REORDERABLE {
             f.push(field("reorderable", boolean(*m_reorderable)));
@@ -4557,6 +4561,7 @@ pub(super) mod gen_decode {
         let m_page_state_key = field_opt(path, fields, "pageStateKey", &[], dec_string)?;
         let m_default_sort = field_opt(path, fields, "defaultSort", &[], decode_default_sort)?;
         let m_edit_state_key = field_opt(path, fields, "editStateKey", &[], dec_string)?;
+        let m_edit_op_key = field_opt(path, fields, "editOpKey", &[], dec_string)?;
         let m_reorderable = field_or(path, fields, "reorderable", &[], defaults::DATA_GRID_REORDERABLE, as_bool)?;
         let m_transfer_in_key = field_opt(path, fields, "transferInKey", &[], dec_string)?;
         let m_transfer_out_key = field_opt(path, fields, "transferOutKey", &[], dec_string)?;
@@ -4568,7 +4573,7 @@ pub(super) mod gen_decode {
         let m_source = decode_grid_source(path, fields)?;
         let m_static_rows = field_opt(path, fields, "staticRows", &[], decode_static_rows)?;
         let m_on_row_click = field_opt(path, fields, "onRowClick", &[], dec_closure)?;
-        let v = GridSpec { columns: m_columns, editable: m_editable, row_key: m_row_key, row_key_field: m_row_key_field, sort_state_key: m_sort_state_key, page_size: m_page_size, page_state_key: m_page_state_key, default_sort: m_default_sort, edit_state_key: m_edit_state_key, reorderable: m_reorderable, transfer_in_key: m_transfer_in_key, transfer_out_key: m_transfer_out_key, keep_rows_together: m_keep_rows_together, repeat_header: m_repeat_header, exportable: m_exportable, window_state_key: m_window_state_key, row_total: m_row_total, source: m_source, static_rows: m_static_rows, on_row_click: m_on_row_click };
+        let v = GridSpec { columns: m_columns, editable: m_editable, row_key: m_row_key, row_key_field: m_row_key_field, sort_state_key: m_sort_state_key, page_size: m_page_size, page_state_key: m_page_state_key, default_sort: m_default_sort, edit_state_key: m_edit_state_key, edit_op_key: m_edit_op_key, reorderable: m_reorderable, transfer_in_key: m_transfer_in_key, transfer_out_key: m_transfer_out_key, keep_rows_together: m_keep_rows_together, repeat_header: m_repeat_header, exportable: m_exportable, window_state_key: m_window_state_key, row_total: m_row_total, source: m_source, static_rows: m_static_rows, on_row_click: m_on_row_click };
         check_grid(path, fields, &v)?;
         Ok(v)
     }
@@ -7190,6 +7195,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.DataGrid",
     "Kind.DataGrid.columns",
     "Kind.DataGrid.defaultSort",
+    "Kind.DataGrid.editOpKey",
     "Kind.DataGrid.editStateKey",
     "Kind.DataGrid.editable",
     "Kind.DataGrid.exportable",

@@ -482,6 +482,8 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             columns: spec.columns.clone(),
             editable: spec.editable,
             exportable: spec.exportable,
+            // Phase 2750 — the edit record key, a state-key name: untouched.
+            edit_op_key: spec.edit_op_key.clone(),
             transfer_in_key: spec.transfer_in_key.clone(),
             transfer_out_key: spec.transfer_out_key.clone(),
             source: spec.source.clone(),
