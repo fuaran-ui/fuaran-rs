@@ -3128,6 +3128,22 @@ pub(super) const GRID_NEAR_MISSES: &[(&str, &str)] = &[
         "behavior",
         "sibling fields on the grid (sortStateKey / pageStateKey / pageSize / editStateKey / defaultSort) — grid behaviour is not a nested record",
     ),
+    // Phase 1125 / 2902 — the export affordance's near misses (WIRE_FORMAT §3.1
+    // table). A silently ignored `export: true` is the fake-affordance shape
+    // arriving through the decoder; `exportable_csv` names a format the
+    // specification deliberately leaves to the renderer.
+    (
+        "export",
+        "exportable — the grid's export affordance is a boolean named exportable",
+    ),
+    (
+        "exportable_csv",
+        "exportable — the format is the renderer's, not the document's; the flag names the affordance only",
+    ),
+    (
+        "downloadable",
+        "exportable — the grid's export affordance is a boolean named exportable",
+    ),
 ];
 
 /// `true` when `text` is a canonical ISO-8601 date the temporal axis can place —
