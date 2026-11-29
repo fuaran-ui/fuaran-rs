@@ -613,3 +613,532 @@ fn no_edit_names_a_kept_member() {
     .expect_err("a ReplaceBinding naming a kept member is refused");
     assert_eq!(slot.code.as_str(), "SlotNotFound");
 }
+
+// ─── Every position keeps its member (Phase 2909) ────────────────────────────
+//
+// For every object of every node fixture, one undeclared member is placed on it
+// (A: the fixture as it stands) and, where the object is not the root, on the
+// object reduced to its minimal form (B: `{}` or its `$type` alone, the form the
+// encoder omits at a default), as WIRE_FORMAT §15.8 rules (2026-11-28 and
+// 2026-11-29). A decode that keeps the member re-encodes it exactly once, ON the
+// object it was read from, at a fixed point, and moves nothing else: the output
+// with the member taken out re-encodes to the control's bytes (the fixture for A,
+// the minimal form without the member for B).
+//
+// The exceptions are §15.8's, each named by `Exception`:
+//
+// - the hosted slot (`HostedSlot`);
+// - the `Print` arm, an enumerated refusal (`PrintArm`);
+// - an object the IDL types as a map (`MapEntry`): every member of it is an
+//   entry, so the probe is an entry of the wrong type and is refused; such an
+//   object is not decoded against a closed table, so it is no position (§15.8
+//   scope).
+//
+// The other §15.8 classes cannot arise for this probe and the test checks why:
+// the probe's name appears nowhere in `idl.json` and in no node fixture, so it is
+// no declared alias or shorthand, no declared normalisation, no retired member,
+// no `hostOnly` row, no member of an enumerated near-miss set and no member of a
+// closed artefact. A minimal form the decoder refuses is no position either (B
+// is then not run): its own control does not decode.
+
+/// The probe member. No shape declares it.
+const PROBE: &str = "zzProbe";
+
+/// The §15.8 exceptions the every-position test meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Exception {
+    /// The hosted slot: a `Transform` binding whole (its columnar source and
+    /// schema, its pipeline and every stage in it) and every expression (an
+    /// `Expr` binding's `expr`, every `Expr` node and cell value inside a stage
+    /// or a parameter). Decoded by the column codec that owns it (§3.6.26),
+    /// which keeps that codec's rule: an object that is, or lies inside, a
+    /// `Transform` or `Expr` binding case.
+    HostedSlot,
+    /// The `Print` arm (§3.6.14), an enumerated refusal: it refuses every member
+    /// beside `$type`.
+    PrintArm,
+    /// An entry of an object the IDL types as a map: refused as an ill-typed
+    /// entry, never an undeclared member.
+    MapEntry,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+fn where_of(at: &[Step]) -> String {
+    let mut p = "$".to_string();
+    for s in at {
+        match s {
+            Step::Key(k) => p.push_str(&format!(".{k}")),
+            Step::Index(i) => p.push_str(&format!("[{i}]")),
+        }
+    }
+    p
+}
+
+/// Every object of `v`, by its steps from the root, the root first.
+fn objects(v: &JVal, at: &mut Vec<Step>, out: &mut Vec<Vec<Step>>) {
+    match v {
+        JVal::Obj(fields) => {
+            out.push(at.clone());
+            for (k, x) in fields {
+                at.push(Step::Key(k.clone()));
+                objects(x, at, out);
+                at.pop();
+            }
+        }
+        JVal::Arr(items) => {
+            for (i, x) in items.iter().enumerate() {
+                at.push(Step::Index(i));
+                objects(x, at, out);
+                at.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn value_at<'a>(v: &'a JVal, at: &[Step]) -> Option<&'a JVal> {
+    at.iter().try_fold(v, |v, s| match (v, s) {
+        (JVal::Obj(_), Step::Key(k)) => v.field(k),
+        (JVal::Arr(items), Step::Index(i)) => items.get(*i),
+        _ => None,
+    })
+}
+
+/// `v` with the object at `at` replaced by `f` of its members.
+/// An object's members, as the JSON layer holds them.
+type Members = Vec<(String, JVal)>;
+
+/// A rewrite of one object's members.
+type Rewrite = dyn Fn(&[(String, JVal)]) -> Members;
+
+fn replaced(v: &JVal, at: &[Step], f: &Rewrite) -> JVal {
+    match (v, at.split_first()) {
+        (JVal::Obj(fields), None) => JVal::Obj(f(fields)),
+        (JVal::Obj(fields), Some((Step::Key(k), rest))) => JVal::Obj(
+            fields
+                .iter()
+                .map(|(n, x)| {
+                    let x = if n == k {
+                        replaced(x, rest, f)
+                    } else {
+                        x.clone()
+                    };
+                    (n.clone(), x)
+                })
+                .collect(),
+        ),
+        (JVal::Arr(items), Some((Step::Index(i), rest))) => JVal::Arr(
+            items
+                .iter()
+                .enumerate()
+                .map(|(j, x)| {
+                    if j == *i {
+                        replaced(x, rest, f)
+                    } else {
+                        x.clone()
+                    }
+                })
+                .collect(),
+        ),
+        _ => panic!("no object at {}", where_of(at)),
+    }
+}
+
+fn with_probe(fields: &[(String, JVal)]) -> Members {
+    let mut out = fields.to_vec();
+    out.push((PROBE.to_string(), JVal::Num(1.0)));
+    out
+}
+
+fn without_probe(fields: &[(String, JVal)]) -> Members {
+    fields.iter().filter(|(k, _)| k != PROBE).cloned().collect()
+}
+
+fn minimal(fields: &[(String, JVal)]) -> Members {
+    fields
+        .iter()
+        .filter(|(k, _)| k == "$type")
+        .cloned()
+        .collect()
+}
+
+fn type_of(v: Option<&JVal>) -> Option<&str> {
+    match v.and_then(|o| o.field("$type")) {
+        Some(JVal::Str(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// The exception the object at `at` falls under before any decode: the hosted
+/// slot, when it is or lies inside a `Transform` or `Expr` binding case.
+fn hosted(doc: &JVal, at: &[Step]) -> bool {
+    (0..=at.len()).any(|n| matches!(type_of(value_at(doc, &at[..n])), Some("Transform" | "Expr")))
+}
+
+/// The exception a refusal of the probed document is: the `Print` arm, or an
+/// entry of a map. Anything else is no exception.
+fn refusal_exception(
+    doc: &JVal,
+    at: &[Step],
+    maps: &BTreeSet<String>,
+    err: &fuaran_rs::wire::DecodeError,
+) -> Option<Exception> {
+    if err.path != format!("{}.{PROBE}", where_of(at)) {
+        return None;
+    }
+    if type_of(value_at(doc, at)) == Some("Print") {
+        return Some(Exception::PrintArm);
+    }
+    match at.last() {
+        Some(Step::Key(holder)) if maps.contains(holder) => Some(Exception::MapEntry),
+        _ => None,
+    }
+}
+
+fn reencoded(json: &str) -> Option<String> {
+    decode_node(json).ok().map(|n| encode_node(&n))
+}
+
+/// Why the encoding `out` of the probed document (the probe on the object at
+/// `at` of `control`) does not keep the probe; `None` when it keeps it.
+fn lost(control: &JVal, at: &[Step], out: &str) -> Option<String> {
+    let count = out.matches(&format!("\"{PROBE}\":1")).count();
+    if count != 1 {
+        return Some(format!("the member is written {count} times: {out}"));
+    }
+    let doc = parse(out).expect("an encoding parses");
+    if value_at(&doc, at).and_then(|o| o.field(PROBE)) != Some(&JVal::Num(1.0)) {
+        return Some(format!("the member is not on its object: {out}"));
+    }
+    if reencoded(out).as_deref() != Some(out) {
+        return Some(format!("the encoding is no fixed point: {out}"));
+    }
+    let taken_out = render_canonical(&replaced(&doc, at, &without_probe));
+    let want = reencoded(&render_canonical(control));
+    if reencoded(&taken_out) != want {
+        return Some(format!(
+            "it moves more than the member: {out} (control {})",
+            want.unwrap_or_default()
+        ));
+    }
+    None
+}
+
+/// What the every-position test met: `(fixture variant $-path, why)` for each
+/// position that loses its member, and how many positions it checked and
+/// excused, by exception.
+fn every_position() -> (Vec<String>, usize, BTreeMap<Exception, usize>) {
+    let maps = map_member_names();
+    let mut lost_at = Vec::new();
+    let mut checked = 0;
+    let mut excused: BTreeMap<Exception, usize> = BTreeMap::new();
+    for (id, text) in node_fixtures() {
+        let doc = parse(&text).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let mut all = Vec::new();
+        objects(&doc, &mut Vec::new(), &mut all);
+        for at in all {
+            if hosted(&doc, &at) {
+                *excused.entry(Exception::HostedSlot).or_default() += 1;
+                continue;
+            }
+            let mut variants = vec![("A", doc.clone())];
+            if !at.is_empty() {
+                let control = replaced(&doc, &at, &minimal);
+                if decode_node(&render_canonical(&control)).is_ok() {
+                    variants.push(("B", control));
+                }
+            }
+            for (variant, control) in variants {
+                checked += 1;
+                let probed = replaced(&control, &at, &with_probe);
+                let place = format!("{id} {variant} {}", where_of(&at));
+                match decode_node(&render_canonical(&probed)) {
+                    Err(e) => match refusal_exception(&probed, &at, &maps, &e) {
+                        Some(x) => *excused.entry(x).or_default() += 1,
+                        None => {
+                            lost_at.push(format!("{place}: refused ({:?} at {})", e.code, e.path))
+                        }
+                    },
+                    Ok(n) => {
+                        if let Some(why) = lost(&control, &at, &encode_node(&n)) {
+                            lost_at.push(format!("{place}: {why}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (lost_at, checked, excused)
+}
+
+/// Every object of every node fixture keeps an undeclared member, outside the
+/// §15.8 exceptions.
+#[test]
+fn every_position_of_the_node_fixtures_keeps_an_undeclared_member() {
+    let corpus = common::corpus_root();
+    let idl = std::fs::read_to_string(corpus.join("idl.json")).expect("reading idl.json");
+    assert!(!idl.contains(PROBE), "idl.json declares the probe member");
+    for (id, text) in node_fixtures() {
+        assert!(!text.contains(PROBE), "{id} carries the probe member");
+    }
+    let (lost_at, checked, excused) = every_position();
+    assert!(checked > 1000, "only {checked} positions were checked");
+    assert!(
+        excused.contains_key(&Exception::HostedSlot),
+        "the corpus no longer reaches the hosted slot: {excused:?}"
+    );
+    assert!(
+        lost_at.is_empty(),
+        "{} of {checked} positions lose an undeclared member outside the 15.8 exceptions ({excused:?}):\n{}",
+        lost_at.len(),
+        lost_at.join("\n")
+    );
+}
+
+// ─── The ruled positions, one named case each (Phase 2909) ───────────────────
+
+fn round_trip(json: &str) -> String {
+    encode_node(&decode_node(json).unwrap_or_else(|e| panic!("{json}: {e:?}")))
+}
+
+/// A node holding one form field `id` of the given control kind.
+fn form(id: &str, kind: &str) -> String {
+    format!(
+        r#"{{"id":"n","kind":{{"$type":"Form","fields":[{{"id":"{id}","kind":{kind},"label":"F"}}],"onSubmit":{{"$type":"Chain","ops":[]}},"submitLabel":"Go"}}}}"#
+    )
+}
+
+/// A node holding one filter chip `name` of the given control kind.
+fn filters(name: &str, kind: &str) -> String {
+    format!(
+        r#"{{"id":"n","kind":{{"$type":"Filters","items":[{{"kind":{kind},"label":"F","name":"{name}"}}]}}}}"#
+    )
+}
+
+fn boxed(layout: &str) -> String {
+    format!(
+        r#"{{"id":"n","kind":{{"$type":"Box","children":[],"layout":{layout},"role":"Group"}}}}"#
+    )
+}
+
+/// A bare `Grid` with no column spec is canonicalised to `Auto`, the same object
+/// re-spelled: it keeps its member on the `Auto`, and `Grid`'s own members, which
+/// have no place on `Auto`, go (§15.8 carriage, ruled 2026-11-29).
+#[test]
+fn a_bare_grid_canonicalised_to_auto_keeps_its_member() {
+    assert_eq!(
+        round_trip(&boxed(r#"{"$type":"Grid","zzProbe":1}"#)),
+        boxed(r#"{"$type":"Auto","zzProbe":1}"#)
+    );
+    assert_eq!(
+        round_trip(&boxed(r#"{"$type":"Grid","gap":4,"zzProbe":{"a":[1]}}"#)),
+        boxed(r#"{"$type":"Auto","zzProbe":{"a":[1]}}"#)
+    );
+    // Unchanged: no member, and a Grid that names its columns.
+    assert_eq!(
+        round_trip(&boxed(r#"{"$type":"Grid","gap":4}"#)),
+        boxed(r#"{"$type":"Auto"}"#)
+    );
+    assert_eq!(
+        round_trip(&boxed(r#"{"$type":"Grid","cols":2,"zzProbe":1}"#)),
+        boxed(r#"{"$type":"Grid","cols":2,"zzProbe":1}"#)
+    );
+}
+
+/// A `Range` value, the bare `{max, min}` pair, keeps its member, on a filter
+/// chip and on a form field.
+#[test]
+fn a_range_value_keeps_its_member() {
+    let chip = filters(
+        "age",
+        r#"{"$type":"Range","value":{"max":100,"min":0,"zzProbe":1}}"#,
+    );
+    assert_eq!(round_trip(&chip), chip);
+    let field = form(
+        "age",
+        r#"{"$type":"Range","value":{"max":10,"min":2,"zzProbe":1}}"#,
+    );
+    assert_eq!(round_trip(&field), field);
+}
+
+/// A `DateTimeRange` value keeps its member, bare and bound: in the bare
+/// `{from, to}` pair, and in the pair a `State` binding holds as its default.
+#[test]
+fn a_date_time_range_value_keeps_its_member_bare_and_bound() {
+    let bare = form(
+        "stay",
+        r#"{"$type":"DateTimeRange","value":{"from":"2026-03-01","to":"2026-03-08","zzProbe":1},"variant":"Date"}"#,
+    );
+    assert_eq!(round_trip(&bare), bare);
+    for key in ["shift", "other"] {
+        let bound = form(
+            "shift",
+            &format!(
+                r#"{{"$type":"DateTimeRange","value":{{"$type":"State","defaultValue":{{"from":"08:00","to":"17:00","zzProbe":1}},"key":"{key}"}},"variant":"Time"}}"#
+            ),
+        );
+        assert_eq!(round_trip(&bound), bound);
+    }
+}
+
+/// A State default pair that holds only an undeclared member keeps it, and the
+/// binding is written to hold it even where it is the field's auto-binding
+/// (§15.8 canonical form, rule 5). The empty pair's own form is not this phase's
+/// to change (Phase 2911): at the auto key the whole value is omitted, as it was.
+#[test]
+fn a_date_time_range_default_holding_only_a_member_keeps_it() {
+    let dtr = |default: &str, key: &str| {
+        form(
+            "shift",
+            &format!(
+                r#"{{"$type":"DateTimeRange","value":{{"$type":"State","defaultValue":{default},"key":"{key}"}},"variant":"Time"}}"#
+            ),
+        )
+    };
+    for key in ["shift", "other"] {
+        let kept = dtr(r#"{"zzProbe":1}"#, key);
+        assert_eq!(round_trip(&kept), kept);
+    }
+    assert_eq!(
+        round_trip(&dtr("{}", "shift")),
+        form("shift", r#"{"$type":"DateTimeRange","variant":"Time"}"#),
+        "the empty pair at the auto key: the value is omitted, as before"
+    );
+    assert_eq!(
+        round_trip(&dtr("{}", "other")),
+        form(
+            "shift",
+            r#"{"$type":"DateTimeRange","value":{"$type":"State","key":"other"},"variant":"Time"}"#
+        ),
+        "the empty pair at another key: an undeclared default, as before"
+    );
+}
+
+/// A control `value` the encoder omits as its context's auto-binding is written
+/// with the object when it holds a kept member (§15.8 rule 5), on a form field
+/// and on a filter chip, never as a bare object holding the member alone.
+#[test]
+fn an_auto_binding_holding_a_kept_member_is_written_with_it() {
+    let text = form(
+        "f",
+        r#"{"$type":"Text","value":{"$type":"State","key":"f","zzProbe":1}}"#,
+    );
+    assert_eq!(round_trip(&text), text);
+    let range = form(
+        "f",
+        r#"{"$type":"Range","value":{"$type":"State","defaultValue":{"max":0,"min":0,"zzProbe":1},"key":"f"}}"#,
+    );
+    assert_eq!(round_trip(&range), range);
+    let chip = filters(
+        "q",
+        r#"{"$type":"Text","value":{"$type":"Filter","name":"q","zzProbe":1}}"#,
+    );
+    assert_eq!(round_trip(&chip), chip);
+    // Without a kept member the auto-binding is omitted, as it always was.
+    assert_eq!(
+        round_trip(&form(
+            "f",
+            r#"{"$type":"Text","value":{"$type":"State","key":"f"}}"#
+        )),
+        form("f", r#"{"$type":"Text"}"#)
+    );
+}
+
+/// A lenient wrapper the encoder strips re-spells the object it wraps: the
+/// wrapped object's member is kept on the canonical object, never on a member
+/// the output does not have. The `Static` envelope round a range pair, and the
+/// `Bound` wrapper round a binding.
+#[test]
+fn a_member_inside_a_stripped_wrapper_is_kept_on_the_object_it_wraps() {
+    assert_eq!(
+        round_trip(&filters(
+            "age",
+            r#"{"$type":"Range","value":{"$type":"Static","value":{"max":1,"min":0,"zzProbe":1}}}"#
+        )),
+        filters(
+            "age",
+            r#"{"$type":"Range","value":{"max":1,"min":0,"zzProbe":1}}"#
+        )
+    );
+    assert_eq!(
+        round_trip(&form(
+            "w",
+            r#"{"$type":"DateTimeRange","value":{"$type":"Static","value":{"from":"a","to":"b","zzProbe":1}},"variant":"Date"}"#
+        )),
+        form(
+            "w",
+            r#"{"$type":"DateTimeRange","value":{"from":"a","to":"b","zzProbe":1},"variant":"Date"}"#
+        )
+    );
+    assert_eq!(
+        round_trip(&filters(
+            "age",
+            r#"{"$type":"Range","value":{"$type":"Bound","binding":{"$type":"State","key":"k","zzProbe":1}}}"#
+        )),
+        filters(
+            "age",
+            r#"{"$type":"Range","value":{"$type":"State","key":"k","zzProbe":1}}"#
+        )
+    );
+}
+
+/// A member whose value holds a null at any depth is dropped at each of the
+/// ruled positions (§15.8 canonical form, rule 3), and the output holds no null.
+#[test]
+fn a_member_holding_a_null_is_dropped_at_the_ruled_positions() {
+    type Doc = Box<dyn Fn(&str) -> String>;
+    let positions: [(&str, Doc); 4] = [
+        (
+            "Grid to Auto",
+            Box::new(|m| boxed(&format!(r#"{{"$type":"Grid"{m}}}"#))),
+        ),
+        (
+            "Range value",
+            Box::new(|m| {
+                filters(
+                    "age",
+                    &format!(r#"{{"$type":"Range","value":{{"max":1,"min":0{m}}}}}"#),
+                )
+            }),
+        ),
+        (
+            "DateTimeRange value",
+            Box::new(|m| {
+                form(
+                    "d",
+                    &format!(
+                        r#"{{"$type":"DateTimeRange","value":{{"from":"a","to":"b"{m}}},"variant":"Date"}}"#
+                    ),
+                )
+            }),
+        ),
+        (
+            "DateTimeRange State default",
+            Box::new(|m| {
+                form(
+                    "d",
+                    &format!(
+                        r#"{{"$type":"DateTimeRange","value":{{"$type":"State","defaultValue":{{"from":"a","to":"b"{m}}},"key":"d"}},"variant":"Date"}}"#
+                    ),
+                )
+            }),
+        ),
+    ];
+    for (name, doc) in &positions {
+        let plain = round_trip(&doc(""));
+        for null in [r#","zzProbe":null"#, r#","zzProbe":{"a":[1,null]}"#] {
+            let out = round_trip(&doc(null));
+            assert_eq!(out, plain, "{name}: a member holding a null is dropped");
+            assert!(!out.contains("null"), "{name}: {out}");
+        }
+        assert!(
+            round_trip(&doc(r#","zzProbe":1"#)).contains(r#""zzProbe":1"#),
+            "{name}: the control keeps a member that holds no null"
+        );
+    }
+}
