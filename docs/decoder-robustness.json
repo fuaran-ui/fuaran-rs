@@ -5,21 +5,21 @@
   "seed": "20260906",
   "iterations": 50000,
   "inputs": 100000,
-  "corpusSeeds": 450,
+  "corpusSeeds": 678,
   "corpusPresent": true,
-  "accepted": 971,
+  "accepted": 982,
   "rejectCodes": {
-    "EMPTY_NODE_ID": 17,
-    "INVALID_JSON": 72448,
-    "LIMIT_EXCEEDED": 2544,
-    "MISSING_FIELD": 11415,
-    "UNKNOWN_DU_CASE": 736,
-    "WRONG_NODE_KIND": 1268,
-    "WRONG_TYPE": 10601
+    "EMPTY_NODE_ID": 18,
+    "INVALID_JSON": 76552,
+    "LIMIT_EXCEEDED": 2526,
+    "MISSING_FIELD": 9760,
+    "UNKNOWN_DU_CASE": 784,
+    "WRONG_NODE_KIND": 1041,
+    "WRONG_TYPE": 8337
   },
   "counterexamples": 0,
-  "maxDecodeMs": 393.556,
-  "maxAllocBytes": 16639536,
-  "maxAllocRatio": 309.000,
-  "elapsedSeconds": 99.794
+  "maxDecodeMs": 110.166,
+  "maxAllocBytes": 16762488,
+  "maxAllocRatio": 307.000,
+  "elapsedSeconds": 51.912
 }
