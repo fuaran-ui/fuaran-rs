@@ -2474,6 +2474,12 @@ pub(super) const DECODE_ALIASES: &[(&str, &str, &[&str], &str)] = &[
         "a spelling models write for this field",
     ),
     (
+        "TransformParam",
+        "from",
+        &["value"],
+        "the `{name, value}` entry models write; only two members exist, so the concept is unambiguous",
+    ),
+    (
         "LabelValueRow",
         "value",
         &["data"],

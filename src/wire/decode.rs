@@ -2324,41 +2324,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
                     )),
                 ));
             }
-            let params = match get(fields, "params") {
-                None => None,
-                // Lenient AI-ingest (§3.6): a `{name: <Binding>}` MAP is
-                // accepted alongside the canonical `[{from, name}]` array —
-                // normalised to the array form sorted by name (the reference
-                // host's map iteration order).
-                Some(JVal::Obj(map_fields)) => {
-                    let mut entries: Vec<(&String, &JVal)> =
-                        map_fields.iter().map(|(k, v)| (k, v)).collect();
-                    entries.sort_by_key(|(k, _)| *k);
-                    let mut out = Vec::with_capacity(entries.len());
-                    for (name, from_j) in entries {
-                        let from = decode_binding(&format!("{path}.params.{name}.from"), from_j)?;
-                        out.push(TransformParam {
-                            name: name.clone(),
-                            from,
-                        });
-                    }
-                    Some(out)
-                }
-                Some(v) => {
-                    let items = as_arr(&format!("{path}.params"), v)?;
-                    let mut out = Vec::with_capacity(items.len());
-                    for (i, item) in items.iter().enumerate() {
-                        // Each entry is located by its index (WIRE_FORMAT §29.3).
-                        let p = format!("{path}.params[{i}]");
-                        let pf = as_obj(&p, item)?;
-                        let name = req_string(&p, pf, "name", "param name string")?;
-                        let from_j = req(&p, pf, "from", "param source Binding")?;
-                        let from = decode_binding(&format!("{p}.from"), from_j)?;
-                        out.push(TransformParam { name, from });
-                    }
-                    Some(out)
-                }
-            };
+            let params = decode_binding_params(path, fields)?;
             Ok(Binding::Transform {
                 params,
                 pipeline,

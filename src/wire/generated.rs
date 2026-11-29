@@ -5441,7 +5441,7 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_transform_param(path: &str, j: &JVal) -> DResult<TransformParam> {
         let fields = as_obj(path, j)?;
-        let m_from = field_req(path, fields, "from", &[], "TransformParam.from: Binding<JSON value>", decode_binding)?;
+        let m_from = field_req(path, fields, "from", &["value"], "TransformParam.from: Binding<JSON value>", decode_binding)?;
         let m_name = field_req(path, fields, "name", &[], "TransformParam.name: string", dec_string)?;
         Ok(TransformParam { from: m_from, name: m_name })
     }
