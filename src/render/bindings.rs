@@ -355,6 +355,14 @@ fn value_to_cells(value: &Value<'_>) -> Option<Vec<Cell>> {
             StaticValue::StringList(items) => {
                 Some(items.iter().map(|s| Cell::Str(s.clone())).collect())
             }
+            // Phase 2755 — a knot list binds a knot parameter as its pairs
+            // flattened, `x0, y0, x1, y1, …`, the shape the compute layer reads.
+            StaticValue::Knots(items) => Some(
+                items
+                    .iter()
+                    .flat_map(|&(x, y)| [Cell::Float(x), Cell::Float(y)])
+                    .collect(),
+            ),
             StaticValue::Options(_)
             | StaticValue::StringOpt(_)
             | StaticValue::FloatSeq(_)
@@ -370,6 +378,25 @@ fn jval_to_cells(j: &JVal) -> Option<Vec<Cell>> {
     let JVal::Arr(items) = j else {
         return None;
     };
+    // Phase 2755 — a KNOT LIST (an array of `[x, y]` pairs, a `Curve` field's
+    // value) is the one array of arrays admitted: its pairs flatten, in order,
+    // to the `x0, y0, x1, y1, …` cells the compute layer reads a knot parameter
+    // from. Any other nested array keeps the refusal.
+    if !items.is_empty()
+        && items
+            .iter()
+            .all(|item| matches!(item, JVal::Arr(pair) if pair.len() == 2))
+    {
+        let mut cells = Vec::with_capacity(items.len() * 2);
+        for item in items {
+            if let JVal::Arr(pair) = item {
+                for c in pair {
+                    cells.push(jval_to_cell(c)?);
+                }
+            }
+        }
+        return Some(cells);
+    }
     let mut cells = Vec::with_capacity(items.len());
     for item in items {
         cells.push(jval_to_cell(item)?);

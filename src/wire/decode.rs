@@ -1649,6 +1649,8 @@ pub(super) enum StaticSlot {
     FloatPair,
     /// The 0.7.0 `FormFieldKind.DateRange` ordered `(from, to)` ISO-8601 pair.
     StringPair,
+    /// Phase 2755 — the `FormFieldKind.Curve` knot list, held to the knot rule.
+    Knots,
 }
 
 impl StaticSlot {
@@ -1676,6 +1678,7 @@ impl StaticSlot {
             StaticSlot::Rows => StaticValue::Rows(vec![]),
             StaticSlot::FloatPair => StaticValue::FloatPair(0.0, 0.0),
             StaticSlot::StringPair => StaticValue::StringPair(String::new(), String::new()),
+            StaticSlot::Knots => StaticValue::Knots(vec![]),
         }
     }
 
@@ -1735,6 +1738,46 @@ impl StaticSlot {
                     Ok(StaticValue::StringList(out))
                 }
             },
+            // Phase 2755 — every refusal is reported at the value slot with the
+            // knot rule's own sentence: a member that is not a pair of numbers is
+            // the same mistake as two knots out of order (a value no
+            // `Interpolate` reads), so it is one refusal at one path.
+            StaticSlot::Knots => {
+                let refused = |why: &str| {
+                    wrong_type(
+                        path,
+                        &format!(
+                            "a knot list an Interpolate accepts ({why}) (WIRE_FORMAT.md §3.6.39)"
+                        ),
+                    )
+                };
+                let JVal::Arr(items) = v else {
+                    return Err(refused("a knot list is an array of [x, y] pairs"));
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for (k, item) in items.iter().enumerate() {
+                    let pair = match item {
+                        JVal::Arr(pair) if pair.len() == 2 => pair,
+                        _ => {
+                            return Err(refused(&format!(
+                                "knot {k} is not an [x, y] pair of numbers"
+                            )));
+                        }
+                    };
+                    match (as_float(path, &pair[0]), as_float(path, &pair[1])) {
+                        (Ok(x), Ok(y)) => out.push((x, y)),
+                        _ => {
+                            return Err(refused(&format!(
+                                "knot {k} is not an [x, y] pair of numbers"
+                            )));
+                        }
+                    }
+                }
+                if let Some(why) = super::knots::check_knots(&out) {
+                    return Err(refused(&why));
+                }
+                Ok(StaticValue::Knots(out))
+            }
             StaticSlot::FloatSeq => match v {
                 JVal::Null => Ok(StaticValue::FloatSeq(vec![])),
                 JVal::Str(s) if s == OPAQUE => Ok(StaticValue::FloatSeq(vec![])),
@@ -2820,6 +2863,43 @@ pub(super) fn decode_form_field_kind(
                 value: value_or(StaticSlot::StringList, control_value_defaults::tokens())?,
                 suggestions,
                 allow_free_text,
+                on_change,
+            })
+        }
+        // Phase 2755 — the curve input (WIRE_FORMAT.md §3.6.39). `x` and `y` are
+        // REQUIRED and each must be a scale (finite ends, `min` below `max`),
+        // refused rather than widened: a control with no extent has nothing to
+        // draw its knots between. A `Static` value is held to the compute
+        // layer's own knot rule by `StaticSlot::Knots`. A knot OUTSIDE the
+        // declared scales is a property of the value, left to the validator and
+        // the submission floor. The auto-binding's placeholder is the straight
+        // line across the decoded scales.
+        Some(FormFieldKindTag::Curve) => {
+            let method = match get(fields, "method") {
+                None => defaults::FORM_FIELD_KIND_CURVE_METHOD,
+                Some(j) => decode_curve_method(&format!("{path}.method"), j)?,
+            };
+            let scale = |name: &str| -> DResult<RangePair> {
+                let p = format!("{path}.{name}");
+                let Some(j) = get(fields, name) else {
+                    return Err(missing_field(path, name, "Curve scale {max, min}"));
+                };
+                let pair = decode_range_pair(&p, j)?;
+                if !super::knots::is_curve_scale(pair.min, pair.max) {
+                    return Err(wrong_type(
+                        &p,
+                        "a scale {max, min} with finite ends and min below max — a curve                          needs an extent to draw its knots in (WIRE_FORMAT.md §3.6.39)",
+                    ));
+                }
+                Ok(pair)
+            };
+            let (x, y) = (scale("x")?, scale("y")?);
+            let seeded = super::knots::seeded_curve((x.min, x.max), (y.min, y.max));
+            Ok(FormFieldKind::Curve {
+                value: value_or(StaticSlot::Knots, StaticValue::Knots(seeded))?,
+                method,
+                x,
+                y,
                 on_change,
             })
         }

@@ -254,6 +254,10 @@ pub enum StaticValue {
     /// — no `Static` envelope (exactly the `FloatPair` posture above). The pair
     /// is ORDERED: a literal `from` sorting after its `to` is a decode error.
     StringPair(String, String),
+    /// Phase 2755 — `[x, y]` knot lists (the `FormFieldKind.Curve` value): the
+    /// `Interpolate` literal's own `knots` spelling, in the document's order. A
+    /// `Static` literal is held to the knot rule (`wire::knots`) at decode.
+    Knots(Vec<(f64, f64)>),
 }
 
 /// Phase 818 — a `Binding::Transform`'s source slot (mirror of the reference

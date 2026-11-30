@@ -116,6 +116,10 @@ pub(super) fn static_value(v: &StaticValue) -> String {
         StaticValue::StringOpt(Some(x)) => s(x),
         StaticValue::StringList(items) => arr(items.iter().map(|x| s(x)).collect()),
         StaticValue::FloatSeq(items) => arr(items.iter().map(|&x| num(x)).collect()),
+        StaticValue::Knots(items) => arr(items
+            .iter()
+            .map(|&(x, y)| arr(vec![num(x), num(y)]))
+            .collect()),
         StaticValue::Markers(items) => arr(items.iter().map(map_marker).collect()),
         StaticValue::Rows(rows) => arr(rows.iter().map(row).collect()),
         // The Range pair rides as the bare `{max, min}` object (Phase 423
@@ -883,6 +887,29 @@ pub(super) fn form_field_kind(auto_bind: ControlAutoBind<'_>, k: &FormFieldKind)
                 value,
             ));
             case_obj("Tokens", fields)
+        }
+        // Phase 2755 — `method` omits at `linear`; `x` and `y` always emit (they
+        // are the scales). The auto-binding's placeholder is the straight line
+        // across those scales.
+        FormFieldKind::Curve {
+            value,
+            method,
+            x,
+            y,
+            on_change,
+        } => {
+            let mut fields = handler_field("onChange", on_change);
+            if *method != defaults::FORM_FIELD_KIND_CURVE_METHOD {
+                fields.push(field("method", s(method.as_str())));
+            }
+            fields.extend(control_value_field(
+                auto_bind,
+                StaticValue::Knots(super::knots::seeded_curve((x.min, x.max), (y.min, y.max))),
+                value,
+            ));
+            fields.push(field("x", range_pair(x)));
+            fields.push(field("y", range_pair(y)));
+            case_obj("Curve", fields)
         }
         // Phase 1130 — `max` is the scale and always emits; `allowHalf` omits
         // at false, the SHORTEST rating document being the whole-star one.

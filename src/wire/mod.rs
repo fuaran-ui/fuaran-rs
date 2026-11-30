@@ -15,6 +15,7 @@ pub mod grid_edit;
 #[cfg(feature = "idl-codegen")]
 #[doc(hidden)]
 pub mod idl_codegen;
+pub mod knots;
 mod model;
 mod result;
 

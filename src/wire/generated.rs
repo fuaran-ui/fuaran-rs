@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "b71362a5005ced13aa365d0e390016fc243963b6d903f9d0faca7ca1945045f9";
+pub const IDL_SHA256: &str = "85f110c35a5f4085ce7fcf602e704e6179c21a4e7302e43332229e0a379d1548";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -31,6 +31,7 @@ bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie
 bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None" });
 bare_enum!(ChartXScale { Category => "Category", Temporal => "Temporal" });
 bare_enum!(CompareOp { Eq => "eq", Neq => "neq", Lt => "lt", Lte => "lte", Gt => "gt", Gte => "gte" });
+bare_enum!(CurveMethod { Linear => "linear", Step => "step", MonotoneCubic => "monotoneCubic" });
 bare_enum!(DateStyle { Short => "Short", Medium => "Medium", Long => "Long", Full => "Full" });
 bare_enum!(DateTimeVariant { Date => "Date", Time => "Time", DateTime => "DateTime" });
 bare_enum!(DeterminismSource { Deterministic => "Deterministic", Clock => "Clock", Random => "Random", Network => "Network" });
@@ -359,6 +360,7 @@ pub const CANONICAL_FORM_FIELD_KINDS: &[&str] = &[
     "Rating",
     "Color",
     "Tokens",
+    "Curve",
 ];
 
 pub(crate) const FORMAT_TAGS: &[&str] = &[
@@ -1356,6 +1358,12 @@ pub struct MetricComparison {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RangePair {
+    pub max: f64,
+    pub min: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SelectOption {
     pub label: TextSource,
     pub value: String,
@@ -2106,6 +2114,23 @@ pub enum FormFieldKind {
         suggestions: Option<Binding>,
         value: Binding,
     },
+    /// Phase 2755 — a response curve the reader SHAPES by moving its knots,
+    /// whose value is the knot list an `Interpolate` expression reads through a
+    /// named list parameter (WIRE_FORMAT.md §3.6.39).
+    ///
+    /// `x` and `y` are the declared domain and range, both REQUIRED, each a
+    /// `RangePair` with `min` below `max` (a scale that is not one is refused at
+    /// decode). `method` omits at `linear`; its tokens are `Interpolate`'s own
+    /// `kind` tags. `value` is a `Binding` of `[[x, y], …]` — at least two knots,
+    /// every coordinate finite, `x` strictly increasing — and a `Static` literal
+    /// that breaks the rule is refused at the value slot.
+    Curve {
+        method: CurveMethod,
+        on_change: Option<Closure>,
+        value: Binding,
+        x: RangePair,
+        y: RangePair,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2555,6 +2580,7 @@ pub(crate) mod defaults {
     pub(crate) const FORM_FIELD_KIND_COMBOBOX_ALLOW_FREE_TEXT: bool = false;
     pub(crate) const FORM_FIELD_KIND_RATING_ALLOW_HALF: bool = false;
     pub(crate) const FORM_FIELD_KIND_TOKENS_ALLOW_FREE_TEXT: bool = true;
+    pub(crate) const FORM_FIELD_KIND_CURVE_METHOD: CurveMethod = CurveMethod::Linear;
     pub(crate) const MEDIA_KIND_VIDEO_AUTOPLAY: bool = false;
 }
 
@@ -3570,6 +3596,11 @@ pub(super) mod gen_encode {
             f.push(field("polarity", s(m_polarity.as_str())));
         }
         obj(f)
+    }
+
+    pub(in super::super) fn range_pair(v: &RangePair) -> String {
+        let RangePair { max: m_max, min: m_min } = v;
+        obj(vec![field("max", num(*m_max)), field("min", num(*m_min))])
     }
 
     pub(in super::super) fn select_option(v: &SelectOption) -> String {
@@ -5345,6 +5376,13 @@ pub(super) mod gen_decode {
         Ok(MetricComparison { label: m_label, value: m_value, format: m_format, polarity: m_polarity })
     }
 
+    pub(in super::super) fn decode_range_pair(path: &str, j: &JVal) -> DResult<RangePair> {
+        let fields = as_obj(path, j)?;
+        let m_max = field_req(path, fields, "max", &[], "RangePair.max: number", as_float)?;
+        let m_min = field_req(path, fields, "min", &[], "RangePair.min: number", as_float)?;
+        Ok(RangePair { max: m_max, min: m_min })
+    }
+
     pub(in super::super) fn decode_select_option(path: &str, j: &JVal) -> DResult<SelectOption> {
         if let Some(r) = select_option_shorthand(path, j) {
             return r;
@@ -6038,6 +6076,7 @@ pub(super) mod gen_decode {
         Rating,
         Color,
         Tokens,
+        Curve,
     }
 
     impl FormFieldKindTag {
@@ -6058,6 +6097,7 @@ pub(super) mod gen_decode {
                 "Rating" => Some(Self::Rating),
                 "Color" => Some(Self::Color),
                 "Tokens" => Some(Self::Tokens),
+                "Curve" => Some(Self::Curve),
                 _ => None,
             }
         }
@@ -6561,6 +6601,10 @@ pub(super) mod gen_decode {
         decode_enum(path, j, "CompareOp", CompareOp::from_wire, CompareOp::WIRE_NAMES, &[])
     }
 
+    pub(in super::super) fn decode_curve_method(path: &str, j: &JVal) -> DResult<CurveMethod> {
+        decode_enum(path, j, "CurveMethod", CurveMethod::from_wire, CurveMethod::WIRE_NAMES, &[])
+    }
+
     pub(in super::super) fn decode_date_style(path: &str, j: &JVal) -> DResult<DateStyle> {
         decode_enum(path, j, "DateStyle", DateStyle::from_wire, DateStyle::WIRE_NAMES, &[])
     }
@@ -7028,6 +7072,12 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "FormFieldKind.Combobox.onChange",
     "FormFieldKind.Combobox.options",
     "FormFieldKind.Combobox.value",
+    "FormFieldKind.Curve",
+    "FormFieldKind.Curve.method",
+    "FormFieldKind.Curve.onChange",
+    "FormFieldKind.Curve.value",
+    "FormFieldKind.Curve.x",
+    "FormFieldKind.Curve.y",
     "FormFieldKind.DateTime",
     "FormFieldKind.DateTime.max",
     "FormFieldKind.DateTime.min",

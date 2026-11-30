@@ -145,6 +145,12 @@ pub(crate) fn to_state_value(value: &Value<'_>) -> Option<JVal> {
         Value::Static(StaticValue::FloatSeq(items)) => {
             Some(JVal::Arr(items.iter().map(|n| JVal::Num(*n)).collect()))
         }
+        Value::Static(StaticValue::Knots(items)) => Some(JVal::Arr(
+            items
+                .iter()
+                .map(|&(x, y)| JVal::Arr(vec![JVal::Num(x), JVal::Num(y)]))
+                .collect(),
+        )),
         Value::Static(_) => None,
     }
 }
@@ -256,7 +262,8 @@ fn field_value(kind: &FormFieldKind) -> &Binding {
         | FormFieldKind::DateTimeRange { value, .. }
         | FormFieldKind::Tokens { value, .. }
         | FormFieldKind::Rating { value, .. }
-        | FormFieldKind::Color { value, .. } => value,
+        | FormFieldKind::Color { value, .. }
+        | FormFieldKind::Curve { value, .. } => value,
     }
 }
 

@@ -42,6 +42,7 @@ use crate::wire::{
     StaticValue, SwitchCondition, TabsSpec, TextDirection, TextSource, ToneVariant, TrackKind,
     TreeItem, TreeSpec, encode_node,
 };
+use crate::wire::{CurveMethod, RangePair};
 
 use super::bindings::{
     BindingSources, EM_DASH, NumberResolution, Resolution, ResolvedRows, Value,
@@ -3353,6 +3354,20 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 ],
             )
         }
+        // Phase 2755 — the curve floor (WIRE_FORMAT.md §3.6.39): the drawing —
+        // the declared method's curve through the knots, the knots as plain
+        // dots, decoration only — above a table of number inputs that is both
+        // the assistive-technology reading of the value and the submittable one.
+        // With no script there is no gesture that moves a knot, so no handle is
+        // drawn and no slider role is claimed. A value that breaks the knot rule
+        // is drawn as the seeded straight line across the scales.
+        FormFieldKind::Curve {
+            value,
+            method,
+            x,
+            y,
+            ..
+        } => render_curve_floor(ctx, field, *method, x, y, value),
         // Phase 1121 — the token floor: ONE comma-separated text input,
         // optionally backed by a `<datalist>` when a suggestion source
         // resolves. The datalist is a real gain rather than decoration — it
@@ -3436,6 +3451,214 @@ fn is_write_back_target(binding: &Binding) -> bool {
 /// OWN ORDER — never sorted, never de-duplicated (WIRE_FORMAT.md §3.6.19): both
 /// would rewrite a fact the reader can see, and de-duplication would silently
 /// repair a document the specification says is wrong.
+const CURVE_WIDTH: f64 = 320.0;
+const CURVE_HEIGHT: f64 = 200.0;
+const CURVE_PAD: f64 = 10.0;
+
+fn curve_figure(v: f64) -> String {
+    format!("{}", (v * 10000.0).round() / 10000.0)
+}
+
+fn curve_to_view(x: &RangePair, y: &RangePair, (kx, ky): (f64, f64)) -> (f64, f64) {
+    (
+        CURVE_PAD + (kx - x.min) / (x.max - x.min) * (CURVE_WIDTH - 2.0 * CURVE_PAD),
+        CURVE_PAD + (y.max - ky) / (y.max - y.min) * (CURVE_HEIGHT - 2.0 * CURVE_PAD),
+    )
+}
+
+/// The SVG path the method draws through the knots: straight segments, a flat
+/// step from each knot to the next, or the monotone cubic as one Bézier segment
+/// per span (a cubic Hermite segment IS a cubic Bézier).
+fn curve_path(method: CurveMethod, x: &RangePair, y: &RangePair, knots: &[(f64, f64)]) -> String {
+    let Some(&first) = knots.first() else {
+        return String::new();
+    };
+    let pt = |p: (f64, f64)| {
+        let (px, py) = curve_to_view(x, y, p);
+        format!("{} {}", curve_figure(px), curve_figure(py))
+    };
+    let m = crate::wire::knots::curve_slopes(knots);
+    let mut parts = vec![format!("M {}", pt(first))];
+    for k in 0..knots.len() - 1 {
+        let ((xa, ya), (xb, yb)) = (knots[k], knots[k + 1]);
+        parts.push(match method {
+            CurveMethod::Step => format!("L {} L {}", pt((xb, ya)), pt((xb, yb))),
+            CurveMethod::MonotoneCubic => {
+                let h = xb - xa;
+                format!(
+                    "C {}, {}, {}",
+                    pt((xa + h / 3.0, ya + m[k] * h / 3.0)),
+                    pt((xb - h / 3.0, yb - m[k + 1] * h / 3.0)),
+                    pt((xb, yb))
+                )
+            }
+            CurveMethod::Linear => format!("L {}", pt((xb, yb))),
+        });
+    }
+    parts.join(" ")
+}
+
+fn resolve_knots(sources: &BindingSources, binding: &Binding) -> Option<Vec<(f64, f64)>> {
+    match resolve(sources, binding) {
+        Resolution::Resolved(Value::Static(StaticValue::Knots(items))) => Some(items.clone()),
+        Resolution::Resolved(Value::Json(JVal::Arr(items))) => items
+            .iter()
+            .map(|item| match item {
+                JVal::Arr(pair) if pair.len() == 2 => match (&pair[0], &pair[1]) {
+                    (JVal::Num(a), JVal::Num(b)) => Some((*a, *b)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+fn render_curve_floor(
+    ctx: &Ctx<'_>,
+    field: &FormField,
+    method: CurveMethod,
+    x: &RangePair,
+    y: &RangePair,
+    value: &Binding,
+) -> String {
+    let knots = resolve_knots(ctx.sources, value)
+        .filter(|k| crate::wire::knots::check_knots(k).is_none())
+        .unwrap_or_else(|| crate::wire::knots::seeded_curve((x.min, x.max), (y.min, y.max)));
+    let label = render_text(ctx.sources, &field.label);
+    let n = knots.len();
+    let dots: String = knots
+        .iter()
+        .map(|&k| {
+            let (px, py) = curve_to_view(x, y, k);
+            el(
+                "circle",
+                &[
+                    ("class", s("fuaran-curve-knot")),
+                    ("cx", s(curve_figure(px))),
+                    ("cy", s(curve_figure(py))),
+                    ("r", s("5")),
+                ],
+                "",
+            )
+        })
+        .collect();
+    let svg = el(
+        "svg",
+        &[
+            ("class", s("fuaran-curve-plot")),
+            (
+                "viewBox",
+                s(format!(
+                    "0 0 {} {}",
+                    curve_figure(CURVE_WIDTH),
+                    curve_figure(CURVE_HEIGHT)
+                )),
+            ),
+            ("aria-hidden", s("true")),
+            ("focusable", s("false")),
+        ],
+        &format!(
+            "{}{}{}",
+            el(
+                "rect",
+                &[
+                    ("class", s("fuaran-curve-frame")),
+                    ("x", s(curve_figure(CURVE_PAD))),
+                    ("y", s(curve_figure(CURVE_PAD))),
+                    ("width", s(curve_figure(CURVE_WIDTH - 2.0 * CURVE_PAD))),
+                    ("height", s(curve_figure(CURVE_HEIGHT - 2.0 * CURVE_PAD))),
+                ],
+                "",
+            ),
+            el(
+                "path",
+                &[
+                    ("class", s("fuaran-curve-line")),
+                    ("d", s(curve_path(method, x, y, &knots))),
+                ],
+                "",
+            ),
+            dots
+        ),
+    );
+    let knot_label = |k: usize| {
+        let own = format!("knot {} of {n}", k + 1);
+        if label.is_empty() {
+            own
+        } else {
+            format!("{label}, {own}")
+        }
+    };
+    let cell = |k: usize, axis: &str, v: f64, scale: &RangePair| {
+        el(
+            "td",
+            &[],
+            &void_el(
+                "input",
+                &[
+                    ("class", s("fuaran-form-input fuaran-curve-figure")),
+                    ("type", s("number")),
+                    ("name", s(format!("{}[{k}][{axis}]", field.id))),
+                    ("min", s(curve_figure(scale.min))),
+                    ("max", s(curve_figure(scale.max))),
+                    ("step", s("any")),
+                    ("aria-label", s(format!("{}, {axis}", knot_label(k)))),
+                    ("data-fuaran-curve-knot", s(k.to_string())),
+                    ("data-fuaran-curve-axis", s(axis)),
+                    ("value", s(curve_figure(v))),
+                ],
+            ),
+        )
+    };
+    let rows: String = knots
+        .iter()
+        .enumerate()
+        .map(|(k, &(kx, ky))| {
+            el(
+                "tr",
+                &[],
+                &format!("{}{}", cell(k, "x", kx, x), cell(k, "y", ky, y)),
+            )
+        })
+        .collect();
+    let table = el(
+        "table",
+        &[("class", s("fuaran-curve-table"))],
+        &format!(
+            "{}{}",
+            el(
+                "thead",
+                &[],
+                &el(
+                    "tr",
+                    &[],
+                    &format!(
+                        "{}{}",
+                        text_el("th", &[("scope", s("col"))], "x"),
+                        text_el("th", &[("scope", s("col"))], "y")
+                    ),
+                ),
+            ),
+            el("tbody", &[], &rows)
+        ),
+    );
+    el(
+        "span",
+        &[
+            ("class", s("fuaran-curve")),
+            ("data-fuaran-field", s(field.id.clone())),
+            ("id", s(field.id.clone())),
+        ],
+        &format!(
+            "{}{}",
+            el("span", &[("class", s("fuaran-curve-drawing"))], &svg),
+            table
+        ),
+    )
+}
+
 fn resolve_token_list(sources: &BindingSources, binding: &Binding) -> Vec<String> {
     match resolve(sources, binding) {
         Resolution::Resolved(Value::Static(StaticValue::StringList(items))) => items.clone(),
@@ -5196,5 +5419,33 @@ mod grid_window_tests {
             "{html}"
         );
         assert_eq!(html.matches("aria-rowindex=").count(), 5, "{html}");
+    }
+
+    /// Phase 2755 — the curve floor: the drawing and one table row per knot,
+    /// with no slider role claimed, and a bound value that breaks the knot rule
+    /// drawn as the seeded straight line.
+    #[test]
+    fn the_curve_floor_draws_the_knots_and_tables_them() {
+        let doc = r#"{"id":"f","kind":{"$type":"Form","fields":[{"id":"c","kind":{"$type":"Curve","method":"step","value":{"$type":"Static","value":[[0,0],[5,0.5],[10,1]]},"x":{"max":10,"min":0},"y":{"max":1,"min":0}},"label":"Curve","required":false}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Save"}}"#;
+        let node = decode_node(doc).expect("decodes");
+        let html = render_to_html(&node, &BindingSources::default());
+        for want in [
+            r#"class="fuaran-curve""#,
+            r#"class="fuaran-curve-plot""#,
+            r#"class="fuaran-curve-table""#,
+            r#"name="c[2][y]""#,
+            r#"aria-label="Curve, knot 3 of 3, y""#,
+        ] {
+            assert!(html.contains(want), "missing {want} in {html}");
+        }
+        assert_eq!(html.matches(r#"class="fuaran-curve-knot""#).count(), 3);
+        assert!(!html.contains(r#"role="slider""#));
+
+        let unshaped = r#"{"id":"f","kind":{"$type":"Form","fields":[{"id":"c","kind":{"$type":"Curve","x":{"max":10,"min":0},"y":{"max":1,"min":0}},"label":"Curve","required":false}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Save"}}"#;
+        let html = render_to_html(
+            &decode_node(unshaped).expect("decodes"),
+            &BindingSources::default(),
+        );
+        assert!(html.contains(r#"name="c[1][x]""#) && !html.contains(r#"name="c[2][x]""#));
     }
 }

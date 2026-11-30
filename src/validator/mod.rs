@@ -569,6 +569,16 @@ impl Walker {
                 }
                 self.check_binding(id, value);
             }
+            // Phase 2755 — the curve's value is an ordinary binding; its own rule
+            // (the knot rule, the scales) is the decoder's and the floor's.
+            FormFieldKind::Curve {
+                value, on_change, ..
+            } => {
+                if on_change.is_none() {
+                    self.check_writable(id, "value", value);
+                }
+                self.check_binding(id, value);
+            }
             // Phase 1121 — `suggestions` is OPTIONAL (the difference from
             // `Combobox.options`), so it is checked only when present.
             FormFieldKind::Tokens {

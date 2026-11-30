@@ -389,6 +389,10 @@ const VALUE_OMITTED_CONTROLS: &[(&str, &str)] = &[
     ),
     ("Color", r#"{"$type":"Color"}"#),
     (
+        "Curve",
+        r#"{"$type":"Curve","x":{"max":1,"min":0},"y":{"max":1,"min":0}}"#,
+    ),
+    (
         "Combobox",
         r#"{"$type":"Combobox","options":{"$type":"Static","value":[{"label":"A","value":"a"}]}}"#,
     ),

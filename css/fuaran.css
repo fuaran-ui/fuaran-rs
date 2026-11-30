@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:c7b283b93867bf80
+/* fuaran-vocabulary-fingerprint: fv1:cc3c94f07393da30
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -2245,6 +2245,77 @@ body {
 
 .fuaran-tokens-status:empty {
   display: none;
+}
+
+/* The curve control. Two markups share these rules, as the
+   rating's do: the client mounts interactive knot handles (`role="slider"`,
+   one tab stop each) over the drawing, and the SSR floor draws the same knots
+   as plain dots. Both put the table of figures beside the drawing — it is the
+   assistive-technology reading of the value and the submittable one, so it is
+   never hidden. The geometry is in the SVG's own units (`viewBox`); the sheet
+   only sizes the box and colours the marks. */
+.fuaran-curve {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--fuaran-space-xs, 4px);
+  max-width: 100%;
+}
+
+.fuaran-curve-drawing {
+  display: block;
+}
+
+.fuaran-curve-plot {
+  display: block;
+  width: 20rem;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+  touch-action: none;
+}
+
+.fuaran-curve-frame {
+  fill: var(--fuaran-tone-default-bg, #ffffff);
+  stroke: var(--fuaran-tone-default-border, #e5e7eb);
+  stroke-width: 1;
+}
+
+.fuaran-curve-line {
+  fill: none;
+  stroke: var(--fuaran-tone-brand-fg, #1e3a8a);
+  stroke-width: 2;
+}
+
+.fuaran-curve-knot {
+  fill: var(--fuaran-tone-default-bg, #ffffff);
+  stroke: var(--fuaran-tone-brand-fg, #1e3a8a);
+  stroke-width: 2;
+}
+
+.fuaran-curve-knot[role="slider"] {
+  cursor: grab;
+}
+
+.fuaran-curve-knot[role="slider"]:focus-visible {
+  outline: none;
+  stroke: var(--fuaran-focus-ring-color, #93c5fd);
+  stroke-width: 4;
+}
+
+.fuaran-curve-table {
+  border-collapse: collapse;
+  font-size: var(--fuaran-text-sm, 0.875rem);
+}
+
+.fuaran-curve-table th {
+  padding: 0 var(--fuaran-space-xs, 4px);
+  text-align: left;
+  font-weight: var(--fuaran-font-weight-medium, 500);
+  color: var(--fuaran-tone-subdued-fg, #6b7280);
+}
+
+.fuaran-curve-figure {
+  width: 6rem;
 }
 
 .fuaran-form {

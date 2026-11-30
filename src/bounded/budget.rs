@@ -46,6 +46,7 @@ fn static_collection_len(binding: &Binding) -> u64 {
     let len = match value {
         StaticValue::Rows(rows) => rows.len(),
         StaticValue::FloatSeq(items) => items.len(),
+        StaticValue::Knots(items) => items.len(),
         StaticValue::Markers(markers) => markers.len(),
         StaticValue::Options(options) => options.len(),
         StaticValue::StringList(items) => items.len(),

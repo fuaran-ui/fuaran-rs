@@ -58,10 +58,6 @@ pub(super) const INLINED: &[(&str, &str)] = &[
         "DateTimeRangePair",
         "inlined into the DateTimeRange control's value binding",
     ),
-    (
-        "RangePair",
-        "inlined into the Range control's value binding",
-    ),
 ];
 
 /// IDL unions this host models by hand in `model.rs`, because its case set is not
@@ -452,6 +448,12 @@ pub(super) const FIELDS: &[FieldEntry] = &[
     ),
     (
         "FormFieldKind.Tokens",
+        "value",
+        &[("value", "Binding")],
+        BOUND_VALUE,
+    ),
+    (
+        "FormFieldKind.Curve",
         "value",
         &[("value", "Binding")],
         BOUND_VALUE,
@@ -1048,6 +1050,19 @@ emitted; `min`/`max` (ISO strings) and `step` (seconds) bound BOTH ends and
 are omitted when absent. In a filter context the pair binds ONE filter
 param, not two — the reason the case exists rather than two coordinated
 `DateTime` fields."#,
+    ),
+    (
+        "FormFieldKind::Curve",
+        r#"Phase 2755 — a response curve the reader SHAPES by moving its knots,
+whose value is the knot list an `Interpolate` expression reads through a
+named list parameter (WIRE_FORMAT.md §3.6.39).
+
+`x` and `y` are the declared domain and range, both REQUIRED, each a
+`RangePair` with `min` below `max` (a scale that is not one is refused at
+decode). `method` omits at `linear`; its tokens are `Interpolate`'s own
+`kind` tags. `value` is a `Binding` of `[[x, y], …]` — at least two knots,
+every coordinate finite, `x` strictly increasing — and a `Static` literal
+that breaks the rule is refused at the value slot."#,
     ),
     (
         "FormFieldKind::Tokens",
