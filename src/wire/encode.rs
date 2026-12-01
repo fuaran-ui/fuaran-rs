@@ -510,9 +510,9 @@ pub(super) enum ControlAutoBind<'a> {
 
 impl ControlAutoBind<'_> {
     /// The auto-binding itself, as the encoder writes it when it is not
-    /// omitted: its default is undeclared, so the slot's placeholder is never
-    /// written and none is needed here.
-    fn written(self) -> String {
+    /// omitted (§15.8 rule 5, ruled 2026-11-30): the object it is, a form
+    /// field's with its declared placeholder default, `placeholder`.
+    fn written(self, placeholder: StaticValue) -> String {
         binding(&match self {
             ControlAutoBind::FilterChip(name) => Binding::Filter {
                 name: name.to_string(),
@@ -520,8 +520,8 @@ impl ControlAutoBind<'_> {
             },
             ControlAutoBind::FormFieldId(key) => Binding::State {
                 key: key.to_string(),
-                default_value: StaticValue::Ast(JVal::Null),
-                default_declared: false,
+                default_value: placeholder,
+                default_declared: true,
             },
         })
     }
@@ -581,13 +581,14 @@ pub(super) fn control_value_field(
         ) => name == n,
         (
             ControlAutoBind::FormFieldId(id),
-            // The declaration is deliberately NOT consulted here. This
-            // asks "is this binding exactly the auto-binding", and a
-            // document that spells the auto-binding out in full still
-            // IS it — which is precisely what
-            // `lenient/lenient-596-form-explicit-auto-state` pins.
+            // A document that spells the auto-binding out in full still IS
+            // it (`lenient/lenient-596-form-explicit-auto-state`); a bare
+            // `State`, which declares no default, is not, and is written as
+            // itself (§5; Phase 2911, ruled 2026-11-30).
             Binding::State {
-                key, default_value, ..
+                key,
+                default_value,
+                default_declared: true,
             },
         ) => key == id && *default_value == placeholder,
         _ => false,
@@ -694,13 +695,13 @@ pub(super) fn form_field_kind(auto_bind: ControlAutoBind<'_>, k: &FormFieldKind)
                 ) => name == n,
                 (
                     ControlAutoBind::FormFieldId(id),
-                    // The declaration is deliberately NOT consulted here. This
-                    // asks "is this binding exactly the auto-binding", and a
-                    // document that spells the auto-binding out in full still
-                    // IS it — which is precisely what
-                    // `lenient/lenient-596-form-explicit-auto-state` pins.
+                    // A document that spells the auto-binding out in full
+                    // still IS it (`lenient/lenient-596-form-explicit-auto-state`);
+                    // a bare `State`, which declares no default, is not (§5).
                     Binding::State {
-                        key, default_value, ..
+                        key,
+                        default_value,
+                        default_declared: true,
                     },
                 ) => key == id && *default_value == control_value_defaults::range(),
                 _ => false,
@@ -833,13 +834,13 @@ pub(super) fn form_field_kind(auto_bind: ControlAutoBind<'_>, k: &FormFieldKind)
                 ) => name == n,
                 (
                     ControlAutoBind::FormFieldId(id),
-                    // The declaration is deliberately NOT consulted here. This
-                    // asks "is this binding exactly the auto-binding", and a
-                    // document that spells the auto-binding out in full still
-                    // IS it — which is precisely what
-                    // `lenient/lenient-596-form-explicit-auto-state` pins.
+                    // A document that spells the auto-binding out in full
+                    // still IS it (`lenient/lenient-596-form-explicit-auto-state`);
+                    // a bare `State`, which declares no default, is not (§5).
                     Binding::State {
-                        key, default_value, ..
+                        key,
+                        default_value,
+                        default_declared: true,
                     },
                 ) => key == id && *default_value == control_value_defaults::date_time_range(),
                 _ => false,
@@ -1315,6 +1316,23 @@ fn omitted_value(written: &JVal, at: &[KeptStep], key: &str) -> Option<JVal> {
     };
     // A `Form`'s fields are `FormField`s, auto-bound by id; a `Filters`' items
     // are `FilterSpec`s, auto-bound by name.
+    // The placeholder each control kind's auto-binding declares (`control_value_field`'s).
+    let placeholder = match record.field("kind").and_then(|k| k.field("$type")) {
+        Some(JVal::Str(t)) => match t.as_str() {
+            "Text" | "TextArea" => control_value_defaults::text(),
+            "Number" | "RangedNumber" => control_value_defaults::number(),
+            "Checkbox" | "Toggle" => control_value_defaults::checkbox(),
+            "Choice" | "Combobox" | "SegmentedChoice" => control_value_defaults::choice(),
+            "Range" => control_value_defaults::range(),
+            "DateTime" => control_value_defaults::date_time(),
+            "DateTimeRange" => control_value_defaults::date_time_range(),
+            "Tokens" => control_value_defaults::tokens(),
+            "Rating" => control_value_defaults::rating(),
+            "Color" => control_value_defaults::color(),
+            _ => return None,
+        },
+        _ => return None,
+    };
     let auto = match (owner.field("$type")?, list.as_str()) {
         (JVal::Str(t), "fields") if t == "Form" => match record.field("id")? {
             JVal::Str(id) => ControlAutoBind::FormFieldId(id),
@@ -1326,5 +1344,5 @@ fn omitted_value(written: &JVal, at: &[KeptStep], key: &str) -> Option<JVal> {
         },
         _ => return None,
     };
-    crate::canonical::parse(&auto.written()).ok()
+    crate::canonical::parse(&auto.written(placeholder)).ok()
 }

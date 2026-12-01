@@ -118,7 +118,30 @@ impl Walker {
         *self.seen_ids.entry(n.id.clone()).or_insert(0) += 1;
 
         // ── FUARAN175 — a kept member, one finding each (§15.8) ──
-        for m in n.kept_members.iter() {
+        // An unreadable `defaultValue` rides the slot too (§5; Phase 2911,
+        // ruled 2026-11-30), and it is a DECLARED member, so it is not reported.
+        // It is told apart by its place: the `defaultValue` of a `State`,
+        // `Filter` or `Selection` binding, a declared member's path no
+        // undeclared member can hold.
+        let encoded = std::cell::OnceCell::new();
+        let carried_default = |m: &crate::wire::KeptMember| {
+            m.key() == "defaultValue"
+                && encoded
+                    .get_or_init(|| parse(&encode_node(n)).ok())
+                    .as_ref()
+                    .and_then(|doc: &JVal| {
+                        m.at().iter().try_fold(doc, |v, step| match (v, step) {
+                            (JVal::Obj(_), crate::wire::KeptStep::Key(k)) => v.field(k),
+                            (JVal::Arr(items), crate::wire::KeptStep::Index(i)) => items.get(*i),
+                            _ => None,
+                        })
+                    })
+                    .and_then(|parent| parent.field("$type"))
+                    .is_some_and(|t| {
+                        matches!(t, JVal::Str(s) if s == "State" || s == "Filter" || s == "Selection")
+                    })
+        };
+        for m in n.kept_members.iter().filter(|m| !carried_default(m)) {
             let path = m.path();
             self.push(
                 Severity::Warning,

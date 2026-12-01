@@ -986,10 +986,10 @@ fn a_date_time_range_value_keeps_its_member_bare_and_bound() {
     }
 }
 
-/// A State default pair that holds only an undeclared member keeps it, and the
-/// binding is written to hold it even where it is the field's auto-binding
-/// (§15.8 canonical form, rule 5). The empty pair's own form is not this phase's
-/// to change (Phase 2911): at the auto key the whole value is omitted, as it was.
+/// A State default pair that holds only an undeclared member keeps it, and so
+/// does the empty pair: a default the slot cannot read is a VALUE, written back
+/// as the document carried it (§5, ruled 2026-11-30, Phase 2911), so the binding
+/// is not the field's auto-binding and the value is written, at either key.
 #[test]
 fn a_date_time_range_default_holding_only_a_member_keeps_it() {
     let dtr = |default: &str, key: &str| {
@@ -1004,18 +1004,52 @@ fn a_date_time_range_default_holding_only_a_member_keeps_it() {
         let kept = dtr(r#"{"zzProbe":1}"#, key);
         assert_eq!(round_trip(&kept), kept);
     }
+    for key in ["shift", "other"] {
+        for default in ["{}", r#"{"from":"08:00"}"#] {
+            let carried = dtr(default, key);
+            assert_eq!(round_trip(&carried), carried, "{default} at {key}");
+        }
+    }
+}
+
+/// An unreadable default at every typed slot is written back as carried, on each
+/// binding arm that declares one, and never replaced by the slot's placeholder:
+/// a number where options are typed, an object where text is, an array where a
+/// switch reads a string (§5, ruled 2026-11-30, Phase 2911).
+#[test]
+fn an_unreadable_default_is_written_back_as_carried() {
+    for doc in [
+        form(
+            "c",
+            r#"{"$type":"Choice","options":{"$type":"State","defaultValue":5,"key":"opts"}}"#,
+        ),
+        form(
+            "f",
+            r#"{"$type":"Text","value":{"$type":"Selection","defaultValue":{"a":1},"field":"id","nodeId":"g"}}"#,
+        ),
+        r#"{"id":"f","kind":{"$type":"Fact","label":"L","value":{"$type":"Bound","binding":{"$type":"Selection","defaultValue":{"zzProbe":1},"field":"id","nodeId":"g"}}}}"#.to_string(),
+        r#"{"id":"w","kind":{"$type":"Switch","cases":[{"child":{"id":"a","kind":{"$type":"Markdown","text":"A"}},"match":"a"}],"default":{"id":"b","kind":{"$type":"Markdown","text":"B"}},"on":{"$type":"Selection","defaultValue":[1],"field":"status","nodeId":"g"}}}"#.to_string(),
+        filters(
+            "stay",
+            r#"{"$type":"DateTimeRange","value":{"$type":"Filter","defaultValue":{},"name":"stay"},"variant":"Date"}"#,
+        ),
+    ] {
+        assert_eq!(round_trip(&doc), doc);
+    }
+    // Rule 3 inside a carried default: a member that is or holds null goes; a
+    // default still holding a null element is not written at all.
+    let text = |value: &str| form("f", &format!(r#"{{"$type":"Text","value":{value}}}"#));
     assert_eq!(
-        round_trip(&dtr("{}", "shift")),
-        form("shift", r#"{"$type":"DateTimeRange","variant":"Time"}"#),
-        "the empty pair at the auto key: the value is omitted, as before"
+        round_trip(&text(
+            r#"{"$type":"State","defaultValue":{"a":null,"b":1,"c":{"q":[null]}},"key":"other"}"#
+        )),
+        text(r#"{"$type":"State","defaultValue":{"b":1},"key":"other"}"#)
     );
     assert_eq!(
-        round_trip(&dtr("{}", "other")),
-        form(
-            "shift",
-            r#"{"$type":"DateTimeRange","value":{"$type":"State","key":"other"},"variant":"Time"}"#
-        ),
-        "the empty pair at another key: an undeclared default, as before"
+        round_trip(&text(
+            r#"{"$type":"State","defaultValue":[1,null],"key":"other"}"#
+        )),
+        text(r#"{"$type":"State","key":"other"}"#)
     );
 }
 
@@ -1041,22 +1075,37 @@ fn an_auto_binding_holding_a_kept_member_is_written_with_it() {
             ),
         )
     };
-    let kept = range(r#"{"zzProbe":1}"#);
-    assert_eq!(round_trip(&range(r#"{"max":0,"min":0,"zzProbe":1}"#)), kept);
-    assert_eq!(round_trip(&kept), kept);
+    // Phase 2911 (ruled 2026-11-30): the auto-binding is written as the object it
+    // is, its declared default with it; a pair holding only the member is an
+    // unreadable default, carried.
+    for default in [r#"{"max":0,"min":0,"zzProbe":1}"#, r#"{"zzProbe":1}"#] {
+        assert_eq!(round_trip(&range(default)), range(default));
+    }
+    let placeholder = form(
+        "f",
+        r#"{"$type":"Text","value":{"$type":"State","defaultValue":"","key":"f","zzProbe":1}}"#,
+    );
+    assert_eq!(round_trip(&placeholder), placeholder);
     let chip = filters(
         "q",
         r#"{"$type":"Text","value":{"$type":"Filter","name":"q","zzProbe":1}}"#,
     );
     assert_eq!(round_trip(&chip), chip);
-    // Without a kept member the auto-binding is omitted, as it always was.
+    // Without a kept member the auto-binding is omitted, as it always was; a bare
+    // `State` at the field's own key is not the auto-binding and is written as
+    // itself (§5).
     assert_eq!(
         round_trip(&form(
             "f",
-            r#"{"$type":"Text","value":{"$type":"State","key":"f"}}"#
+            r#"{"$type":"Text","value":{"$type":"State","defaultValue":"","key":"f"}}"#
         )),
         form("f", r#"{"$type":"Text"}"#)
     );
+    let bare = form(
+        "f",
+        r#"{"$type":"Text","value":{"$type":"State","key":"f"}}"#,
+    );
+    assert_eq!(round_trip(&bare), bare);
 }
 
 /// A lenient wrapper the encoder strips re-spells the object it wraps: the

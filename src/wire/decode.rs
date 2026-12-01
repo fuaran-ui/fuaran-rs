@@ -1992,6 +1992,34 @@ pub(super) fn decode_binding(path: &str, j: &JVal) -> DResult<Binding> {
     decode_binding_slot(path, j, StaticSlot::Untyped)
 }
 
+/// A binding's `defaultValue` (or the first alias present, for `State`), parsed by
+/// the slot. A `null` is no default. One the slot cannot read is no default either,
+/// and it is CARRIED (§5, ruled 2026-11-30, Phase 2911): the read log records it, so
+/// the kept-member walk puts it in the node's slot at `defaultValue`, as the document
+/// wrote it. The untyped slot reads anything, but writes back only a scalar or the
+/// `"<opaque>"` stand-in, so an object or an array there is carried as well.
+fn read_default(
+    path: &str,
+    fields: &Fields,
+    slot: StaticSlot,
+    aliases: &[&str],
+) -> Option<StaticValue> {
+    let raw = get_aliased(fields, "defaultValue", aliases)?;
+    if matches!(raw, JVal::Null) {
+        return None;
+    }
+    let parsed = slot.parse(&format!("{path}.defaultValue"), raw).ok();
+    let unread = parsed.is_none()
+        || (slot == StaticSlot::Untyped && matches!(raw, JVal::Obj(_) | JVal::Arr(_)));
+    if unread {
+        if let Some(i) = fields.iter().position(|(_, v)| std::ptr::eq(v, raw)) {
+            kept_log::carry(fields, i);
+        }
+        return None;
+    }
+    parsed
+}
+
 pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DResult<Binding> {
     // Lenient AI-ingest shape coercion (§3.6): a bare JSON array (`options:
     // ["A","B"]`, the HTML-select prior) or bare SCALAR (`fraction: 0.9`)
@@ -2055,8 +2083,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // 0.2.0 — optional `defaultValue`, decoded through the slot's typed
             // static parser (mirroring `State.defaultValue`); a parse failure
             // reads as absent, matching the reference host's leniency.
-            let default_value = get(fields, "defaultValue")
-                .and_then(|v| slot.parse(&format!("{path}.defaultValue"), v).ok());
+            let default_value = read_default(path, fields, slot, &[]);
             Ok(Binding::Filter {
                 name,
                 default_value,
@@ -2068,8 +2095,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // 0.2.9 — optional `defaultValue` (the Filter.defaultValue
             // convention); 0.2.10 — optional `field` (the declarative
             // row-field projection).
-            let default_value = get(fields, "defaultValue")
-                .and_then(|v| slot.parse(&format!("{path}.defaultValue"), v).ok());
+            let default_value = read_default(path, fields, slot, &[]);
             let field = get(fields, "field").and_then(|v| match v {
                 JVal::Str(s) => Some(s.clone()),
                 _ => None,
@@ -2103,20 +2129,17 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // `{"$type":"State","key":k}` re-encoded as
             // `{"$type":"State","defaultValue":0,"key":k}`.
             //
-            // An UNREADABLE declared default reads as undeclared too, which is
-            // the reference host's answer and the reason `static_is_absent` is
-            // no longer consulted here. The alternative — keep the declaration
-            // and encode the slot's placeholder — writes a value the document
-            // did not carry over one it did, which is the same fabrication in a
-            // different position, and at an absent-sentinel slot it would emit
-            // a member with no value at all. Corpus:
+            // An UNREADABLE default reads as undeclared too, so it resolves as
+            // an absent one does, and it is a VALUE (§5, ruled 2026-11-30,
+            // Phase 2911): `read_default` carries it, as the document wrote it,
+            // into the node's kept slot, and the encoder writes it back. Neither
+            // dropped nor replaced by the slot's placeholder. Corpus:
             // `nodes/state-absent-default` (the five typed slots),
             // `lenient/lenient-1656-state-default-null` (both null spellings),
             // `reject/reject-state-default-without-key` (the optionality, the
-            // right way round); `tests/state_seeding.rs` holds the seeding half.
-            let raw = get_aliased(fields, "defaultValue", &["initialValue", "default"])
-                .filter(|v| !matches!(v, JVal::Null));
-            let parsed = raw.and_then(|v| slot.parse(&format!("{path}.defaultValue"), v).ok());
+            // right way round), `kept-member/`'s `unreadable-default-*`;
+            // `tests/state_seeding.rs` holds the seeding half.
+            let parsed = read_default(path, fields, slot, &["initialValue", "default"]);
             Ok(Binding::State {
                 key,
                 default_value: parsed.clone().unwrap_or_else(|| slot.placeholder()),
@@ -2562,8 +2585,12 @@ impl ControlAutoBind<'_> {
                 default_value: None,
             },
             ControlAutoBind::FormFieldId(id) => Binding::State {
-                // The auto-binding is SYNTHESISED, so it declares nothing.
-                default_declared: false,
+                // The auto-binding is `State(id, placeholder)` (the 0.2.1
+                // addendum), its placeholder declared, as the reference host's
+                // is: a bare `State` at the field's key, which declares nothing,
+                // is a different binding and is written as itself (§5; Phase
+                // 2911, ruled 2026-11-30).
+                default_declared: true,
                 key: id.to_string(),
                 default_value: placeholder,
             },
@@ -4628,6 +4655,9 @@ mod kept_log {
         /// it, a lenient wrapper the encoder strips (§15.8 carriage: an object a
         /// declared canonicalisation re-spells is the same object).
         Elided,
+        /// A binding's `defaultValue` the slot could not read (§5, Phase 2911):
+        /// a declared member, carried into the slot as written.
+        Carried,
     }
 
     impl Log {
@@ -4696,6 +4726,17 @@ mod kept_log {
             let slot = l.read.entry((id(fields), i)).or_insert(Step::Own);
             if let Some(c) = canonical {
                 *slot = Step::Canonical(c.to_string());
+            }
+        });
+    }
+
+    /// Mark member `i` of `fields`, a binding's unreadable `defaultValue`, as
+    /// carried: the walk records it at `defaultValue` (§5, Phase 2911).
+    pub(super) fn carry(fields: &Fields, i: usize) {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth > 0 {
+                l.read.insert((id(fields), i), Step::Carried);
             }
         });
     }
@@ -4769,6 +4810,18 @@ mod kept_log {
                     }
                 }
                 Some(Step::Elided) => value(l, v, at, out),
+                // Rule 3 inside a carried default: a member that is or holds a
+                // null goes, and a default still holding one is not written.
+                Some(Step::Carried) => {
+                    let pruned = prune(v);
+                    if !holds_null(&pruned) {
+                        out.push(KeptMember::new(
+                            at.clone(),
+                            "defaultValue".to_string(),
+                            pruned,
+                        ));
+                    }
+                }
                 read => {
                     let name = match read {
                         Some(Step::Canonical(c)) => c.clone(),
@@ -4779,6 +4832,21 @@ mod kept_log {
                     at.pop();
                 }
             }
+        }
+    }
+
+    /// `v` with every member, at any depth, that is or holds a null removed.
+    fn prune(v: &JVal) -> JVal {
+        match v {
+            JVal::Obj(members) => JVal::Obj(
+                members
+                    .iter()
+                    .filter(|(_, x)| !holds_null(x))
+                    .cloned()
+                    .collect(),
+            ),
+            JVal::Arr(items) => JVal::Arr(items.iter().map(prune).collect()),
+            other => other.clone(),
         }
     }
 
