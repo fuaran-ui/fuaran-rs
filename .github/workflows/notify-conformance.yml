@@ -70,7 +70,7 @@ jobs:
         # mints a token with `Contents: write` on the dispatch target, so a moved
         # `v2` is credential-bearing code nobody reviewed. `# v2.2.2` records
         # which release the digest is; Dependabot proposes the bumps.
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: 4797739
           private-key: ${{ secrets.FUARAN_WORKSPACE_APP_PRIVATE_KEY }}
