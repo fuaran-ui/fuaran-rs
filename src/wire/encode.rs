@@ -1272,8 +1272,9 @@ fn object_at<'a>(
                 // Recreated only where every step left names a member, so a
                 // place that cannot be reached never leaves an empty object.
                 None if rest.iter().all(|s| matches!(s, KeptStep::Key(_))) => {
-                    let omitted =
-                        omitted_value(written, above, k).unwrap_or_else(|| JVal::Obj(Vec::new()));
+                    let omitted = omitted_value(written, above, k)
+                        .or_else(|| expanded_compact(fields, k))
+                        .unwrap_or_else(|| JVal::Obj(Vec::new()));
                     fields.push((k.clone(), omitted));
                     fields.len() - 1
                 }
@@ -1286,6 +1287,30 @@ fn object_at<'a>(
     };
     let above = [above, std::slice::from_ref(step)].concat();
     object_at(next, written, &above, rest)
+}
+
+/// The binding a compact spelling in `fields` stands for, as member `key`,
+/// with the compact member removed: a `Switch` writes its `on` State with no
+/// declared default as `stateKey` (§3.2), and a default the string selector
+/// cannot read is carried under `on` (§5, Phase 2946), so the binding is
+/// written in full around it, as `on`.
+fn expanded_compact(fields: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
+    if key != "on"
+        || !fields
+            .iter()
+            .any(|(n, v)| n == "$type" && matches!(v, JVal::Str(t) if t == "Switch"))
+    {
+        return None;
+    }
+    let i = fields.iter().position(|(n, _)| n == "stateKey")?;
+    let JVal::Str(state_key) = fields[i].1.clone() else {
+        return None;
+    };
+    fields.remove(i);
+    Some(JVal::Obj(vec![
+        ("$type".to_string(), JVal::Str("State".to_string())),
+        ("key".to_string(), JVal::Str(state_key)),
+    ]))
 }
 
 /// The value the encoder omitted as member `key` of the object at `at` in its

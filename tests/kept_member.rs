@@ -1201,3 +1201,56 @@ fn a_member_holding_a_null_is_dropped_at_the_ruled_positions() {
         );
     }
 }
+
+// ─── A Switch.on State's carried default (Phase 2946) ──────────────────────
+
+/// A `Switch` around the selector member `on`.
+fn switch_with(on: &str) -> String {
+    format!(
+        r#"{{"id":"w","kind":{{"$type":"Switch","cases":[{{"child":{{"id":"a","kind":{{"$type":"Markdown","text":"A"}}}},"match":"a"}}],"default":{{"id":"b","kind":{{"$type":"Markdown","text":"B"}}}},{on}}}}}"#
+    )
+}
+
+fn switch_round_trip(on: &str) -> String {
+    let doc = switch_with(on);
+    encode_node(&decode_node(&doc).unwrap_or_else(|e| panic!("{doc}: {e:?}")))
+}
+
+/// WIRE_FORMAT §5 at the `Switch` selector: an object or array default the
+/// string selector cannot read is carried, so `on` is written as the binding
+/// with it (it was a bare `{"defaultValue":…}` beside `stateKey`, which does not
+/// decode as a binding). The corpus pins these shapes too.
+#[test]
+fn a_switch_on_state_writes_a_structured_default_as_the_binding() {
+    for dv in ["{\"a\":\"x\",\"b\":1}", "{}", "[1,2]", "[]"] {
+        let on = format!(r#""on":{{"$type":"State","defaultValue":{dv},"key":"k"}}"#);
+        assert_eq!(switch_round_trip(&on), switch_with(&on), "default {dv}");
+    }
+}
+
+/// A string default, a `null` one, one holding only a `null`, and none
+/// re-encode as they did before Phase 2946.
+#[test]
+fn a_switch_on_state_without_a_carried_default_is_unchanged() {
+    let string = r#""on":{"$type":"State","defaultValue":"a","key":"k"}"#;
+    assert_eq!(switch_round_trip(string), switch_with(string));
+    for on in [
+        r#""on":{"$type":"State","defaultValue":null,"key":"k"}"#,
+        r#""on":{"$type":"State","defaultValue":[1,null],"key":"k"}"#,
+        r#""on":{"$type":"State","key":"k"}"#,
+        r#""stateKey":"k""#,
+    ] {
+        assert_eq!(
+            switch_round_trip(on),
+            switch_with(r#""stateKey":"k""#),
+            "{on}"
+        );
+    }
+}
+
+/// An `EditNode`'s new `Switch` kind carries an object default with the op.
+#[test]
+fn an_editnode_switch_kind_carries_a_structured_default() {
+    let op = r#"{"$type":"EditNode","newKind":{"$type":"Switch","cases":[{"child":{"id":"a","kind":{"$type":"Markdown","text":"A"}},"match":"a"}],"default":{"id":"b","kind":{"$type":"Markdown","text":"B"}},"on":{"$type":"State","defaultValue":{"a":1},"key":"k"}},"target":"w"}"#;
+    assert_eq!(op_json(op).encode(), op);
+}
