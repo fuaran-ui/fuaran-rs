@@ -1181,6 +1181,8 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "contract-card-round-trip",
         FamilyAnswer::Pending(NO_CARD_CODEC),
     ),
+    // Phase 2917 — every_custom_placeholder_vector_renders_its_bytes.
+    ("custom-placeholder", FamilyAnswer::Covered),
     ("dag", FamilyAnswer::Covered),
     (
         "decode-policy",
@@ -2692,4 +2694,64 @@ fn no_corpus_fixture_keeps_a_declared_member() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ─── Phase 2917 — the `custom-placeholder/` family (WIRE_FORMAT 25.7) ────────
+//
+// The identity-only placeholder a server emits for a `Custom` node with no
+// registered renderer, pinned by the corpus. Each vector's node is decoded and
+// rendered with no renderer registered; the wrapper carrying its address must
+// open its class with `kindClass` and hold `placeholder` as its first child.
+
+/// The node wrapper's class value and the markup after its open tag.
+fn split_at_wrapper<'a>(html: &'a str, node_id: &str) -> (&'a str, &'a str) {
+    let at = html
+        .find(&format!("data-fuaran-node-id=\"{node_id}\""))
+        .unwrap_or_else(|| panic!("no wrapper carrying the address {node_id} in: {html}"));
+    let start = html[..at].rfind('<').expect("an open tag");
+    let end = start + html[start..].find('>').expect("a closed open tag");
+    let tag = &html[start..=end];
+    let from = tag
+        .find("class=\"")
+        .unwrap_or_else(|| panic!("the wrapper of {node_id} carries no class: {tag}"))
+        + "class=\"".len();
+    let class_value = &tag[from..from + tag[from..].find('"').expect("a closed class")];
+    (class_value, &html[end + 1..])
+}
+
+#[test]
+fn every_custom_placeholder_vector_renders_its_bytes() {
+    let corpus = common::corpus_root();
+    let raw = std::fs::read_to_string(
+        corpus
+            .join("custom-placeholder")
+            .join("custom-placeholder-vectors.json"),
+    )
+    .expect("the corpus holds the custom-placeholder family");
+    let file = parse(&raw).expect("the family parses");
+    let Some(JVal::Arr(vectors)) = file.field("vectors") else {
+        panic!("the family holds no vectors array");
+    };
+    assert!(!vectors.is_empty(), "the family holds vectors");
+    let mut failures = Vec::new();
+    for v in vectors {
+        let id = str_field(v, "id").expect("a vector id");
+        let node = decode_node(&str_field(v, "node").expect("a node")).expect("the node decodes");
+        let kind_class = str_field(v, "kindClass").expect("a kind class");
+        let placeholder = str_field(v, "placeholder").expect("a placeholder");
+        let html =
+            fuaran_rs::render::render_to_html(&node, &fuaran_rs::render::BindingSources::default());
+        let (class_value, inside) = split_at_wrapper(&html, &node.id);
+        if class_value != kind_class && !class_value.starts_with(&format!("{kind_class} ")) {
+            failures.push(format!(
+                "{id}: the wrapper class {class_value} does not start with {kind_class}"
+            ));
+        }
+        if !inside.starts_with(&placeholder) {
+            failures.push(format!(
+                "{id}: the wrapper's first child is not the placeholder, got {inside}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -666,8 +666,12 @@ fn owes_custom_unregistered_custom_labelled() {
         r#"{"id":"cust","kind":{"$type":"Custom","componentId":"sparkline","moduleId":"analytics","props":{"series":{"points":[1,2,3]}}}}"#,
     );
 
+    // The identity-only form is the corpus's (§25.7, `custom-placeholder/`,
+    // certified in tests/conformance.rs): the identity, and nothing else.
     assert!(
-        html.contains("Custom analytics.sparkline"),
+        html.contains("[fuaran:custom analytics.sparkline]")
+            && html.contains(r#"data-fuaran-custom-module="analytics""#)
+            && html.contains(r#"data-fuaran-custom-component="sparkline""#),
         "the identity-only placeholder names the component: {html}"
     );
     // Never a prop VALUE: this host was not asked to interpret the node's
@@ -678,8 +682,8 @@ fn owes_custom_unregistered_custom_labelled() {
         "no prop value reaches the placeholder: {html}"
     );
     assert!(
-        html.contains("props: series"),
-        "the declared prop NAMES are what a reader is owed: {html}"
+        !html.contains("series"),
+        "nor a prop name: the identity-only form lists no props: {html}"
     );
     // A host with no card claims nothing about a card, and invents no
     // description. A blank would be the other failure; this is neither.

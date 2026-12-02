@@ -43,6 +43,7 @@
     "contract-card-round-trip": {
       "pending": "this host has no contract-card codec (§25) for the card fixtures to run against yet"
     },
+    "custom-placeholder": "covered",
     "dag": "covered",
     "decode-policy": {
       "notApplicable": "this host's decoder offers no §23 kind admission policy"

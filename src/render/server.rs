@@ -52,7 +52,8 @@ use super::bindings::{
     try_scalar_bool, try_scalar_number, try_string,
 };
 use super::class_names::{
-    grid_row_interactive_class, icon_size_class, node_class_name, tone_var, trend_sentiment,
+    grid_row_interactive_class, icon_size_class, node_class_name, sanitise_class_fragment,
+    tone_var, trend_sentiment,
 };
 use super::egress::{
     EgressClass, EgressPolicy, deny_non_local_egress, sanitize_embed_src_for_egress,
@@ -1605,29 +1606,28 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         NodeKind::Chart(spec) => render_chart(ctx, &node.id, &node.state, spec),
         NodeKind::Map(spec) => render_map(ctx, &node.state, spec),
         // Structural
-        NodeKind::Custom(spec) => {
-            let prop_keys = spec
-                .props
-                .iter()
-                .map(|(k, _)| k.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let label = text_el(
-                "div",
-                &[("class", s("fuaran-custom-label"))],
-                &format!("Custom {}.{}", spec.module_id, spec.component_id),
-            );
-            let props_div = text_el(
-                "div",
-                &[("class", s("fuaran-custom-props"))],
-                &format!("props: {prop_keys}"),
-            );
-            el(
-                "div",
-                &[("class", s("fuaran-custom-placeholder"))],
-                &format!("{label}{props_div}"),
-            )
-        }
+        // The identity-only placeholder (WIRE_FORMAT 25.7, Phase 2917): this
+        // host registers no Custom renderer and holds no contract card, so every
+        // Custom node is this element, pinned by the `custom-placeholder/` family.
+        NodeKind::Custom(spec) => text_el(
+            "div",
+            &[
+                (
+                    "class",
+                    s(format!(
+                        "fuaran-kind-custom-placeholder fuaran-custom-{}-{}",
+                        sanitise_class_fragment(&spec.module_id),
+                        sanitise_class_fragment(&spec.component_id)
+                    )),
+                ),
+                ("data-fuaran-custom-module", s(spec.module_id.as_str())),
+                (
+                    "data-fuaran-custom-component",
+                    s(spec.component_id.as_str()),
+                ),
+            ],
+            &format!("[fuaran:custom {}.{}]", spec.module_id, spec.component_id),
+        ),
         // No error server-side — render the child inert.
         NodeKind::ErrorBoundary(spec) => render_node(ctx, &spec.child),
         NodeKind::Switch(spec) => {
