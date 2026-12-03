@@ -1654,6 +1654,19 @@ pub(super) enum StaticSlot {
 }
 
 impl StaticSlot {
+    /// A scalar slot, whose default is a single JSON scalar: the four scalars,
+    /// and the optional string a choice's value is (a `null` default is absent).
+    fn is_scalar(self) -> bool {
+        matches!(
+            self,
+            StaticSlot::Str
+                | StaticSlot::Bool
+                | StaticSlot::Float
+                | StaticSlot::Int
+                | StaticSlot::StringOpt
+        )
+    }
+
     /// The typed placeholder an absent / unparseable `State.defaultValue`
     /// falls back to — byte-for-byte with the reference hosts.
     fn placeholder(self) -> StaticValue {
@@ -1998,22 +2011,40 @@ pub(super) fn decode_binding(path: &str, j: &JVal) -> DResult<Binding> {
 /// the kept-member walk puts it in the node's slot at `defaultValue`, as the document
 /// wrote it. The untyped slot reads anything, but writes back only a scalar or the
 /// `"<opaque>"` stand-in, so an object or an array there is carried as well.
+///
+/// `default_slot` is the type the binding's DEFAULT is read at, which is `slot`
+/// except where the `Static` payload is read untyped while the binding itself is
+/// typed (`Switch.on` is a `Binding<string>`, `Binding.Format.source` a
+/// `Binding<float>`). A default a scalar `default_slot` cannot read is also logged
+/// as UNREADABLE, so the seeding pass seeds nothing from it (§5 rule 2, Phase 2945).
 fn read_default(
     path: &str,
     fields: &Fields,
     slot: StaticSlot,
+    default_slot: StaticSlot,
     aliases: &[&str],
 ) -> Option<StaticValue> {
     let raw = get_aliased(fields, "defaultValue", aliases)?;
     if matches!(raw, JVal::Null) {
         return None;
     }
-    let parsed = slot.parse(&format!("{path}.defaultValue"), raw).ok();
+    let at = format!("{path}.defaultValue");
+    let parsed = slot.parse(&at, raw).ok();
+    let unreadable = default_slot.is_scalar()
+        && (if default_slot == slot {
+            parsed.is_none()
+        } else {
+            default_slot.parse(&at, raw).is_err()
+        });
     let unread = parsed.is_none()
+        || unreadable
         || (slot == StaticSlot::Untyped && matches!(raw, JVal::Obj(_) | JVal::Arr(_)));
     if unread {
         if let Some(i) = fields.iter().position(|(_, v)| std::ptr::eq(v, raw)) {
             kept_log::carry(fields, i);
+        }
+        if unreadable {
+            kept_log::unreadable(fields);
         }
         return None;
     }
@@ -2021,6 +2052,17 @@ fn read_default(
 }
 
 pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DResult<Binding> {
+    decode_binding_at(path, j, slot, slot)
+}
+
+/// [`decode_binding_slot`], with the default read at `default_slot` (see
+/// [`read_default`]).
+fn decode_binding_at(
+    path: &str,
+    j: &JVal,
+    slot: StaticSlot,
+    default_slot: StaticSlot,
+) -> DResult<Binding> {
     // Lenient AI-ingest shape coercion (§3.6): a bare JSON array (`options:
     // ["A","B"]`, the HTML-select prior) or bare SCALAR (`fraction: 0.9`)
     // where a Binding is expected is accepted as `Static` with that value —
@@ -2043,7 +2085,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
     if tag == "Bound" {
         let inner = req(path, fields, "binding", "the wrapped Binding object")?;
         elide_wrapper(fields, "binding");
-        return decode_binding_slot(&format!("{path}.binding"), inner, slot);
+        return decode_binding_at(&format!("{path}.binding"), inner, slot, default_slot);
     }
     match BindingTag::of(tag) {
         Some(BindingTag::Static) => {
@@ -2083,7 +2125,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // 0.2.0 — optional `defaultValue`, decoded through the slot's typed
             // static parser (mirroring `State.defaultValue`); a parse failure
             // reads as absent, matching the reference host's leniency.
-            let default_value = read_default(path, fields, slot, &[]);
+            let default_value = read_default(path, fields, slot, default_slot, &[]);
             Ok(Binding::Filter {
                 name,
                 default_value,
@@ -2095,7 +2137,7 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // 0.2.9 — optional `defaultValue` (the Filter.defaultValue
             // convention); 0.2.10 — optional `field` (the declarative
             // row-field projection).
-            let default_value = read_default(path, fields, slot, &[]);
+            let default_value = read_default(path, fields, slot, default_slot, &[]);
             let field = get(fields, "field").and_then(|v| match v {
                 JVal::Str(s) => Some(s.clone()),
                 _ => None,
@@ -2139,7 +2181,13 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             // `reject/reject-state-default-without-key` (the optionality, the
             // right way round), `kept-member/`'s `unreadable-default-*`;
             // `tests/state_seeding.rs` holds the seeding half.
-            let parsed = read_default(path, fields, slot, &["initialValue", "default"]);
+            let parsed = read_default(
+                path,
+                fields,
+                slot,
+                default_slot,
+                &["initialValue", "default"],
+            );
             Ok(Binding::State {
                 key,
                 default_value: parsed.clone().unwrap_or_else(|| slot.placeholder()),
@@ -2190,8 +2238,12 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
             host_only(fields, "format");
             host_only(fields, "parse");
             let initial_j = req(path, fields, "initialFrom", "Local InitialFrom Binding")?;
-            let initial_from =
-                decode_binding_slot(&format!("{path}.initialFrom"), initial_j, slot)?;
+            let initial_from = decode_binding_at(
+                &format!("{path}.initialFrom"),
+                initial_j,
+                slot,
+                default_slot,
+            )?;
             let flush_on = match get(fields, "flushOn") {
                 None => LocalFlushTrigger::OnBlur,
                 Some(v) => decode_local_flush_trigger(&format!("{path}.flushOn"), v)?,
@@ -2243,7 +2295,14 @@ pub(super) fn decode_binding_slot(path: &str, j: &JVal, slot: StaticSlot) -> DRe
         }
         Some(BindingTag::Format) => {
             let source_j = req(path, fields, "source", "Binding<number> source object")?;
-            let source = decode_binding(&format!("{path}.source"), source_j)?;
+            // A `Binding<number>`: its payload rides untyped as before, and its
+            // default is read as a number (Phase 2945).
+            let source = decode_binding_at(
+                &format!("{path}.source"),
+                source_j,
+                StaticSlot::Untyped,
+                StaticSlot::Float,
+            )?;
             let fmt_j = req(path, fields, "format", "Format DU object")?;
             let format = decode_format(&format!("{path}.format"), fmt_j)?;
             let loc_j = req(path, fields, "locale", "LocaleSource DU object")?;
@@ -3557,10 +3616,16 @@ pub(super) fn decode_mount_inputs(
 }
 
 /// `Switch.on` — absent, the compact `stateKey` spelling names a State binding
-/// (required in that case). An explicit `on` decodes untyped.
+/// (required in that case). An explicit `on` decodes untyped, and its default is
+/// read as the string the selector is (Phase 2945).
 pub(super) fn decode_switch_on(path: &str, fields: &Fields) -> DResult<Binding> {
     match get(fields, "on") {
-        Some(v) => decode_binding(&format!("{path}.on"), v),
+        Some(v) => decode_binding_at(
+            &format!("{path}.on"),
+            v,
+            StaticSlot::Untyped,
+            StaticSlot::Str,
+        ),
         None => Ok(Binding::State {
             key: req_string(path, fields, "stateKey", "Switch stateKey string")?,
             default_value: StaticValue::Ast(JVal::Null),
@@ -3782,7 +3847,9 @@ pub(super) fn decode_text_bound(path: &str, fields: &Fields) -> DResult<Box<Bind
         "binding",
         &[],
         "Binding<string> object",
-        decode_binding,
+        // A `Binding<string>`: its payload rides untyped as before, and its
+        // default is read as a string (Phase 2945).
+        |p, j| decode_binding_at(p, j, StaticSlot::Untyped, StaticSlot::Str),
     )
     .map(Box::new)
 }
@@ -4584,6 +4651,33 @@ fn decode_document<T>(
     }
 }
 
+/// A canonical `Node` document, parsed, with the `Binding` objects in it whose
+/// scalar `defaultValue` the slot cannot read (§5 rule 2, Phase 2945). The
+/// seeding pass walks these bytes and seeds nothing from such a default: it is
+/// carried, so the bytes still hold it, but it is no declaration. `None` when the
+/// document does not decode.
+pub(crate) fn unreadable_defaults(json: &str) -> Option<(JVal, UnreadableDefaults)> {
+    let ast = parse(json).ok()?;
+    // Held across the decode AND the read of the log, which the decode fills.
+    let _scope = kept_log::KeptScope::enter();
+    crate::limits::reset_walk();
+    decode_node_ast("$", &ast).ok()?;
+    // An object is identified by its member buffer, which moving the parsed
+    // document does not move.
+    let set = UnreadableDefaults(kept_log::unreadable_defaults());
+    Some((ast, set))
+}
+
+/// The binding objects [`unreadable_defaults`] found, in the document it returned.
+pub(crate) struct UnreadableDefaults(std::collections::HashSet<usize>);
+
+impl UnreadableDefaults {
+    /// Whether the object `fields` is a binding whose default its slot cannot read.
+    pub(crate) fn contains(&self, fields: &Fields) -> bool {
+        kept_log::contains(&self.0, fields)
+    }
+}
+
 /// `Node.keptMembers` (dialect `HOST_SLOTS`): the members of this node's JSON
 /// that its decode did not read, at their places inside the node and stopping
 /// at child nodes (§15.8). Runs after every other field of the node is read.
@@ -4643,6 +4737,8 @@ mod kept_log {
         nodes: HashSet<usize>,
         /// `(object, member index)` read, and the step its place takes.
         read: HashMap<(usize, usize), Step>,
+        /// Binding objects whose scalar default the slot could not read.
+        unreadable: HashSet<usize>,
     }
 
     /// The step a read member takes in the place of what lies inside it.
@@ -4665,6 +4761,7 @@ mod kept_log {
             self.entered.clear();
             self.nodes.clear();
             self.read.clear();
+            self.unreadable.clear();
         }
     }
 
@@ -4739,6 +4836,27 @@ mod kept_log {
                 l.read.insert((id(fields), i), Step::Carried);
             }
         });
+    }
+
+    /// Mark the binding object `fields` as one whose scalar `defaultValue` its slot
+    /// could not read (§5 rule 2, Phase 2945).
+    pub(super) fn unreadable(fields: &Fields) {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth > 0 {
+                l.unreadable.insert(id(fields));
+            }
+        });
+    }
+
+    /// The binding objects marked by [`unreadable`] so far in this scope.
+    pub(super) fn unreadable_defaults() -> HashSet<usize> {
+        LOG.with(|l| l.borrow().unreadable.clone())
+    }
+
+    /// Whether `fields` is one of `set`'s objects.
+    pub(super) fn contains(set: &HashSet<usize>, fields: &Fields) -> bool {
+        set.contains(&id(fields))
     }
 
     /// Mark member `i` of `fields`, already read, as a stripped wrapper's: what
