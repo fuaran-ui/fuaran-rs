@@ -2439,47 +2439,69 @@ pub struct Node {
 }
 
 /// A tree edit, one variant per top-level wire `$type` case.
+///
+/// Every case carries its host-only kept slot last (Phase 2957): the `kept` member of
+/// a struct case and the second position of `Batch`, read by
+/// [`TreeOp::kept_members`]. An authored op carries `KeptMembers::empty()`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeOp {
-    Batch(Vec<TreeOp>),
+    Batch(Vec<TreeOp>, KeptMembers),
     EditNode {
         new_kind: NodeKind,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     InsertChild {
         child: Node,
         parent_id: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     MoveNode {
         new_parent_id: NodeId,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     /// Phase 2291 — the field-level style edit: a patch over the target's
     /// current style, setting exactly the fields `style` names.
     PatchStyle {
         style: StyleDelta,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     RemoveNode {
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     ReorderChildren {
         new_order: Vec<NodeId>,
         parent_id: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     ReplaceBinding {
         binding: Binding,
         slot: String,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     ReplaceRoot {
         node: Node,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     /// Phase 2527 — replaces the target's whole `accessibility` trait; a record
     /// setting no member removes it.
     UpdateAccessibility {
         accessibility: Accessibility,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     /// `value` is a structured-JSON position (rule 12); `path` is a plain
     /// string at codec level (grammar violations surface at apply time, §3.4).
@@ -2487,19 +2509,27 @@ pub enum TreeOp {
         path: String,
         target: NodeId,
         value: JVal,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     UpdateState {
         state: StateBehaviour,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     UpdateStyle {
         style: SemanticStyle,
         target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
     /// Phase 2527 — sets the target's `tooltip`, or clears it on `None`.
     UpdateTooltip {
         target: NodeId,
         tooltip: Option<TextSource>,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
     },
 }
 
@@ -4433,56 +4463,56 @@ pub(super) mod gen_encode {
         if let Some(x) = m_visible {
             f.push(field("visible", binding(x)));
         }
-        encode_node_kept(m_kept_members, obj(f))
+        encode_kept(m_kept_members, obj(f))
     }
 
     pub(in super::super) fn tree_op(v: &TreeOp) -> String {
         match v {
-            TreeOp::Batch(m_0) => {
-            case_obj("Batch", vec![field("ops", enc_list(m_0, tree_op))])
+            TreeOp::Batch(m_0, m_1) => {
+            encode_kept(m_1, case_obj("Batch", vec![field("ops", enc_list(m_0, tree_op))]))
             }
-            TreeOp::EditNode { new_kind: m_new_kind, target: m_target } => {
-            case_obj("EditNode", vec![field("newKind", node_kind(m_new_kind)), field("target", s(m_target))])
+            TreeOp::EditNode { new_kind: m_new_kind, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("EditNode", vec![field("newKind", node_kind(m_new_kind)), field("target", s(m_target))]))
             }
-            TreeOp::InsertChild { child: m_child, parent_id: m_parent_id } => {
-            case_obj("InsertChild", vec![field("child", node(m_child)), field("parentId", s(m_parent_id))])
+            TreeOp::InsertChild { child: m_child, parent_id: m_parent_id, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("InsertChild", vec![field("child", node(m_child)), field("parentId", s(m_parent_id))]))
             }
-            TreeOp::MoveNode { new_parent_id: m_new_parent_id, target: m_target } => {
-            case_obj("MoveNode", vec![field("newParentId", s(m_new_parent_id)), field("target", s(m_target))])
+            TreeOp::MoveNode { new_parent_id: m_new_parent_id, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("MoveNode", vec![field("newParentId", s(m_new_parent_id)), field("target", s(m_target))]))
             }
-            TreeOp::PatchStyle { style: m_style, target: m_target } => {
-            case_obj("PatchStyle", vec![field("style", style_delta(m_style)), field("target", s(m_target))])
+            TreeOp::PatchStyle { style: m_style, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("PatchStyle", vec![field("style", style_delta(m_style)), field("target", s(m_target))]))
             }
-            TreeOp::RemoveNode { target: m_target } => {
-            case_obj("RemoveNode", vec![field("target", s(m_target))])
+            TreeOp::RemoveNode { target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("RemoveNode", vec![field("target", s(m_target))]))
             }
-            TreeOp::ReorderChildren { new_order: m_new_order, parent_id: m_parent_id } => {
-            case_obj("ReorderChildren", vec![field("newOrder", enc_list(m_new_order, |v| s(v))), field("parentId", s(m_parent_id))])
+            TreeOp::ReorderChildren { new_order: m_new_order, parent_id: m_parent_id, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("ReorderChildren", vec![field("newOrder", enc_list(m_new_order, |v| s(v))), field("parentId", s(m_parent_id))]))
             }
-            TreeOp::ReplaceBinding { binding: m_binding, slot: m_slot, target: m_target } => {
-            case_obj("ReplaceBinding", vec![field("binding", binding(m_binding)), field("slot", s(m_slot)), field("target", s(m_target))])
+            TreeOp::ReplaceBinding { binding: m_binding, slot: m_slot, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("ReplaceBinding", vec![field("binding", binding(m_binding)), field("slot", s(m_slot)), field("target", s(m_target))]))
             }
-            TreeOp::ReplaceRoot { node: m_node } => {
-            case_obj("ReplaceRoot", vec![field("node", node(m_node))])
+            TreeOp::ReplaceRoot { node: m_node, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("ReplaceRoot", vec![field("node", node(m_node))]))
             }
-            TreeOp::UpdateAccessibility { accessibility: m_accessibility, target: m_target } => {
-            case_obj("UpdateAccessibility", vec![field("accessibility", accessibility(m_accessibility)), field("target", s(m_target))])
+            TreeOp::UpdateAccessibility { accessibility: m_accessibility, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("UpdateAccessibility", vec![field("accessibility", accessibility(m_accessibility)), field("target", s(m_target))]))
             }
-            TreeOp::UpdateProp { path: m_path, target: m_target, value: m_value } => {
-            case_obj("UpdateProp", vec![field("path", s(m_path)), field("target", s(m_target)), field("value", json_value(m_value))])
+            TreeOp::UpdateProp { path: m_path, target: m_target, value: m_value, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("UpdateProp", vec![field("path", s(m_path)), field("target", s(m_target)), field("value", json_value(m_value))]))
             }
-            TreeOp::UpdateState { state: m_state, target: m_target } => {
-            case_obj("UpdateState", vec![field("state", state_behaviour(m_state)), field("target", s(m_target))])
+            TreeOp::UpdateState { state: m_state, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("UpdateState", vec![field("state", state_behaviour(m_state)), field("target", s(m_target))]))
             }
-            TreeOp::UpdateStyle { style: m_style, target: m_target } => {
-            case_obj("UpdateStyle", vec![field("style", semantic_style(m_style)), field("target", s(m_target))])
+            TreeOp::UpdateStyle { style: m_style, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("UpdateStyle", vec![field("style", semantic_style(m_style)), field("target", s(m_target))]))
             }
-            TreeOp::UpdateTooltip { target: m_target, tooltip: m_tooltip } => {
+            TreeOp::UpdateTooltip { target: m_target, tooltip: m_tooltip, kept: m_kept } => {
             let mut f: Vec<Field> = vec![field("target", s(m_target))];
             if let Some(x) = m_tooltip {
                 f.push(field("tooltip", text_source(x)));
             }
-            case_obj("UpdateTooltip", f)
+            encode_kept(m_kept, case_obj("UpdateTooltip", f))
             }
         }
     }
@@ -6457,7 +6487,7 @@ pub(super) mod gen_decode {
         let m_style = decode_node_style(path, fields)?;
         let m_tooltip = field_opt(path, fields, "tooltip", &[], decode_text_source)?;
         let m_visible = field_opt(path, fields, "visible", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
-        let m_kept_members = decode_node_kept(path, fields)?;
+        let m_kept_members = decode_kept(path, fields)?;
         Ok(Node { id: m_id, kind: m_kind, accessibility: m_accessibility, fallback: m_fallback, kept_members: m_kept_members, state: m_state, style: m_style, tooltip: m_tooltip, visible: m_visible })
     }
 
@@ -6485,87 +6515,101 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_tree_op_ast_batch(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_0 = field_req(path, fields, "ops", &[], "TreeOp.Batch.ops: list of TreeOp", |p, j| dec_list(p, j, decode_tree_op_ast))?;
-        Ok(TreeOp::Batch(m_0))
+        let m_1 = decode_kept(path, fields)?;
+        Ok(TreeOp::Batch(m_0, m_1))
     }
 
     pub(in super::super) fn decode_tree_op_ast_edit_node(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_new_kind = field_req(path, fields, "newKind", &[], "TreeOp.EditNode.newKind: NodeKind", decode_node_kind)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.EditNode.target: string", dec_string)?;
-        Ok(TreeOp::EditNode { new_kind: m_new_kind, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::EditNode { new_kind: m_new_kind, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_insert_child(path: &str, fields: &Fields) -> DResult<TreeOp> {
         check_insert_child(path, fields)?;
         let m_child = field_req(path, fields, "child", &[], "TreeOp.InsertChild.child: Node", decode_node_ast)?;
         let m_parent_id = field_req(path, fields, "parentId", &[], "TreeOp.InsertChild.parentId: string", dec_string)?;
-        Ok(TreeOp::InsertChild { child: m_child, parent_id: m_parent_id })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::InsertChild { child: m_child, parent_id: m_parent_id, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_move_node(path: &str, fields: &Fields) -> DResult<TreeOp> {
         check_move_node(path, fields)?;
         let m_new_parent_id = field_req(path, fields, "newParentId", &[], "TreeOp.MoveNode.newParentId: string", dec_string)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.MoveNode.target: string", dec_string)?;
-        Ok(TreeOp::MoveNode { new_parent_id: m_new_parent_id, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::MoveNode { new_parent_id: m_new_parent_id, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_patch_style(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_style = field_req(path, fields, "style", &[], "TreeOp.PatchStyle.style: StyleDelta", decode_style_delta)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.PatchStyle.target: string", dec_string)?;
-        Ok(TreeOp::PatchStyle { style: m_style, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::PatchStyle { style: m_style, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_remove_node(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_target = field_req(path, fields, "target", &[], "TreeOp.RemoveNode.target: string", dec_string)?;
-        Ok(TreeOp::RemoveNode { target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::RemoveNode { target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_reorder_children(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_new_order = field_req(path, fields, "newOrder", &[], "TreeOp.ReorderChildren.newOrder: list of string", |p, j| dec_list(p, j, dec_string))?;
         let m_parent_id = field_req(path, fields, "parentId", &[], "TreeOp.ReorderChildren.parentId: string", dec_string)?;
-        Ok(TreeOp::ReorderChildren { new_order: m_new_order, parent_id: m_parent_id })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::ReorderChildren { new_order: m_new_order, parent_id: m_parent_id, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_replace_binding(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_binding = field_req(path, fields, "binding", &[], "TreeOp.ReplaceBinding.binding: Binding<JSON value>", decode_binding)?;
         let m_slot = field_req(path, fields, "slot", &[], "TreeOp.ReplaceBinding.slot: string", dec_string)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.ReplaceBinding.target: string", dec_string)?;
-        Ok(TreeOp::ReplaceBinding { binding: m_binding, slot: m_slot, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::ReplaceBinding { binding: m_binding, slot: m_slot, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_replace_root(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_node = field_req(path, fields, "node", &[], "TreeOp.ReplaceRoot.node: Node", decode_node_ast)?;
-        Ok(TreeOp::ReplaceRoot { node: m_node })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::ReplaceRoot { node: m_node, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_update_accessibility(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_accessibility = field_req(path, fields, "accessibility", &[], "TreeOp.UpdateAccessibility.accessibility: Accessibility", decode_accessibility)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateAccessibility.target: string", dec_string)?;
-        Ok(TreeOp::UpdateAccessibility { accessibility: m_accessibility, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::UpdateAccessibility { accessibility: m_accessibility, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_update_prop(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_path = field_req(path, fields, "path", &[], "TreeOp.UpdateProp.path: string", dec_string)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateProp.target: string", dec_string)?;
         let m_value = field_req(path, fields, "value", &[], "TreeOp.UpdateProp.value: JSON value", decode_jval)?;
-        Ok(TreeOp::UpdateProp { path: m_path, target: m_target, value: m_value })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::UpdateProp { path: m_path, target: m_target, value: m_value, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_update_state(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_state = field_req(path, fields, "state", &[], "TreeOp.UpdateState.state: StateBehaviour", decode_state_behaviour)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateState.target: string", dec_string)?;
-        Ok(TreeOp::UpdateState { state: m_state, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::UpdateState { state: m_state, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_update_style(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_style = field_req(path, fields, "style", &[], "TreeOp.UpdateStyle.style: SemanticStyle", decode_semantic_style)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateStyle.target: string", dec_string)?;
-        Ok(TreeOp::UpdateStyle { style: m_style, target: m_target })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::UpdateStyle { style: m_style, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_update_tooltip(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateTooltip.target: string", dec_string)?;
         let m_tooltip = field_opt(path, fields, "tooltip", &[], decode_text_source)?;
-        Ok(TreeOp::UpdateTooltip { target: m_target, tooltip: m_tooltip })
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::UpdateTooltip { target: m_target, tooltip: m_tooltip, kept: m_kept })
     }
 
 

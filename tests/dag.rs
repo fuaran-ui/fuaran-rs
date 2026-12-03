@@ -17,8 +17,8 @@ use fuaran_rs::dag::{
 };
 use fuaran_rs::opstream::{Actor, sha256_hex};
 use fuaran_rs::wire::{
-    DecodeErrorCode, Node, NodeKind, ToneVariant, TreeOp, decode_node, decode_op, encode_node,
-    encode_op,
+    DecodeErrorCode, KeptMembers, Node, NodeKind, ToneVariant, TreeOp, decode_node, decode_op,
+    encode_node, encode_op,
 };
 
 fn str_field(v: &JVal, key: &str) -> Option<String> {
@@ -91,7 +91,7 @@ fn a_merge_record_carries_its_script_as_a_batch() {
             "{file}: a merge node has two parents"
         );
         match &record.op {
-            TreeOp::Batch(members) => assert_eq!(members.len(), ops, "{file}: script length"),
+            TreeOp::Batch(members, _) => assert_eq!(members.len(), ops, "{file}: script length"),
             other => panic!("{file}: a merge node's op is a Batch, got {other:?}"),
         }
     }
@@ -964,7 +964,10 @@ fn an_unchanged_reorder_yields_only_to_a_real_reorder_of_its_parent() {
             op(r#"{"$type":"RemoveNode","target":"b"}"#),
         ),
         ("another restatement", op(RESTATE_AB)),
-        ("a real reorder inside a Batch", TreeOp::Batch(real.clone())),
+        (
+            "a real reorder inside a Batch",
+            TreeOp::Batch(real.clone(), KeptMembers::empty()),
+        ),
     ] {
         let other = vec![other];
         let (ka, kb, parents) = yield_unchanged_reorders(&base, &restated, &other);
@@ -1039,7 +1042,10 @@ fn two_real_reorders_and_a_batched_reorder_still_refuse() {
         ));
     }
     let base = box_of(&["a", "b"]);
-    let (restated, batched) = (vec![op(RESTATE_AB)], vec![TreeOp::Batch(vec![op(REAL_BA)])]);
+    let (restated, batched) = (
+        vec![op(RESTATE_AB)],
+        vec![TreeOp::Batch(vec![op(REAL_BA)], KeptMembers::empty())],
+    );
     for (d1, d2) in [(&restated, &batched), (&batched, &restated)] {
         assert!(matches!(
             reconcile_fold(&base, d1, d2),

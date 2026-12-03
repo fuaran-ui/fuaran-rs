@@ -1348,14 +1348,13 @@ fn written(op: &TreeOp) -> Option<Written<'_>> {
         | TreeOp::MoveNode { .. }
         | TreeOp::ReorderChildren { .. }
         | TreeOp::ReplaceRoot { .. }
-        | TreeOp::Batch(_) => None,
+        | TreeOp::Batch(_, _) => None,
     }
 }
 
-/// [`apply_one`] under the object-local rule: `kept` is the op's own slot.
+/// [`apply_one`] under the object-local rule, over the op's own kept slot.
 fn apply_one_kept(
     op: &TreeOp,
-    kept: &KeptMembers,
     root: &Node,
     telem: &mut Vec<OpApplyTelemetryRecord>,
 ) -> AResult<Node> {
@@ -1363,10 +1362,10 @@ fn apply_one_kept(
         // The value is a payload: what it carries undeclared is measured by
         // decoding it into the member it writes.
         TreeOp::UpdateProp { value, .. } => {
-            let (r, k) = KeptMembers::of_value(value, || apply_one(op, kept, root, telem));
+            let (r, k) = KeptMembers::of_value(value, || apply_one(op, root, telem));
             (r, Some(k))
         }
-        _ => (apply_one(op, kept, root, telem), None),
+        _ => (apply_one(op, root, telem), None),
     };
     let mut tree = result?;
     if let Some(Written {
@@ -1377,7 +1376,7 @@ fn apply_one_kept(
     {
         let incoming = match (carried, from_op) {
             (Some(k), _) => k,
-            (None, Some(at)) => kept.under(&at),
+            (None, Some(at)) => op.kept_members().under(&at),
             (None, None) => KeptMembers::empty(),
         };
         if let Some(node) = find_node_mut(&mut tree, target) {
@@ -1387,14 +1386,11 @@ fn apply_one_kept(
     Ok(tree)
 }
 
-fn apply_one(
-    op: &TreeOp,
-    kept: &KeptMembers,
-    root: &Node,
-    telem: &mut Vec<OpApplyTelemetryRecord>,
-) -> AResult<Node> {
+fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) -> AResult<Node> {
     match op {
-        TreeOp::EditNode { target, new_kind } => {
+        TreeOp::EditNode {
+            target, new_kind, ..
+        } => {
             let Some(new_tree) = set_kind(root, target, new_kind.clone()) else {
                 return fail(
                     ApplyErrorCode::NodeNotFound,
@@ -1411,6 +1407,7 @@ fn apply_one(
             target,
             path,
             value,
+            ..
         } => {
             let segs = parse_path(path).map_err(|e| ApplyError {
                 code: ApplyErrorCode::PathInvalid,
@@ -1516,6 +1513,7 @@ fn apply_one(
             target,
             slot,
             binding,
+            ..
         } => {
             let Some(target_node) = find_node(root, target) else {
                 return fail(
@@ -1549,7 +1547,7 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::UpdateStyle { target, style } => {
+        TreeOp::UpdateStyle { target, style, .. } => {
             let mut new_tree = root.clone();
             let Some(node) = find_node_mut(&mut new_tree, target) else {
                 return fail(
@@ -1564,7 +1562,7 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::PatchStyle { target, style } => {
+        TreeOp::PatchStyle { target, style, .. } => {
             let mut new_tree = root.clone();
             let Some(node) = find_node_mut(&mut new_tree, target) else {
                 return fail(
@@ -1585,6 +1583,7 @@ fn apply_one(
         TreeOp::UpdateAccessibility {
             target,
             accessibility,
+            ..
         } => {
             let mut new_tree = root.clone();
             let Some(node) = find_node_mut(&mut new_tree, target) else {
@@ -1603,7 +1602,9 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::UpdateTooltip { target, tooltip } => {
+        TreeOp::UpdateTooltip {
+            target, tooltip, ..
+        } => {
             let mut new_tree = root.clone();
             let Some(node) = find_node_mut(&mut new_tree, target) else {
                 return fail(
@@ -1618,7 +1619,7 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::UpdateState { target, state } => {
+        TreeOp::UpdateState { target, state, .. } => {
             let mut new_tree = root.clone();
             let Some(node) = find_node_mut(&mut new_tree, target) else {
                 return fail(
@@ -1633,7 +1634,9 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::InsertChild { parent_id, child } => {
+        TreeOp::InsertChild {
+            parent_id, child, ..
+        } => {
             let Some(parent) = find_node(root, parent_id) else {
                 return fail(
                     ApplyErrorCode::ParentNotFound,
@@ -1695,7 +1698,7 @@ fn apply_one(
             });
             Ok(new_tree)
         }
-        TreeOp::RemoveNode { target } => {
+        TreeOp::RemoveNode { target, .. } => {
             if root.id == *target {
                 return fail(ApplyErrorCode::KindMismatch, "Cannot RemoveNode the root.");
             }
@@ -1733,6 +1736,7 @@ fn apply_one(
         TreeOp::MoveNode {
             target,
             new_parent_id,
+            ..
         } => {
             if target == new_parent_id {
                 return fail(
@@ -1769,18 +1773,18 @@ fn apply_one(
             }
             let after_remove = apply_one(
                 &TreeOp::RemoveNode {
+                    kept: KeptMembers::empty(),
                     target: target.clone(),
                 },
-                &KeptMembers::empty(),
                 root,
                 &mut vec![],
             )?;
             let inserted = apply_one(
                 &TreeOp::InsertChild {
+                    kept: KeptMembers::empty(),
                     parent_id: new_parent_id.clone(),
                     child: moving,
                 },
-                &KeptMembers::empty(),
                 &after_remove,
                 &mut vec![],
             )?;
@@ -1793,6 +1797,7 @@ fn apply_one(
         TreeOp::ReorderChildren {
             parent_id,
             new_order,
+            ..
         } => {
             let Some(parent) = find_node(root, parent_id) else {
                 return fail(
@@ -1851,13 +1856,11 @@ fn apply_one(
             Ok(new_tree)
         }
         // The whole-tree swap: the only op that legally changes the root id.
-        TreeOp::ReplaceRoot { node } => Ok(node.clone()),
-        TreeOp::Batch(ops) => {
+        TreeOp::ReplaceRoot { node, .. } => Ok(node.clone()),
+        TreeOp::Batch(ops, _) => {
             let mut state = root.clone();
             for (i, inner) in ops.iter().enumerate() {
-                let inner_kept =
-                    kept.under(&[KeptStep::Key("ops".to_string()), KeptStep::Index(i)]);
-                match apply_one_kept(inner, &inner_kept, &state, telem) {
+                match apply_one_kept(inner, &state, telem) {
                     Ok(next) => state = next,
                     Err(e) => {
                         // All-or-nothing: the caller discards partial telemetry
@@ -1881,21 +1884,14 @@ fn apply_one(
 /// plus emitted telemetry, or a structured [`ApplyError`]. `tree` is never
 /// mutated. Fold across an op list to apply many; wrap in [`TreeOp::Batch`]
 /// for atomic all-or-nothing application.
+///
+/// The op's own kept slot is applied under the object-local rule (WIRE_FORMAT
+/// §15.8): the members a decoded op's JSON carried undeclared on the value it
+/// writes land on the target node at that value's place. An authored op's slot
+/// is empty.
 pub fn apply(tree: &Node, op: &TreeOp) -> Result<ApplyOutcome, ApplyError> {
-    apply_with(tree, op, &KeptMembers::empty())
-}
-
-/// [`apply`] for a decoded op beside its own kept members (WIRE_FORMAT §15.8):
-/// the members an op's JSON carried undeclared on the value it writes land on
-/// the target node at that value's place. `apply` is this with the empty slot,
-/// which an authored op carries.
-pub fn apply_kept(tree: &Node, op: &KeptOp) -> Result<ApplyOutcome, ApplyError> {
-    apply_with(tree, &op.op, op.kept_members())
-}
-
-fn apply_with(tree: &Node, op: &TreeOp, kept: &KeptMembers) -> Result<ApplyOutcome, ApplyError> {
     let mut telem = Vec::new();
-    let new_tree = apply_one_kept(op, kept, tree, &mut telem)?;
+    let new_tree = apply_one_kept(op, tree, &mut telem)?;
     // The §21 apply-time guard. Only the ops that can grow the tree pay for it,
     // and it runs on the RESULT because the op alone does not determine either
     // figure — the same insert is fine under a shallow parent and over the line
@@ -1910,6 +1906,12 @@ fn apply_with(tree: &Node, op: &TreeOp, kept: &KeptMembers) -> Result<ApplyOutco
         new_tree,
         emitted_telemetry: telem,
     })
+}
+
+/// [`apply`] for an op in its [`KeptOp`] carrier. Since Phase 2957 the op holds
+/// its own kept slot, so this is `apply(tree, &op.op)`.
+pub fn apply_kept(tree: &Node, op: &KeptOp) -> Result<ApplyOutcome, ApplyError> {
+    apply(tree, &op.op)
 }
 
 /// Apply-time §21 limits.
@@ -1942,7 +1944,7 @@ fn apply_with(tree: &Node, op: &TreeOp, kept: &KeptMembers) -> Result<ApplyOutco
 fn op_can_grow(op: &TreeOp) -> bool {
     match op {
         TreeOp::MoveNode { .. } => true,
-        TreeOp::Batch(inner) => inner.iter().any(op_can_grow),
+        TreeOp::Batch(inner, _) => inner.iter().any(op_can_grow),
         _ => !inserted_nodes(op).is_empty(),
     }
 }
@@ -1953,13 +1955,13 @@ fn op_can_grow(op: &TreeOp) -> bool {
 pub(crate) fn inserted_nodes(op: &TreeOp) -> Vec<&Node> {
     match op {
         TreeOp::InsertChild { child, .. } => vec![child],
-        TreeOp::ReplaceRoot { node } => vec![node],
+        TreeOp::ReplaceRoot { node, .. } => vec![node],
         TreeOp::EditNode { new_kind, .. } => kind_child_nodes(new_kind),
         TreeOp::UpdateState { state, .. } => children::state_slots(state)
             .into_iter()
             .map(|s| s.node)
             .collect(),
-        TreeOp::Batch(inner) => inner.iter().flat_map(inserted_nodes).collect(),
+        TreeOp::Batch(inner, _) => inner.iter().flat_map(inserted_nodes).collect(),
         TreeOp::UpdateProp { .. }
         | TreeOp::ReplaceBinding { .. }
         | TreeOp::UpdateStyle { .. }

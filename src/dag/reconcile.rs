@@ -62,7 +62,7 @@ use super::footprint::{
 };
 use crate::canonical::{escape_string, ordinal_cmp};
 use crate::ops::{ApplyError, apply};
-use crate::wire::{Node, TreeOp, encode_node, encode_op};
+use crate::wire::{KeptMembers, Node, TreeOp, encode_node, encode_op};
 
 /// Which branch of a two-branch reconcile an op or a fault belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,15 +138,15 @@ pub struct FoldReconciled {
 /// re-applying an identical op FAILS; every other op is idempotent under apply.
 fn held(op: &TreeOp, tree: &Node) -> bool {
     match op {
-        TreeOp::RemoveNode { target } => find_structural(tree, target).is_none(),
-        TreeOp::InsertChild { child, parent_id } => {
-            find_structural(tree, parent_id).is_some_and(|p| {
-                let want = encode_node(child);
-                structural_children(p)
-                    .iter()
-                    .any(|c| c.id == child.id && encode_node(c) == want)
-            })
-        }
+        TreeOp::RemoveNode { target, .. } => find_structural(tree, target).is_none(),
+        TreeOp::InsertChild {
+            child, parent_id, ..
+        } => find_structural(tree, parent_id).is_some_and(|p| {
+            let want = encode_node(child);
+            structural_children(p)
+                .iter()
+                .any(|c| c.id == child.id && encode_node(c) == want)
+        }),
         _ => false,
     }
 }
@@ -155,7 +155,7 @@ fn held(op: &TreeOp, tree: &Node) -> bool {
 /// the fold's reading of an agreement. A `Batch` is applied member by member
 /// under the same rule; the first member that fails and is not held fails it.
 pub fn apply_held(op: &TreeOp, tree: &Node) -> Result<Node, ApplyError> {
-    if let TreeOp::Batch(members) = op {
+    if let TreeOp::Batch(members, _) = op {
         return fold_held(members, tree);
     }
     match apply(tree, op) {
@@ -186,6 +186,7 @@ fn rebased(tree: &Node, parent: &str, order: &[String]) -> Option<TreeOp> {
     let rest = kids.into_iter().filter(|k| !listed.contains(k)).cloned();
     let new_order: Vec<String> = listed.iter().cloned().chain(rest).collect();
     Some(TreeOp::ReorderChildren {
+        kept: KeptMembers::empty(),
         new_order,
         parent_id: parent.to_owned(),
     })
@@ -202,6 +203,7 @@ fn fold_rebased(
         TreeOp::ReorderChildren {
             parent_id,
             new_order,
+            ..
         } if rebase.contains(parent_id) => {
             let op = rebased(&t, parent_id, new_order).unwrap_or_else(|| op.clone());
             apply_held(&op, &t)
@@ -226,7 +228,7 @@ fn first_failure(delta: &[TreeOp], base: &Node) -> Option<(usize, ApplyError)> {
 fn removes(op: &TreeOp) -> bool {
     match op {
         TreeOp::RemoveNode { .. } => true,
-        TreeOp::Batch(members) => members.iter().any(removes),
+        TreeOp::Batch(members, _) => members.iter().any(removes),
         _ => false,
     }
 }
@@ -234,10 +236,13 @@ fn removes(op: &TreeOp) -> bool {
 /// The node `op` appends to `parent`, when it is an append there.
 fn append_into<'a>(parent: &str, op: &'a TreeOp) -> Option<&'a str> {
     match op {
-        TreeOp::InsertChild { child, parent_id } if parent_id == parent => Some(&child.id),
+        TreeOp::InsertChild {
+            child, parent_id, ..
+        } if parent_id == parent => Some(&child.id),
         TreeOp::MoveNode {
             target,
             new_parent_id,
+            ..
         } if new_parent_id == parent => Some(target),
         _ => None,
     }
@@ -250,6 +255,7 @@ fn rebase_of(reorder: &TreeOp, other: &TreeOp) -> Option<String> {
     let TreeOp::ReorderChildren {
         parent_id,
         new_order,
+        ..
     } = reorder
     else {
         return None;
@@ -260,8 +266,9 @@ fn rebase_of(reorder: &TreeOp, other: &TreeOp) -> Option<String> {
         TreeOp::MoveNode {
             target,
             new_parent_id,
+            ..
         } if new_parent_id == parent_id || listed(target) => Some(parent_id.clone()),
-        TreeOp::RemoveNode { target } if listed(target) => Some(parent_id.clone()),
+        TreeOp::RemoveNode { target, .. } if listed(target) => Some(parent_id.clone()),
         _ => None,
     }
 }
@@ -378,6 +385,7 @@ fn reorder_for(tree: &Node, parent: &str, run_a: &[String], run_b: &[String]) ->
         }
     }
     Some(TreeOp::ReorderChildren {
+        kept: KeptMembers::empty(),
         new_order: order,
         parent_id: parent.to_owned(),
     })
@@ -393,6 +401,7 @@ fn appends_of(parent: &str, delta: &[TreeOp]) -> Vec<String> {
             TreeOp::ReorderChildren {
                 parent_id,
                 new_order,
+                ..
             } if parent_id == parent => run.retain(|id| !new_order.contains(id)),
             _ => {
                 if let Some(id) = append_into(parent, op)
@@ -415,6 +424,7 @@ fn reorder_in<'a>(tree: &Node, op: &'a TreeOp) -> Option<(&'a str, bool)> {
     let TreeOp::ReorderChildren {
         parent_id,
         new_order,
+        ..
     } = op
     else {
         return None;

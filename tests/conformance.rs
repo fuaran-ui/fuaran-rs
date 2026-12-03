@@ -234,8 +234,10 @@ fn the_generator_reacts_to_each_vocabulary_move() {
 /// goes stale is provoked on a perturbed copy of the corpus's `idl.json` and must
 /// be REFUSED, naming the entry: a departure the uniform rules now reproduce, an
 /// entry naming a field the IDL no longer has, and a note naming nothing the
-/// generator emits. The unperturbed copy must generate, so a refusal is the
-/// perturbation's and not the rendering's.
+/// generator emits. So is a host-only case slot (Phase 2957) meeting a wire member
+/// of its name, which would otherwise be silently one or the other. The
+/// unperturbed copy must generate, so a refusal is the perturbation's and not the
+/// rendering's.
 #[test]
 fn the_generator_refuses_a_stale_dialect_entry() {
     let corpus = common::corpus_root();
@@ -262,6 +264,12 @@ fn the_generator_refuses_a_stale_dialect_entry() {
             r#""name":"trendPolarity""#,
             r#""name":"trendPolarityProbe""#,
             "dialect note 'MetricSpec.trend_polarity' names nothing",
+        ),
+        (
+            "a case slot meeting a wire member of its name",
+            r#""name":"node""#,
+            r#""name":"kept""#,
+            "dialect case slot TreeOp.kept collides with a member of that name",
         ),
     ];
     for (what, from, to, witness) in refusals {

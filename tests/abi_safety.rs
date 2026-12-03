@@ -67,7 +67,7 @@ use fuaran_rs::ffi::{
     fuaran_session_tree_json,
 };
 use fuaran_rs::teleport;
-use fuaran_rs::wire::{TreeOp, decode_node, decode_op};
+use fuaran_rs::wire::{KeptMembers, TreeOp, decode_node, decode_op};
 
 // ─── Marshalling helpers (the caller-side dance a native binding performs) ───
 
@@ -525,7 +525,12 @@ fn drive(tree: &str, payload: &str, seed_must_decode: bool) -> Result<(), String
         if let Ok(base) = decode_node(tree) {
             let side = decode_node(payload).ok();
             let replace: Vec<TreeOp> = side
-                .map(|node| vec![TreeOp::ReplaceRoot { node }])
+                .map(|node| {
+                    vec![TreeOp::ReplaceRoot {
+                        kept: KeptMembers::empty(),
+                        node,
+                    }]
+                })
                 .unwrap_or_default();
             let op: Vec<TreeOp> = decode_op(payload).ok().into_iter().collect();
             let _ = reconcile_fold(&base, &replace, &[]);

@@ -37,7 +37,7 @@ use fuaran_rs::ops::placement::{
     duplicate_op_with, move_op, nudge_op, paste_op, paste_op_with, place_op,
 };
 use fuaran_rs::ops::{ApplyErrorCode, all_node_ids, apply};
-use fuaran_rs::wire::{Node, TreeOp, decode_node};
+use fuaran_rs::wire::{KeptMembers, Node, TreeOp, decode_node};
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -157,7 +157,7 @@ fn all_distinct(root: &Node) -> bool {
 fn inserted_child(op: &TreeOp) -> &Node {
     match op {
         TreeOp::InsertChild { child, .. } => child,
-        TreeOp::Batch(ops) => match ops.first() {
+        TreeOp::Batch(ops, _) => match ops.first() {
             Some(TreeOp::InsertChild { child, .. }) => child,
             _ => panic!("expected a placed insert, got {op:?}"),
         },
@@ -184,7 +184,7 @@ fn place_first_emits_batch_insert_then_reorder_and_lands_first() {
     let t = fixture();
     let op = place_op(&t, &leaf("x"), &at("left", Placement::First)).expect("places");
     match &op {
-        TreeOp::Batch(ops) => {
+        TreeOp::Batch(ops, _) => {
             assert!(matches!(ops[0], TreeOp::InsertChild { .. }));
             assert!(matches!(ops[1], TreeOp::ReorderChildren { .. }));
             assert_eq!(ops.len(), 2);
@@ -238,6 +238,7 @@ fn place_absent_parent_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::InsertChild {
+                kept: KeptMembers::empty(),
                 parent_id: "ghost".to_string(),
                 child: leaf("x"),
             }
@@ -257,6 +258,7 @@ fn place_childless_parent_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::InsertChild {
+                kept: KeptMembers::empty(),
                 parent_id: "solo".to_string(),
                 child: leaf("x"),
             }
@@ -276,6 +278,7 @@ fn place_duplicate_id_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::InsertChild {
+                kept: KeptMembers::empty(),
                 parent_id: "right".to_string(),
                 child: leaf("a"),
             }
@@ -303,6 +306,7 @@ fn place_unknown_anchor_is_refused_matching_the_reorders_ordering_mismatch() {
         refused_as(
             &t,
             &TreeOp::ReorderChildren {
+                kept: KeptMembers::empty(),
                 parent_id: "left".to_string(),
                 new_order: vec![
                     "d".to_string(),
@@ -333,7 +337,7 @@ fn move_same_parent_re_placement_emits_batch_move_then_reorder() {
     let t = fixture();
     let op = move_op(&t, "c", &at("left", Placement::Before("a".to_string()))).expect("moves");
     match &op {
-        TreeOp::Batch(ops) => {
+        TreeOp::Batch(ops, _) => {
             assert!(matches!(ops[0], TreeOp::MoveNode { .. }));
             assert!(matches!(ops[1], TreeOp::ReorderChildren { .. }));
         }
@@ -353,6 +357,7 @@ fn move_into_itself_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: "left".to_string(),
                 new_parent_id: "left".to_string(),
             }
@@ -375,6 +380,7 @@ fn move_into_a_descendant_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: "root".to_string(),
                 new_parent_id: "left".to_string(),
             }
@@ -394,6 +400,7 @@ fn move_absent_node_is_refused_as_the_apply_engine_would_refuse_it() {
         refused_as(
             &t,
             &TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: "ghost".to_string(),
                 new_parent_id: "left".to_string(),
             }
@@ -413,6 +420,7 @@ fn move_into_a_childless_destination_is_refused_as_the_apply_engine_would_refuse
         refused_as(
             &t,
             &TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: "a".to_string(),
                 new_parent_id: "solo".to_string(),
             }
@@ -441,6 +449,7 @@ fn a_node_in_a_non_structural_position_is_not_movable() {
         refused_as(
             &t,
             &TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: "ph".to_string(),
                 new_parent_id: "box".to_string(),
             }
@@ -715,6 +724,7 @@ fn unknown_anchor_corresponds(t: &Node, target: &Target, moved: &str, anchor: &s
     apply(
         t,
         &TreeOp::ReorderChildren {
+            kept: KeptMembers::empty(),
             parent_id: target.parent_id.clone(),
             new_order: order,
         },
@@ -727,6 +737,7 @@ fn unknown_anchor_corresponds(t: &Node, target: &Target, moved: &str, anchor: &s
 fn place_corresponds(t: &Node, target: &Target) -> Result<(), String> {
     let fresh = leaf("fresh-child");
     let naive = TreeOp::InsertChild {
+        kept: KeptMembers::empty(),
         parent_id: target.parent_id.clone(),
         child: fresh.clone(),
     };
@@ -773,6 +784,7 @@ fn expect_code(t: &Node, op: &TreeOp, code: ApplyErrorCode) -> Result<(), String
 
 fn move_corresponds(t: &Node, moved: &str, target: &Target) -> Result<(), String> {
     let naive = TreeOp::MoveNode {
+        kept: KeptMembers::empty(),
         target: moved.to_string(),
         new_parent_id: target.parent_id.clone(),
     };

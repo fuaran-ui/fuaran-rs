@@ -1201,8 +1201,8 @@ pub fn validate_op(op: &TreeOp) -> Vec<Finding> {
         TreeOp::InsertChild { child, .. } => {
             validate_scoped(child, ValidateOptions::default(), Scope::Fragment)
         }
-        TreeOp::ReplaceRoot { node } => validate(node),
-        TreeOp::Batch(ops) => ops.iter().flat_map(validate_op).collect(),
+        TreeOp::ReplaceRoot { node, .. } => validate(node),
+        TreeOp::Batch(ops, _) => ops.iter().flat_map(validate_op).collect(),
         TreeOp::EditNode { .. }
         | TreeOp::UpdateProp { .. }
         | TreeOp::ReplaceBinding { .. }

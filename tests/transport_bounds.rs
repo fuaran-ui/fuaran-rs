@@ -7,7 +7,7 @@ use fuaran_rs::ops::{ApplyErrorCode, apply};
 use fuaran_rs::serverdriven::{
     Channel, Connection, Event, InMemoryChannel, RejectReason, Session, SseChannel,
 };
-use fuaran_rs::wire::{Node, NodeKind, TreeOp, decode_node, decode_op};
+use fuaran_rs::wire::{KeptMembers, Node, NodeKind, TreeOp, decode_node, decode_op};
 
 const BASE_TREE: &str = r#"{"id":"root","kind":{"$type":"Box","children":[{"id":"btn","kind":{"$type":"Button","label":{"$type":"Literal","text":"Go"},"onClick":{"$type":"Chain","ops":[]},"variant":"Primary"}}],"layout":{"$type":"Auto"},"role":"Group"}}"#;
 
@@ -198,7 +198,10 @@ fn replace_root_refuses_an_over_deep_tree() {
     // ReplaceRoot swaps the whole tree, so it is the one op that can breach the
     // limit in a single step from any starting point.
     let deep = chain(fuaran_rs::limits::MAX_NODE_DEPTH + 1);
-    let op = TreeOp::ReplaceRoot { node: deep };
+    let op = TreeOp::ReplaceRoot {
+        kept: KeptMembers::empty(),
+        node: deep,
+    };
 
     let err = apply(&base_tree(), &op).expect_err("must refuse");
     assert_eq!(err.code, ApplyErrorCode::LimitExceeded);
@@ -210,7 +213,10 @@ fn a_batch_is_refused_when_its_result_breaches() {
     // but whose composition crosses the line is refused — and nothing is
     // applied, since a Batch is all-or-nothing.
     let tree = chain(fuaran_rs::limits::MAX_NODE_DEPTH - 1);
-    let batch = TreeOp::Batch(vec![insert_child("n1", "a"), insert_child("a", "b")]);
+    let batch = TreeOp::Batch(
+        vec![insert_child("n1", "a"), insert_child("a", "b")],
+        KeptMembers::empty(),
+    );
 
     let err = apply(&tree, &batch).expect_err("must refuse");
     assert_eq!(err.code, ApplyErrorCode::LimitExceeded);
