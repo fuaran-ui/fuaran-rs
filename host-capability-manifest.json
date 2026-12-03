@@ -49,6 +49,7 @@
     "decode-policy": {
       "notApplicable": "this host's decoder offers no §23 kind admission policy"
     },
+    "default-resolution": "covered",
     "design-seam-reject": {
       "pending": "this host has no design-provider seam codec yet (Phase 2295)"
     },
