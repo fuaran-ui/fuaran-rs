@@ -4813,12 +4813,11 @@ mod kept_log {
                 // Rule 3 inside a carried default: a member that is or holds a
                 // null goes, and a default still holding one is not written.
                 Some(Step::Carried) => {
-                    let pruned = prune(v);
-                    if !holds_null(&pruned) {
+                    if let Some(carried) = carried(v) {
                         out.push(KeptMember::new(
                             at.clone(),
                             "defaultValue".to_string(),
-                            pruned,
+                            carried,
                         ));
                     }
                 }
@@ -4833,6 +4832,13 @@ mod kept_log {
                 }
             }
         }
+    }
+
+    /// `v` as carried: rule 3 inside it (a member that is or holds a null goes),
+    /// and `None` for a value still holding a null, which is not written.
+    pub(super) fn carried(v: &JVal) -> Option<JVal> {
+        let pruned = prune(v);
+        (!holds_null(&pruned)).then_some(pruned)
     }
 
     /// `v` with every member, at any depth, that is or holds a null removed.
@@ -4858,6 +4864,13 @@ mod kept_log {
             _ => false,
         }
     }
+}
+
+/// Phase 2944 — a value the op does not type, as carried (WIRE_FORMAT §5): a
+/// member that is or holds a null is not written, and a value still holding a
+/// null is not written at all (`None`).
+pub(super) fn carried_value(v: &JVal) -> Option<JVal> {
+    kept_log::carried(v)
 }
 
 /// Decode a canonical-JSON `TreeOp` payload into the storage-shape typed op.

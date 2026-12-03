@@ -66,7 +66,8 @@ pub(super) fn json_value(v: &JVal) -> String {
 
 /// Best-effort `obj`-typed payload (§2 rule 11): recognised JSON primitives
 /// encode natively; arrays / objects collapse to the `"<opaque>"` sentinel —
-/// the residual-opaque boundary (§5).
+/// the residual-opaque boundary (§5). A `ReplaceBinding`'s `Static` value is
+/// not one: it is written as carried (`static_as_carried`, Phase 2944).
 pub(super) fn obj_value(v: &JVal) -> String {
     match v {
         JVal::Null => "null".to_string(),
@@ -1209,7 +1210,63 @@ pub fn encode_node(n: &Node) -> String {
 
 /// Encode a [`TreeOp`] to its canonical wire-JSON string.
 pub fn encode_op(op: &TreeOp) -> String {
-    tree_op(op)
+    static_as_carried(op, tree_op(op))
+}
+
+/// Phase 2944 — a `ReplaceBinding`'s `Static` value is written as carried
+/// (WIRE_FORMAT §5, *Inside an op*, ruled 2026-12-02). The op does not type it,
+/// so an object or an array is written canonically, never as `"<opaque>"`: a
+/// member that is or holds a null is not written, and a value still holding a
+/// null is not written at all. A `Batch`'s members are written the same way.
+fn static_as_carried(op: &TreeOp, json: String) -> String {
+    if !holds_structured_static(op) {
+        return json;
+    }
+    let Ok(mut doc) = crate::canonical::parse(&json) else {
+        return json;
+    };
+    write_static(op, &mut doc);
+    crate::canonical::render_canonical(&doc)
+}
+
+fn structured_static(op: &TreeOp) -> Option<&JVal> {
+    match op {
+        TreeOp::ReplaceBinding {
+            binding:
+                Binding::Static {
+                    value: StaticValue::Ast(v @ (JVal::Arr(_) | JVal::Obj(_))),
+                },
+            ..
+        } => Some(v),
+        _ => None,
+    }
+}
+
+fn holds_structured_static(op: &TreeOp) -> bool {
+    match op {
+        TreeOp::Batch(ops) => ops.iter().any(holds_structured_static),
+        other => structured_static(other).is_some(),
+    }
+}
+
+fn write_static(op: &TreeOp, doc: &mut JVal) {
+    let JVal::Obj(fields) = doc else {
+        return;
+    };
+    if let TreeOp::Batch(ops) = op {
+        if let Some((_, JVal::Arr(items))) = fields.iter_mut().find(|(k, _)| k == "ops") {
+            for (member, item) in ops.iter().zip(items.iter_mut()) {
+                write_static(member, item);
+            }
+        }
+    } else if let Some(v) = structured_static(op)
+        && let Some((_, JVal::Obj(binding))) = fields.iter_mut().find(|(k, _)| k == "binding")
+    {
+        binding.retain(|(k, _)| k != "value");
+        if let Some(carried) = super::decode::carried_value(v) {
+            binding.push(("value".to_string(), carried));
+        }
+    }
 }
 
 // ─── Kept members (WIRE_FORMAT §15.8, Phase 2883) ────────────────────────────
@@ -1223,7 +1280,7 @@ pub(super) fn encode_node_kept(kept: &KeptMembers, json: String) -> String {
 
 /// The canonical wire JSON of an op with its own kept members at their places.
 pub(super) fn encode_op_kept(k: &KeptOp) -> String {
-    with_kept(k.kept_members(), tree_op(&k.op))
+    with_kept(k.kept_members(), encode_op(&k.op))
 }
 
 /// `json` (canonical, as this encoder wrote it) with each kept member added to
