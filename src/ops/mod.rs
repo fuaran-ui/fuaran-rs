@@ -1095,6 +1095,9 @@ fn update_nested(segs: &[PathSeg], value: &JVal, kind: &NodeKind) -> NestedOutco
 
 // ─── ReplaceBinding slot dispatch ────────────────────────────────────────────
 
+/// A kind's slots are exactly its binding-typed fields (WIRE_FORMAT §3.4,
+/// Phase 2942), each named by its PascalCase field name; any other name, the
+/// retired `Source` on `Metric` / `LabelValueRow` included, is `SlotNotFound`.
 fn replace_binding(slot: &str, b: &Binding, kind: &NodeKind) -> Option<NodeKind> {
     match (kind, slot) {
         (NodeKind::Metric(s), "Value") => Some(NodeKind::Metric(crate::wire::MetricSpec {
@@ -1154,6 +1157,66 @@ fn replace_binding(slot: &str, b: &Binding, kind: &NodeKind) -> Option<NodeKind>
         })),
         (NodeKind::Map(s), "Source") => Some(NodeKind::Map(crate::wire::MapSpec {
             source: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::DataGrid(s), "RowTotal") => Some(NodeKind::DataGrid(crate::wire::GridSpec {
+            row_total: Some(b.clone()),
+            ..s.clone()
+        })),
+        (NodeKind::Embed(s), "Src") => Some(NodeKind::Embed(crate::wire::EmbedSpec {
+            src: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Image(s), "Src") => Some(NodeKind::Image(crate::wire::ImageSpec {
+            src: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Link(s), "Href") => Some(NodeKind::Link(crate::wire::LinkSpec {
+            href: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Media(s), "Src") => Some(NodeKind::Media(crate::wire::MediaSpec {
+            src: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Modal(s), "Open") => Some(NodeKind::Modal(crate::wire::ModalSpec {
+            open: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Toast(s), "Open") => Some(NodeKind::Toast(crate::wire::ToastSpec {
+            open: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Disclosure(s), "Open") => {
+            Some(NodeKind::Disclosure(crate::wire::DisclosureSpec {
+                open: b.clone(),
+                ..s.clone()
+            }))
+        }
+        (NodeKind::Select(s), "Source") => Some(NodeKind::Select(crate::wire::SelectSpec {
+            source: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Select(s), "Value") => Some(NodeKind::Select(crate::wire::SelectSpec {
+            value: Some(b.clone()),
+            ..s.clone()
+        })),
+        (NodeKind::Select(s), "Values") => Some(NodeKind::Select(crate::wire::SelectSpec {
+            values: Some(b.clone()),
+            ..s.clone()
+        })),
+        // The spec holds one selector; `stateKey` is only its compact wire
+        // spelling, so writing `on` replaces a switch spelled either way.
+        (NodeKind::Switch(s), "On") => Some(NodeKind::Switch(crate::wire::SwitchSpec {
+            on: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Tabs(s), "ActiveIndex") => Some(NodeKind::Tabs(crate::wire::TabsSpec {
+            active_index: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Tabs(s), "ActiveTag") => Some(NodeKind::Tabs(crate::wire::TabsSpec {
+            active_tag: Some(b.clone()),
             ..s.clone()
         })),
         _ => None,

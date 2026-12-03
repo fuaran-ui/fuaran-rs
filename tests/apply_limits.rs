@@ -8,8 +8,8 @@
 //! stacks two depths that each passed. All three were accepted past the limit.
 //! The last tests certify this host against the shared
 //! `apply/limits-apply.json`, `apply/duplicate-ids-apply.json`,
-//! `apply/style-normalise-apply.json` and `apply/update-prop-apply.json` corpus
-//! families.
+//! `apply/style-normalise-apply.json`, `apply/update-prop-apply.json` and
+//! `apply/slot-reach-apply.json` corpus families.
 
 mod common;
 
@@ -274,6 +274,14 @@ fn style_normalise_apply_corpus_holds_on_this_host() {
 #[test]
 fn update_prop_apply_corpus_holds_on_this_host() {
     certify_apply_family("updatePropApply");
+}
+
+/// The `apply/slot-reach-apply.json` family (Phase 2942): `ReplaceBinding`
+/// reaches every binding-typed field of a kind and refuses any other name with
+/// `SlotNotFound`. Its accepting vectors pin the result bytes.
+#[test]
+fn slot_reach_apply_corpus_holds_on_this_host() {
+    certify_apply_family("slotReachApply");
 }
 
 /// Decode and apply every vector of one `apply/` family. An accepting vector

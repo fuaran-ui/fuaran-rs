@@ -1167,6 +1167,7 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
             "the apply engine's suite does not yet run the skeleton-apply vectors",
         ),
     ),
+    ("apply/slotReachApply", FamilyAnswer::Covered),
     ("apply/styleNormaliseApply", FamilyAnswer::Covered),
     ("apply/updatePropApply", FamilyAnswer::Covered),
     (

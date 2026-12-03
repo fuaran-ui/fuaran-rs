@@ -31,6 +31,7 @@
     "apply/skeletonApply": {
       "pending": "the apply engine's suite does not yet run the skeleton-apply vectors"
     },
+    "apply/slotReachApply": "covered",
     "apply/styleNormaliseApply": "covered",
     "apply/updatePropApply": "covered",
     "binding-propagation": {
