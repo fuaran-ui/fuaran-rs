@@ -1161,6 +1161,7 @@ enum FamilyAnswer {
 const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("apply/duplicateIdsApply", FamilyAnswer::Covered),
     ("apply/limitsApply", FamilyAnswer::Covered),
+    ("apply/replaceBindingValueApply", FamilyAnswer::Covered),
     (
         "apply/skeletonApply",
         FamilyAnswer::Pending(
@@ -1189,6 +1190,8 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "decode-policy",
         FamilyAnswer::NotApplicable("this host's decoder offers no §23 kind admission policy"),
     ),
+    // Phase 2945 — every_default_resolution_vector_seeds_its_map.
+    ("default-resolution", FamilyAnswer::Covered),
     (
         "design-seam-reject",
         FamilyAnswer::Pending("this host has no design-provider seam codec yet (Phase 2295)"),
@@ -2755,4 +2758,62 @@ fn every_custom_placeholder_vector_renders_its_bytes() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ─── default-resolution/ — a default its slot cannot read seeds nothing (§24.9) ──
+//
+// Ruled 2026-12-02 (Phase 2945): a State default its typed scalar slot cannot
+// read declares nothing, so it seeds no state. Each vector's `input` is decoded,
+// the seeding pass runs over the whole tree, and the seeded map must equal the
+// vector's `seeds`, key for key, each value by its canonical bytes.
+
+#[test]
+fn every_default_resolution_vector_seeds_its_map() {
+    use fuaran_rs::canonical::render_canonical;
+    use fuaran_rs::render::collect_state_seeds;
+
+    let corpus = common::corpus_root();
+    let raw = read_fixture(
+        &corpus,
+        "default-resolution/default-resolution-vectors.json",
+    );
+    let doc = parse(&raw).expect("default-resolution-vectors.json parses");
+    let vectors = match doc.field("seeds") {
+        Some(JVal::Arr(v)) if !v.is_empty() => v,
+        other => panic!("default-resolution-vectors.json: `seeds` is missing or empty: {other:?}"),
+    };
+    let mut failures = Vec::new();
+    for v in vectors {
+        let id = str_field(v, "id").expect("a vector carries an id");
+        let input = str_field(v, "input").expect("a vector carries an input");
+        let want: BTreeMap<String, String> = match v.field("seeds") {
+            Some(JVal::Obj(fields)) => fields
+                .iter()
+                .map(|(k, x)| (k.clone(), render_canonical(x)))
+                .collect(),
+            other => panic!("{id}: `seeds` is not an object: {other:?}"),
+        };
+        match decode_node(&input) {
+            Ok(n) => {
+                let got: BTreeMap<String, String> = collect_state_seeds(&n)
+                    .iter()
+                    .map(|(k, x)| (k.clone(), render_canonical(x)))
+                    .collect();
+                if got != want {
+                    failures.push(format!("{id}: seeded {got:?}, the vector seeds {want:?}"));
+                }
+            }
+            Err(e) => failures.push(format!("{id}: refused {e:?}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "default-resolution: {} vector(s) fail:
+{}",
+        failures.len(),
+        failures.join(
+            "
+"
+        )
+    );
 }

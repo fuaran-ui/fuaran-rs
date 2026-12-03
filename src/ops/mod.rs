@@ -1095,6 +1095,44 @@ fn update_nested(segs: &[PathSeg], value: &JVal, kind: &NodeKind) -> NestedOutco
 
 // ─── ReplaceBinding slot dispatch ────────────────────────────────────────────
 
+/// Phase 2943 — a `Static` value the slot cannot read is refused. Applying a
+/// `ReplaceBinding` reads the value by the slot's own decode rule (WIRE_FORMAT
+/// §5, as §3.4 says of `UpdateProp`): the target node is re-encoded with the
+/// op's wire binding at the member and decoded, and an error AT that member is
+/// the refusal. Any other binding is not re-read, so an unreadable default is
+/// carried (Phase 2926). `None` when the value is readable.
+fn static_unreadable(op: &TreeOp, binding: &Binding, node: &Node, slot: &str) -> Option<String> {
+    if !matches!(binding, Binding::Static { .. }) {
+        return None;
+    }
+    let mut chars = slot.chars();
+    let first = chars.next()?;
+    let member = first.to_ascii_lowercase().to_string() + chars.as_str();
+    let Ok(JVal::Obj(op_members)) = crate::canonical::parse(&crate::wire::encode_op(op)) else {
+        return Some("the op does not re-encode".to_string());
+    };
+    let wire_binding = op_members.into_iter().find(|(k, _)| k == "binding")?.1;
+    let Ok(JVal::Obj(mut node_members)) = crate::canonical::parse(&crate::wire::encode_node(node))
+    else {
+        return Some("the node does not re-encode".to_string());
+    };
+    let Some((_, JVal::Obj(kind_members))) = node_members.iter_mut().find(|(k, _)| k == "kind")
+    else {
+        return Some("the node has no kind object".to_string());
+    };
+    // `Switch.On` is written either as `on` or as the compact `stateKey`.
+    kind_members.retain(|(k, _)| *k != member && !(member == "on" && k == "stateKey"));
+    kind_members.push((member.clone(), wire_binding));
+    let written = crate::canonical::render_canonical(&JVal::Obj(node_members));
+    let error = crate::wire::decode_node(&written).err()?;
+    let at = format!("$.kind.{member}");
+    let under = error
+        .path
+        .strip_prefix(&at)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['));
+    under.then_some(error.message)
+}
+
 /// A kind's slots are exactly its binding-typed fields (WIRE_FORMAT §3.4,
 /// Phase 2942), each named by its PascalCase field name; any other name, the
 /// retired `Source` on `Metric` / `LabelValueRow` included, is `SlotNotFound`.
@@ -1491,6 +1529,14 @@ fn apply_one(
                     format!("Binding slot '{slot}' not found on node '{target}'."),
                 );
             };
+            if let Some(detail) = static_unreadable(op, binding, target_node, slot) {
+                return fail(
+                    ApplyErrorCode::KindMismatch,
+                    format!(
+                        "Binding value for slot '{slot}' on node '{target}' does not match the slot's expected type: {detail}"
+                    ),
+                );
+            }
             let Some(new_tree) = set_kind(root, target, new_kind) else {
                 return fail(
                     ApplyErrorCode::NodeNotFound,

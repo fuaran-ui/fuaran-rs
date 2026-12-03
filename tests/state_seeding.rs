@@ -392,3 +392,428 @@ fn a_bare_state_round_trips_and_declares_nothing_to_seed() {
     let bare = badge_bound("b", "users");
     assert_eq!(fuaran_rs::wire::encode_node(&tree(&bare)), bare);
 }
+
+// ─── Phase 2945: an unreadable scalar default seeds nothing (§5 rule 2, §24.9) ───
+//
+// One row per typed scalar `Binding` position the premise probe measured: a
+// document whose one `State` default is the placeholder `"@D@"`, the defaults
+// the slot reads (each seeds `k` with itself), and the defaults it cannot read
+// (each seeds nothing). The answers are the reference host's, measured on all
+// five codec hosts. A TEST table: seeding consults the decoder's own typed
+// reading, never a slot list.
+
+struct Position {
+    position: &'static str,
+    template: &'static str,
+    seeds: &'static [&'static str],
+    nothing: &'static [&'static str],
+}
+
+const SCALAR_POSITIONS: &[Position] = &[
+    Position {
+        position: "Checkbox.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"Checkbox","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","name":"n"}]}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Checkbox",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Checkbox","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Color.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"Color","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","name":"n"}]}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Color",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Color","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##, r#""red""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "DateTime.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"DateTime","value":{"$type":"State","defaultValue":"@D@","key":"k"},"variant":"Date"},"label":"L","name":"n"}]}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "DateTime",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"DateTime","value":{"$type":"State","defaultValue":"@D@","key":"k"},"variant":"Date"},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##, r#""zzz""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Switch.on",
+        template: r#"{"id":"w","kind":{"$type":"Switch","cases":[{"child":{"id":"a","kind":{"$type":"Markdown","text":"A"}},"match":"a"}],"default":{"id":"b","kind":{"$type":"Markdown","text":"B"}},"on":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Text.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"Text","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","name":"n"}]}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Text",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Text","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "TextArea.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"TextArea","rows":3,"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","name":"n"}]}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "TextArea",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"TextArea","rows":3,"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Toggle.chip-state",
+        template: r#"{"id":"t","kind":{"$type":"Filters","items":[{"kind":{"$type":"Toggle","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","name":"n"}]}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Toggle",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Toggle","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Button.disabled",
+        template: r#"{"id":"s","kind":{"$type":"Button","disabled":{"$type":"State","defaultValue":"@D@","key":"k"},"label":"B","onClick":{"$type":"Chain","ops":[]}}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Disclosure.open",
+        template: r#"{"id":"s","kind":{"$type":"Disclosure","children":[{"id":"m","kind":{"$type":"Markdown","text":"A"}}],"defaultOpen":false,"heading":"H","open":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Image.src",
+        template: r#"{"id":"s","kind":{"$type":"Image","alt":"A","src":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Link.href",
+        template: r#"{"id":"s","kind":{"$type":"Link","href":{"$type":"State","defaultValue":"@D@","key":"k"},"label":"L"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Metric.value",
+        template: r#"{"id":"s","kind":{"$type":"Metric","label":"L","value":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Modal.open",
+        template: r#"{"id":"s","kind":{"$type":"Modal","children":[{"id":"m","kind":{"$type":"Markdown","text":"A"}}],"open":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Progress.fraction",
+        template: r#"{"id":"s","kind":{"$type":"Progress","fraction":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "RangedNumber",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"RangedNumber","max":12,"min":1,"step":1,"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Rating",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Rating","max":5,"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "SegmentedChoice",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"SegmentedChoice","options":{"$type":"Static","value":[{"label":"A","value":"a"}]},"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Select.value",
+        template: r#"{"id":"s","kind":{"$type":"Select","label":"L","source":{"$type":"Static","value":[{"label":"A","value":"a"}]},"value":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Stepper.activeStep",
+        template: r#"{"id":"s","kind":{"$type":"Stepper","activeStep":{"$type":"State","defaultValue":"@D@","key":"k"},"children":[{"id":"m","kind":{"$type":"Markdown","text":"A"}}]}}"#,
+        seeds: &[r#"1"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Tabs.activeIndex",
+        template: r#"{"id":"s","kind":{"$type":"Tabs","activeIndex":{"$type":"State","defaultValue":"@D@","key":"k"},"children":[{"id":"m","kind":{"$type":"Markdown","text":"A"}}]}}"#,
+        seeds: &[r#"1"#, r#"2147483647"#, r#"-1"#],
+        nothing: &[
+            r#"{"b":1,"a":"x"}"#,
+            r#"true"#,
+            r#""x""#,
+            r#"2.5"#,
+            r#"2147483648"#,
+            r#"3000000000"#,
+            r#"1e+20"#,
+            r#"-3000000000"#,
+        ],
+    },
+    Position {
+        position: "Tabs.activeTag",
+        template: r#"{"id":"s","kind":{"$type":"Tabs","activeTag":{"$type":"State","defaultValue":"@D@","key":"k"},"children":[{"id":"m","kind":{"$type":"Markdown","text":"A"}}]}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Toast.open",
+        template: r#"{"id":"s","kind":{"$type":"Toast","message":"M","open":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Metric.Format",
+        template: r#"{"id":"s","kind":{"$type":"Metric","label":"L","value":{"$type":"Format","format":{"$type":"Number","decimals":0},"locale":{"$type":"Ambient"},"source":{"$type":"State","defaultValue":"@D@","key":"k"}}}}"#,
+        seeds: &[r#"5"#, r#"2"#],
+        nothing: &[
+            r#"[1]"#,
+            r#""a""#,
+            r#"[1,2]"#,
+            r#"{"b":1,"a":"x"}"#,
+            r#"true"#,
+            r#""x""#,
+        ],
+    },
+    Position {
+        position: "Number",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Number","value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"-2.5"#, r#"2"#],
+        nothing: &[r#""2""#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Select.disabled",
+        template: r#"{"id":"s","kind":{"$type":"Select","disabled":{"$type":"State","defaultValue":"@D@","key":"k"},"label":"L","source":{"$type":"Static","value":[{"label":"A","value":"a"}]},"value":{"$type":"Static","value":"a"}}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"a":1}"#, r#""yes""#],
+    },
+    Position {
+        position: "SwitchCase.when",
+        template: r#"{"id":"w","kind":{"$type":"Switch","cases":[{"child":{"id":"m","kind":{"$type":"Markdown","text":"A"}},"when":{"$type":"State","defaultValue":"@D@","key":"k"}}],"default":{"id":"m","kind":{"$type":"Markdown","text":"A"}},"stateKey":"s"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"a":1}"#, r#""yes""#],
+    },
+    Position {
+        position: "Text.BoundWrap",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Text","value":{"$type":"Bound","binding":{"$type":"State","defaultValue":"@D@","key":"k"}}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1]"#, r#"5"#],
+    },
+    Position {
+        position: "Text.Local",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Text","value":{"$type":"Local","flushOn":{"$type":"OnBlur"},"format":"<closure>","initialFrom":{"$type":"State","defaultValue":"@D@","key":"k"},"parse":"<closure>"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1]"#, r#"5"#],
+    },
+    Position {
+        position: "Text.alias-initialValue",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Text","value":{"$type":"State","initialValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1]"#, r#"5"#],
+    },
+    Position {
+        position: "TextSource.Bound",
+        template: r#"{"id":"s","kind":{"$type":"Button","label":{"$type":"Bound","binding":{"$type":"State","defaultValue":"@D@","key":"k"}},"onClick":{"$type":"Chain","ops":[]}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1]"#, r#"5"#],
+    },
+    Position {
+        position: "a11y.hidden",
+        template: r#"{"accessibility":{"hidden":{"$type":"State","defaultValue":"@D@","key":"k"}},"id":"s","kind":{"$type":"Markdown","text":"A"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"{"a":1}"#, r#""yes""#],
+    },
+    Position {
+        position: "a11y.label",
+        template: r#"{"accessibility":{"label":{"$type":"State","defaultValue":"@D@","key":"k"}},"id":"s","kind":{"$type":"Markdown","text":"A"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1]"#, r#"5"#],
+    },
+    Position {
+        position: "DataGrid.rowTotal",
+        template: r#"{"id":"s","kind":{"$type":"DataGrid","columns":[],"rowTotal":{"$type":"State","defaultValue":"@D@","key":"k"},"source":{"$type":"Static","value":[]}}}"#,
+        seeds: &[r#"1"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"2.5"#, r#""x""#],
+    },
+    Position {
+        position: "DrawStyle.fill",
+        template: r#"{"id":"s","kind":{"$type":"Drawing","shapes":[{"$type":"Rectangle","height":4,"style":{"fill":{"$type":"State","defaultValue":"@D@","key":"k"}},"width":8,"x":1,"y":1}],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "DrawStyle.opacity",
+        template: r#"{"id":"s","kind":{"$type":"Drawing","shapes":[],"style":{"opacity":{"$type":"State","defaultValue":"@D@","key":"k"}},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Embed.src",
+        template: r#"{"id":"s","kind":{"$type":"Embed","src":{"$type":"State","defaultValue":"@D@","key":"k"},"title":"T"}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "FileUpload.disabled",
+        template: r#"{"id":"s","kind":{"$type":"FileUpload","accept":[".csv"],"disabled":{"$type":"State","defaultValue":"@D@","key":"k"},"label":"U"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "Form.disabled",
+        template: r#"{"id":"t","kind":{"$type":"Form","disabled":{"$type":"State","defaultValue":"@D@","key":"k"},"fields":[{"id":"f","kind":{"$type":"Text"},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "LabelValueRow.value",
+        template: r#"{"id":"s","kind":{"$type":"LabelValueRow","label":"L","value":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Media.src",
+        template: r#"{"id":"s","kind":{"$type":"Media","kind":{"$type":"Video"},"label":"L","src":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Metric.trend",
+        template: r#"{"id":"s","kind":{"$type":"Metric","label":"L","trend":{"$type":"State","defaultValue":"@D@","key":"k"},"value":{"$type":"Static","value":1}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "MetricComparison.value",
+        template: r#"{"id":"s","kind":{"$type":"Metric","comparisons":[{"label":"vs","value":{"$type":"State","defaultValue":"@D@","key":"k"}}],"label":"L","value":{"$type":"Static","value":1}}}"#,
+        seeds: &[r#"2"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"true"#, r#""x""#],
+    },
+    Position {
+        position: "Node.visible",
+        template: r#"{"id":"s","kind":{"$type":"Markdown","text":"A"},"visible":{"$type":"State","defaultValue":"@D@","key":"k"}}"#,
+        seeds: &[r#"true"#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"1"#, r#""yes""#],
+    },
+    Position {
+        position: "SrcSetEntry.src",
+        template: r#"{"id":"s","kind":{"$type":"Image","alt":"A","src":{"$type":"Static","value":"/a.jpg"},"srcSet":[{"src":{"$type":"State","defaultValue":"@D@","key":"k"},"width":800}]}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "TrackEntry.src",
+        template: r#"{"id":"s","kind":{"$type":"Media","kind":{"$type":"Video"},"label":"L","src":{"$type":"Static","value":"/v.mp4"},"tracks":[{"kind":"Captions","label":"E","src":{"$type":"State","defaultValue":"@D@","key":"k"},"srcLang":"en"}]}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Video.poster",
+        template: r#"{"id":"s","kind":{"$type":"Media","kind":{"$type":"Video","poster":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"L","src":{"$type":"Static","value":"/v.mp4"}}}"#,
+        seeds: &[r#""a""#],
+        nothing: &[r#"[1,2]"#, r#"{"b":1,"a":"x"}"#, r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Choice",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Choice","options":["a","b"],"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"5"#, r#"true"#],
+    },
+    Position {
+        position: "Combobox",
+        template: r#"{"id":"t","kind":{"$type":"Form","fields":[{"id":"f","kind":{"$type":"Combobox","options":["a","b"],"value":{"$type":"State","defaultValue":"@D@","key":"k"}},"label":"F"}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#,
+        seeds: &[r##""#a0b0c0""##],
+        nothing: &[r#"5"#, r#"true"#],
+    },
+];
+
+fn at(template: &str, default: &str) -> Node {
+    tree(&template.replacen("\"@D@\"", default, 1))
+}
+
+#[test]
+fn an_unreadable_scalar_default_seeds_nothing() {
+    let mut seeded = Vec::new();
+    for p in SCALAR_POSITIONS {
+        for d in p.nothing {
+            let seeds = collect_state_seeds(&at(p.template, d));
+            if !seeds.is_empty() {
+                seeded.push(format!("{}: {d} seeded {seeds:?}", p.position));
+            }
+        }
+    }
+    assert!(
+        seeded.is_empty(),
+        "{} unreadable defaults seeded:
+{}",
+        seeded.len(),
+        seeded.join(
+            "
+"
+        )
+    );
+}
+
+#[test]
+fn a_readable_scalar_default_seeds_itself() {
+    for p in SCALAR_POSITIONS {
+        for d in p.seeds {
+            let seeds = collect_state_seeds(&at(p.template, d));
+            assert_eq!(seeds.len(), 1, "{}: {d} seeded {seeds:?}", p.position);
+            let got = fuaran_rs::canonical::render_canonical(&seeds["k"]);
+            assert_eq!(&got, d, "{}: {d}", p.position);
+        }
+    }
+}
+
+/// An unreadable default is no declaration, so a readable one after it on the
+/// same key is the first (§24.4 rule 4).
+#[test]
+fn an_unreadable_declaration_does_not_win_its_key() {
+    let doc = concat!(
+        r#"{"id":"t","kind":{"$type":"Form","fields":["#,
+        r#"{"id":"a","kind":{"$type":"Checkbox","value":{"$type":"State","defaultValue":"yes","key":"k"}},"label":"A"},"#,
+        r#"{"id":"b","kind":{"$type":"Text","value":{"$type":"State","defaultValue":"hello","key":"k"}},"label":"B"}],"#,
+        r#""onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Go"}}"#
+    );
+    let seeds = collect_state_seeds(&tree(doc));
+    assert_eq!(seeds.get("k"), Some(&JVal::Str("hello".into())));
+}
+
+/// The control's own reader at `Switch.on`: a default the string selector
+/// cannot read resolves to nothing (ruled 2026-12-03, point 4).
+#[test]
+fn a_switch_does_not_select_on_its_unreadable_default() {
+    let doc = concat!(
+        r#"{"id":"w","kind":{"$type":"Switch","cases":[{"child":{"id":"a","kind":{"$type":"Markdown","text":"FIVE"}},"#,
+        r#""match":"5"}],"default":{"id":"b","kind":{"$type":"Markdown","text":"OTHER"}},"#,
+        r#""on":{"$type":"State","defaultValue":5,"key":"k"}}}"#
+    );
+    let html = render_to_html(&tree(doc), &BindingSources::default());
+    assert!(!html.contains("FIVE") && html.contains("OTHER"), "{html}");
+}
