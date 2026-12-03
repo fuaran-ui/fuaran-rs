@@ -87,20 +87,23 @@ pub fn style_class_name(style: &SemanticStyle) -> String {
 }
 
 /// Sanitise a moduleId / componentId fragment for use inside a class name
-/// (WIRE_FORMAT 25.7): every character outside `[a-zA-Z0-9_-]` becomes `-`, one
-/// for one. Case and `_` are kept and a run is not collapsed — the reference
-/// host's rule (Phase 2917). The one copy, shared by the kind class and the
-/// `Custom` placeholder.
+/// (WIRE_FORMAT 25.7): every UTF-16 code unit outside `[a-zA-Z0-9_-]` becomes
+/// `-`, one for one, so a character above U+FFFF (a surrogate pair) becomes
+/// `--` (Phase 2947). Case and `_` are kept and a run is not collapsed — the
+/// reference host's rule (Phase 2917). The one copy, shared by the kind class
+/// and the `Custom` placeholder.
 pub(crate) fn sanitise_class_fragment(raw: &str) -> String {
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '-'
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+        } else {
+            for _ in 0..c.len_utf16() {
+                out.push('-');
             }
-        })
-        .collect()
+        }
+    }
+    out
 }
 
 /// The per-kind class hook for the unified `Box` container, derived from
