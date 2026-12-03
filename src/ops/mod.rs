@@ -1235,10 +1235,14 @@ fn replace_binding(slot: &str, b: &Binding, kind: &NodeKind) -> Option<NodeKind>
             source: b.clone(),
             ..s.clone()
         })),
-        (NodeKind::Select(s), "Value") => Some(NodeKind::Select(crate::wire::SelectSpec {
-            value: Some(b.clone()),
-            ..s.clone()
-        })),
+        // A multi-select carries `values` and no `value` (WIRE_FORMAT 3.2), so it has
+        // no `Value` slot, whatever the binding (3.4, ruled 2026-12-03, Phase 2954).
+        (NodeKind::Select(s), "Value") if !s.multiple => {
+            Some(NodeKind::Select(crate::wire::SelectSpec {
+                value: Some(b.clone()),
+                ..s.clone()
+            }))
+        }
         (NodeKind::Select(s), "Values") => Some(NodeKind::Select(crate::wire::SelectSpec {
             values: Some(b.clone()),
             ..s.clone()
