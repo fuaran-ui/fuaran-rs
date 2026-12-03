@@ -4439,9 +4439,11 @@ pub(super) fn enter_node(path: &str) -> DResult<(crate::limits::NodeGuard, kept_
 }
 
 /// `TreeOp` — the op axis, counted separately and held to the same ceiling
-/// (§21.5: `Batch` makes the op decoder self-recursive).
-pub(super) fn enter_op(path: &str) -> DResult<crate::limits::OpGuard> {
-    crate::limits::OpGuard::enter().map_err(|b| limit_error(path, b))
+/// (§21.5: `Batch` makes the op decoder self-recursive). The read log is kept
+/// while the op decodes, so its kept slot can be collected (Phase 2957).
+pub(super) fn enter_op(path: &str) -> DResult<(crate::limits::OpGuard, kept_log::KeptScope)> {
+    let guard = crate::limits::OpGuard::enter().map_err(|b| limit_error(path, b))?;
+    Ok((guard, kept_log::KeptScope::enter()))
 }
 
 /// `TreeItem` — a tree item's own nesting bound.
@@ -4678,27 +4680,13 @@ impl UnreadableDefaults {
     }
 }
 
-/// `Node.keptMembers` (dialect `HOST_SLOTS`): the members of this node's JSON
-/// that its decode did not read, at their places inside the node and stopping
-/// at child nodes (§15.8). Runs after every other field of the node is read.
-pub(super) fn decode_node_kept(_path: &str, fields: &Fields) -> DResult<KeptMembers> {
-    Ok(kept_log::collect(fields, true))
-}
-
-/// Decode a canonical-JSON `TreeOp`, keeping the members its objects do not
-/// declare: the op's own in the returned carrier, a carried node's in that node.
-pub(super) fn decode_op_kept(json: &str) -> Result<KeptOp, DecodeError> {
-    decode_document(json, |ast| {
-        // Held across the decode AND the collection: the read log is the
-        // decode's, and the collection reads it.
-        let _scope = kept_log::KeptScope::enter();
-        let op = decode_tree_op_ast("$", ast)?;
-        let kept = match ast {
-            JVal::Obj(fields) => kept_log::collect(fields, false),
-            _ => KeptMembers::empty(),
-        };
-        Ok(KeptOp::with_kept(op, kept))
-    })
+/// A kept slot, `Node.keptMembers` (dialect `HOST_SLOTS`) and every `TreeOp`
+/// case's (dialect `CASE_SLOTS`, Phase 2957): the members of this node's or op's
+/// JSON that its decode did not read, at their places inside it and stopping at
+/// the nodes and ops inside it, which hold their own (§15.8). Runs after every
+/// other field of its owner is read.
+pub(super) fn decode_kept(_path: &str, fields: &Fields) -> DResult<KeptMembers> {
+    Ok(kept_log::collect(fields))
 }
 
 /// The kept members `value` carries: run `decode` (which decodes `value`) while
@@ -4733,8 +4721,9 @@ mod kept_log {
         depth: usize,
         /// Objects decoded against a shape.
         entered: HashSet<usize>,
-        /// Node objects: a node's members are its own slot's, never its parent's.
-        nodes: HashSet<usize>,
+        /// Objects holding their own slot, nodes and ops: their members are
+        /// their own slot's, never their parent's.
+        owners: HashSet<usize>,
         /// `(object, member index)` read, and the step its place takes.
         read: HashMap<(usize, usize), Step>,
         /// Binding objects whose scalar default the slot could not read.
@@ -4759,7 +4748,7 @@ mod kept_log {
     impl Log {
         fn clear(&mut self) {
             self.entered.clear();
-            self.nodes.clear();
+            self.owners.clear();
             self.read.clear();
             self.unreadable.clear();
         }
@@ -4870,18 +4859,17 @@ mod kept_log {
         });
     }
 
-    /// The kept members of the object `fields` and every object inside it,
-    /// stopping at node objects. `is_node` marks `fields` itself as a node, so a
-    /// parent's collection stops at it.
-    pub(super) fn collect(fields: &Fields, is_node: bool) -> KeptMembers {
+    /// The kept members of the object `fields`, a node or an op, and every
+    /// object inside it, stopping at the objects that hold their own slot (the
+    /// nodes and ops inside it). `fields` is marked as one, so a parent's
+    /// collection stops at it.
+    pub(super) fn collect(fields: &Fields) -> KeptMembers {
         LOG.with(|l| {
             let mut l = l.borrow_mut();
             if l.depth == 0 {
                 return KeptMembers::empty();
             }
-            if is_node {
-                l.nodes.insert(id(fields));
-            }
+            l.owners.insert(id(fields));
             let mut out = Vec::new();
             members(&l, fields, &mut Vec::new(), &mut out);
             KeptMembers::from_members(out)
@@ -4903,7 +4891,7 @@ mod kept_log {
 
     fn value(l: &Log, v: &JVal, at: &mut Vec<KeptStep>, out: &mut Vec<KeptMember>) {
         match v {
-            JVal::Obj(fields) if !l.nodes.contains(&id(fields)) => members(l, fields, at, out),
+            JVal::Obj(fields) if !l.owners.contains(&id(fields)) => members(l, fields, at, out),
             JVal::Arr(items) => {
                 for (i, x) in items.iter().enumerate() {
                     at.push(KeptStep::Index(i));

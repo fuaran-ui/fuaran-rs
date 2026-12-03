@@ -546,11 +546,50 @@ impl KeptMembers {
     }
 }
 
-/// A decoded [`TreeOp`] beside its host-only slot: the members its JSON carried
-/// that the op's objects do not declare (§15.8), at their places inside the op
-/// and stopping at the nodes it carries, which hold their own. `TreeOp` keeps its
-/// shape; a replicated op reproduces its producer's bytes only through this
-/// carrier ([`KeptOp::decode`] then [`KeptOp::encode`]).
+impl TreeOp {
+    /// This op's host-only kept slot (Phase 2957, WIRE_FORMAT §15.8): the members
+    /// its JSON carried that its objects do not declare, at their places inside
+    /// the op, stopping at the nodes it carries and the ops a `Batch` carries,
+    /// which hold their own. `decode_op` fills it, `encode_op` writes it back and
+    /// `ops::apply` lands what the op writes; an authored op's is empty.
+    pub fn kept_members(&self) -> &KeptMembers {
+        match self {
+            TreeOp::Batch(_, kept)
+            | TreeOp::EditNode { kept, .. }
+            | TreeOp::InsertChild { kept, .. }
+            | TreeOp::MoveNode { kept, .. }
+            | TreeOp::PatchStyle { kept, .. }
+            | TreeOp::RemoveNode { kept, .. }
+            | TreeOp::ReorderChildren { kept, .. }
+            | TreeOp::ReplaceBinding { kept, .. }
+            | TreeOp::ReplaceRoot { kept, .. }
+            | TreeOp::UpdateAccessibility { kept, .. }
+            | TreeOp::UpdateProp { kept, .. }
+            | TreeOp::UpdateState { kept, .. }
+            | TreeOp::UpdateStyle { kept, .. }
+            | TreeOp::UpdateTooltip { kept, .. } => kept,
+        }
+    }
+
+    /// Every kept member of this op and of the ops a `Batch` carries, each at its
+    /// place inside this op (a member of `Batch` op `i` under `ops[i]`).
+    fn kept_members_within(&self) -> KeptMembers {
+        let mut members = self.kept_members().0.clone();
+        if let TreeOp::Batch(ops, _) = self {
+            for (i, op) in ops.iter().enumerate() {
+                let at = [KeptStep::Key("ops".to_string()), KeptStep::Index(i)];
+                members.extend(op.kept_members_within().rooted_at(&at).0);
+            }
+        }
+        KeptMembers::from_members(members)
+    }
+}
+
+/// A [`TreeOp`] beside the kept members it holds, gathered at their places
+/// inside the op (§15.8). Since Phase 2957 the op holds its own kept slot (and a
+/// `Batch`'s ops theirs), so [`wire::decode_op`](super::decode_op) and
+/// [`ops::apply`](crate::ops::apply) carry what this carrier carries; it stays as
+/// the view of an op's kept members as one list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeptOp {
     pub op: TreeOp,
@@ -558,38 +597,36 @@ pub struct KeptOp {
 }
 
 impl KeptOp {
-    pub(crate) fn with_kept(op: TreeOp, kept: KeptMembers) -> Self {
-        KeptOp { op, kept }
-    }
-
-    /// The op's own kept members.
+    /// The op's kept members, its `Batch` ops' included, at their places inside
+    /// the op, as gathered when this carrier was made from it.
     pub fn kept_members(&self) -> &KeptMembers {
         &self.kept
     }
 
-    /// The op without its slot.
+    /// The op, its kept slot included.
     pub fn into_op(self) -> TreeOp {
         self.op
     }
 
     /// Decode a canonical-JSON `TreeOp`, keeping the members its objects do not
-    /// declare: the op's own in the carrier, a carried node's in that node.
+    /// declare: [`decode_op`](super::decode_op), the op's own kept in its slot and
+    /// a carried node's in that node.
     pub fn decode(json: &str) -> Result<KeptOp, super::DecodeError> {
-        super::decode::decode_op_kept(json)
+        super::decode::decode_op(json).map(KeptOp::from)
     }
 
-    /// The canonical wire JSON of the op with its kept members at their places.
+    /// The canonical wire JSON of the op with its kept members at their places:
+    /// [`encode_op`](super::encode_op).
     pub fn encode(&self) -> String {
-        super::encode::encode_op_kept(self)
+        super::encode::encode_op(&self.op)
     }
 }
 
 impl From<TreeOp> for KeptOp {
-    /// An authored op: the empty slot.
+    /// The carrier of an op: the kept members its slots hold (an authored op's
+    /// are empty).
     fn from(op: TreeOp) -> Self {
-        KeptOp {
-            op,
-            kept: KeptMembers::empty(),
-        }
+        let kept = op.kept_members_within();
+        KeptOp { op, kept }
     }
 }

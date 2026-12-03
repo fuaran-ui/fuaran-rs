@@ -1714,7 +1714,11 @@ and re-encodes it byte-for-byte and never renders it. Omitted when absent."#,
     ),
     (
         "TreeOp",
-        r#"A tree edit, one variant per top-level wire `$type` case."#,
+        r#"A tree edit, one variant per top-level wire `$type` case.
+
+Every case carries its host-only kept slot last (Phase 2957): the `kept` member of
+a struct case and the second position of `Batch`, read by
+[`TreeOp::kept_members`]. An authored op carries `KeptMembers::empty()`."#,
     ),
     (
         "TreeOp::UpdateProp",
@@ -2419,10 +2423,29 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
 pub(super) const HOST_SLOTS: &[(&str, &str, &str, &str, &str)] = &[(
     "Node",
     "keptMembers",
-    "encode_node_kept",
-    "decode_node_kept",
+    "encode_kept",
+    "decode_kept",
     "the kept members are written back at their places inside the node's JSON, and \
      collected from what the decoder did not read once the node is decoded (WIRE_FORMAT 15.8)",
+)];
+
+/// `(union, member, Rust type, encode hook, decode hook, doc)`: a host-only slot
+/// this host carries on EVERY case of a union (or of `TreeOp`) that has a member,
+/// where the IDL declares no row for it. It is no wire member, so it is not an
+/// IDL row, not a construct token and not in any other host's types; it is this
+/// host's place for what the case's JSON carried that its shape does not declare.
+/// The member is the case's last: named in a struct case, the next position in a
+/// positional one. Its hooks wrap the case as `HOST_SLOTS`' do: the encode hook is
+/// `fn(&Member, String) -> String` over the case's finished JSON, the decode hook
+/// `fn(path, fields) -> DResult<Member>` runs after every other field is read.
+/// `doc` is the generated member's rustdoc.
+pub(super) const CASE_SLOTS: &[(&str, &str, &str, &str, &str, &str)] = &[(
+    "TreeOp",
+    "kept",
+    "KeptMembers",
+    "encode_kept",
+    "decode_kept",
+    "The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].",
 )];
 
 /// `(owner, hand function, reason)`: `fn(path) -> DResult<Guard>`, held while the

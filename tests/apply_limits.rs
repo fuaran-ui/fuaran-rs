@@ -17,7 +17,9 @@ mod common;
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::limits::{MAX_NODE_DEPTH, MAX_NODES};
 use fuaran_rs::ops::{ApplyErrorCode, apply, apply_kept};
-use fuaran_rs::wire::{KeptOp, Node, NodeKind, StateBehaviour, TreeOp, decode_node, encode_node};
+use fuaran_rs::wire::{
+    KeptMembers, KeptOp, Node, NodeKind, StateBehaviour, TreeOp, decode_node, encode_node,
+};
 
 const FLEX: &str =
     r#""layout":{"$type":"Flex","direction":"Vertical","wrap":false},"role":"Group""#;
@@ -70,6 +72,7 @@ fn wide(id: &str, n: usize) -> Node {
 
 fn edit(target: &str, new_kind: NodeKind) -> TreeOp {
     TreeOp::EditNode {
+        kept: KeptMembers::empty(),
         target: target.into(),
         new_kind,
     }
@@ -77,6 +80,7 @@ fn edit(target: &str, new_kind: NodeKind) -> TreeOp {
 
 fn loading(target: &str, n: Node) -> TreeOp {
     TreeOp::UpdateState {
+        kept: KeptMembers::empty(),
         target: target.into(),
         state: StateBehaviour {
             on_loading: Some(Box::new(n)),
@@ -88,6 +92,7 @@ fn loading(target: &str, n: Node) -> TreeOp {
 
 fn mv(target: &str, new_parent_id: &str) -> TreeOp {
     TreeOp::MoveNode {
+        kept: KeptMembers::empty(),
         target: target.into(),
         new_parent_id: new_parent_id.into(),
     }
@@ -142,7 +147,7 @@ fn growing_ops_are_refused_past_the_limits() {
         (
             "Batch carrying a growing EditNode",
             chain(MAX_NODE_DEPTH),
-            TreeOp::Batch(vec![edit("n1", box_kind(&over))]),
+            TreeOp::Batch(vec![edit("n1", box_kind(&over))], KeptMembers::empty()),
         ),
     ];
     for (what, tree, op) in &cases {
@@ -165,7 +170,10 @@ fn repeated_ids_do_not_hide_an_over_deep_payload() {
     }
     assert_limit_exceeded(
         &node(&box_json("root", &[])),
-        &TreeOp::ReplaceRoot { node: deep.clone() },
+        &TreeOp::ReplaceRoot {
+            kept: KeptMembers::empty(),
+            node: deep.clone(),
+        },
         "ReplaceRoot",
     );
     let mut carrier = node(&box_json("carrier", &[]));

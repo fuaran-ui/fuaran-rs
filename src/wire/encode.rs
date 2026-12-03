@@ -1244,7 +1244,7 @@ fn structured_static(op: &TreeOp) -> Option<&JVal> {
 
 fn holds_structured_static(op: &TreeOp) -> bool {
     match op {
-        TreeOp::Batch(ops) => ops.iter().any(holds_structured_static),
+        TreeOp::Batch(ops, _) => ops.iter().any(holds_structured_static),
         other => structured_static(other).is_some(),
     }
 }
@@ -1253,7 +1253,7 @@ fn write_static(op: &TreeOp, doc: &mut JVal) {
     let JVal::Obj(fields) = doc else {
         return;
     };
-    if let TreeOp::Batch(ops) = op {
+    if let TreeOp::Batch(ops, _) = op {
         if let Some((_, JVal::Arr(items))) = fields.iter_mut().find(|(k, _)| k == "ops") {
             for (member, item) in ops.iter().zip(items.iter_mut()) {
                 write_static(member, item);
@@ -1271,18 +1271,11 @@ fn write_static(op: &TreeOp, doc: &mut JVal) {
 
 // ─── Kept members (WIRE_FORMAT §15.8, Phase 2883) ────────────────────────────
 
-/// `Node.keptMembers` (dialect `HOST_SLOTS`): the node's finished JSON with its
+/// A kept slot, `Node.keptMembers` (dialect `HOST_SLOTS`) and every `TreeOp`
+/// case's (dialect `CASE_SLOTS`, Phase 2957): its owner's finished JSON with the
 /// kept members written back at their places (§15.8 canonical form: each at its
 /// ordinal place among its object's keys, its value re-encoded canonically).
-pub(super) fn encode_node_kept(kept: &KeptMembers, json: String) -> String {
-    with_kept(kept, json)
-}
-
-/// The canonical wire JSON of an op with its own kept members at their places.
-pub(super) fn encode_op_kept(k: &KeptOp) -> String {
-    with_kept(k.kept_members(), encode_op(&k.op))
-}
-
+///
 /// `json` (canonical, as this encoder wrote it) with each kept member added to
 /// the object it was read from. Re-rendering canonical JSON is a fixed point, so
 /// only the kept members move the bytes. An object the encoder omitted at its
@@ -1293,7 +1286,7 @@ pub(super) fn encode_op_kept(k: &KeptOp) -> String {
 /// not an object path in `json` (a lenient input whose shape the encoder
 /// normalised, a map read as a list) has no place to be written, and one whose
 /// name its object already carries is the object's own.
-fn with_kept(kept: &KeptMembers, json: String) -> String {
+pub(super) fn encode_kept(kept: &KeptMembers, json: String) -> String {
     if kept.is_empty() {
         return json;
     }

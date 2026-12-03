@@ -184,7 +184,9 @@ fn vertical(id: &str, incoming: &[&Node]) -> Footprint {
 /// [`TreeOp`] union.
 pub fn footprint_of(op: &TreeOp) -> Footprint {
     match op {
-        TreeOp::InsertChild { child, parent_id } => {
+        TreeOp::InsertChild {
+            child, parent_id, ..
+        } => {
             let inserted = keyed_ids(child);
             let mut reads = inserted.clone();
             reads.insert(parent_id.clone());
@@ -195,7 +197,7 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
                 ..Footprint::default()
             }
         }
-        TreeOp::RemoveNode { target } => Footprint {
+        TreeOp::RemoveNode { target, .. } => Footprint {
             reads: id_set([target]),
             content_writes: id_set([target]),
             unknown_parent_writes: id_set([target]),
@@ -204,6 +206,7 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
         TreeOp::MoveNode {
             target,
             new_parent_id,
+            ..
         } => Footprint {
             reads: id_set([target, new_parent_id]),
             structure_writes: id_set([new_parent_id]),
@@ -214,6 +217,7 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
         TreeOp::ReorderChildren {
             parent_id,
             new_order,
+            ..
         } => {
             let mut reads: IdSet = new_order.iter().cloned().collect();
             reads.insert(parent_id.clone());
@@ -232,7 +236,7 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
         | TreeOp::PatchStyle { target, .. }
         | TreeOp::UpdateAccessibility { target, .. }
         | TreeOp::UpdateTooltip { target, .. } => vertical(target, &[]),
-        TreeOp::ReplaceRoot { node } => {
+        TreeOp::ReplaceRoot { node, .. } => {
             let ids = keyed_ids(node);
             Footprint {
                 reads: ids.clone(),
@@ -242,7 +246,7 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
                 ..Footprint::default()
             }
         }
-        TreeOp::Batch(members) => members
+        TreeOp::Batch(members, _) => members
             .iter()
             .fold(Footprint::default(), |acc, m| acc.union(footprint_of(m))),
     }
@@ -359,7 +363,7 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
     };
 
     match op {
-        TreeOp::RemoveNode { target } => {
+        TreeOp::RemoveNode { target, .. } => {
             match (
                 find_structural(state, target),
                 structural_parent_of(state, target),
@@ -386,6 +390,7 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
         TreeOp::MoveNode {
             target,
             new_parent_id,
+            ..
         } => {
             let located = find_structural(state, target).is_some();
             match (
@@ -432,6 +437,7 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
         TreeOp::ReorderChildren {
             parent_id,
             new_order,
+            ..
         } => match (after, find_structural(state, parent_id)) {
             (Some(_), Some(parent)) => {
                 let held = structural_children(parent);
@@ -482,7 +488,7 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
         TreeOp::UpdateTooltip { target, .. } => vertical_at(target, &|node| {
             guarded(&one("tooltip"), &[], target, held_change(target, node))
         }),
-        TreeOp::PatchStyle { target, style } => vertical_at(target, &|node| {
+        TreeOp::PatchStyle { target, style, .. } => vertical_at(target, &|node| {
             guarded(
                 &style_fields(style),
                 &["style"],
@@ -500,7 +506,7 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
         }
         // InsertChild: the pure arm names everything it touches. A Batch never
         // reaches here (`threaded` walks its members).
-        TreeOp::InsertChild { .. } | TreeOp::Batch(_) => footprint_of(op),
+        TreeOp::InsertChild { .. } | TreeOp::Batch(_, _) => footprint_of(op),
     }
 }
 
@@ -515,7 +521,7 @@ fn threaded(state: Option<Node>, op: &TreeOp) -> (Footprint, Option<Node>) {
     let Some(state) = state else {
         return (footprint_of(op), None);
     };
-    if let TreeOp::Batch(members) = op {
+    if let TreeOp::Batch(members, _) = op {
         return members
             .iter()
             .fold((Footprint::default(), Some(state)), |(acc, st), m| {

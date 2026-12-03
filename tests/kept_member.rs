@@ -24,7 +24,7 @@ use fuaran_rs::introspect::all_nodes;
 use fuaran_rs::ops::{apply, apply_kept};
 use fuaran_rs::render::BindingSources;
 use fuaran_rs::render::server::render_to_html;
-use fuaran_rs::wire::{KeptOp, Node, NodeKind, TreeOp, decode_node, encode_node};
+use fuaran_rs::wire::{KeptMembers, KeptOp, Node, NodeKind, TreeOp, decode_node, encode_node};
 
 /// The undeclared member every object is seeded with. No shape declares it.
 const SEED: &str = "zzKept";
@@ -255,13 +255,18 @@ fn cases(family: &str, tree: &Node, n: &Node) -> Vec<Case> {
             replaces_subtree: false,
         }],
         "RemoveNode" if !is_root => vec![Case {
-            op: TreeOp::RemoveNode { target: t.clone() }.into(),
+            op: TreeOp::RemoveNode {
+                kept: KeptMembers::empty(),
+                target: t.clone(),
+            }
+            .into(),
             written: None,
             brought: vec![],
             replaces_subtree: false,
         }],
         "MoveNode" if !is_root && box_children(tree).is_some() => vec![Case {
             op: TreeOp::MoveNode {
+                kept: KeptMembers::empty(),
                 target: t.clone(),
                 new_parent_id: tree.id.clone(),
             }
@@ -275,6 +280,7 @@ fn cases(family: &str, tree: &Node, n: &Node) -> Vec<Case> {
                 order.reverse();
                 vec![Case {
                     op: TreeOp::ReorderChildren {
+                        kept: KeptMembers::empty(),
                         parent_id: t.clone(),
                         new_order: order,
                     }
@@ -433,6 +439,7 @@ fn the_property_sees_a_lost_member() {
     let edited = apply(
         &tree,
         &TreeOp::EditNode {
+            kept: KeptMembers::empty(),
             target: "a".to_string(),
             new_kind: tree.kind.clone(),
         },
@@ -595,6 +602,7 @@ fn no_edit_names_a_kept_member() {
     let prop = apply(
         &tree,
         &TreeOp::UpdateProp {
+            kept: KeptMembers::empty(),
             target: "a".to_string(),
             path: "Zzz".to_string(),
             value: JVal::Num(2.0),
@@ -605,6 +613,7 @@ fn no_edit_names_a_kept_member() {
     let slot = apply(
         &tree,
         &TreeOp::ReplaceBinding {
+            kept: KeptMembers::empty(),
             target: "a".to_string(),
             slot: "Zzz".to_string(),
             binding: fuaran_rs::wire::Binding::Computed,

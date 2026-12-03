@@ -37,7 +37,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::wire::{Node, NodeId, TreeOp};
+use crate::wire::{KeptMembers, Node, NodeId, TreeOp};
 
 use super::{
     all_node_ids, child_nodes_mut, find_layout_parent, find_node, is_ancestor, layout_children,
@@ -379,19 +379,24 @@ pub fn place_op(root: &Node, child: &Node, target: &Target) -> Result<TreeOp, Pl
     let appended = membership_with(&siblings, &child.id);
     let wanted = reposition(&appended, &child.id, &target.placement)?;
     let insert = TreeOp::InsertChild {
+        kept: KeptMembers::empty(),
         parent_id: target.parent_id.clone(),
         child: child.clone(),
     };
     Ok(if wanted == appended {
         insert
     } else {
-        TreeOp::Batch(vec![
-            insert,
-            TreeOp::ReorderChildren {
-                parent_id: target.parent_id.clone(),
-                new_order: wanted,
-            },
-        ])
+        TreeOp::Batch(
+            vec![
+                insert,
+                TreeOp::ReorderChildren {
+                    kept: KeptMembers::empty(),
+                    parent_id: target.parent_id.clone(),
+                    new_order: wanted,
+                },
+            ],
+            KeptMembers::empty(),
+        )
     })
 }
 
@@ -407,19 +412,24 @@ pub fn move_op(root: &Node, moved: &str, target: &Target) -> Result<TreeOp, Plac
     let appended = membership_with(&siblings, moved);
     let wanted = reposition(&appended, moved, &target.placement)?;
     let mv = TreeOp::MoveNode {
+        kept: KeptMembers::empty(),
         target: moved.to_string(),
         new_parent_id: target.parent_id.clone(),
     };
     Ok(if wanted == appended {
         mv
     } else {
-        TreeOp::Batch(vec![
-            mv,
-            TreeOp::ReorderChildren {
-                parent_id: target.parent_id.clone(),
-                new_order: wanted,
-            },
-        ])
+        TreeOp::Batch(
+            vec![
+                mv,
+                TreeOp::ReorderChildren {
+                    kept: KeptMembers::empty(),
+                    parent_id: target.parent_id.clone(),
+                    new_order: wanted,
+                },
+            ],
+            KeptMembers::empty(),
+        )
     })
 }
 
@@ -459,6 +469,7 @@ pub fn nudge_op(root: &Node, node_id: &str, delta: i32) -> Result<TreeOp, PlaceE
     let mut reordered = ids;
     reordered.swap(index, swap_with as usize);
     Ok(TreeOp::ReorderChildren {
+        kept: KeptMembers::empty(),
         parent_id,
         new_order: reordered,
     })

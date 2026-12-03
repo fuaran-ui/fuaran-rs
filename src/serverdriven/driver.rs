@@ -203,8 +203,10 @@ fn collect_node_missing(gate: &CapabilityGate, node: &Node, missing: &mut BTreeS
 fn collect_op_missing(gate: &CapabilityGate, op: &TreeOp, missing: &mut BTreeSet<String>) {
     match op {
         TreeOp::InsertChild { child, .. } => collect_node_missing(gate, child, missing),
-        TreeOp::ReplaceRoot { node } => collect_node_missing(gate, node, missing),
-        TreeOp::EditNode { target, new_kind } => {
+        TreeOp::ReplaceRoot { node, .. } => collect_node_missing(gate, node, missing),
+        TreeOp::EditNode {
+            target, new_kind, ..
+        } => {
             let scratch = Node {
                 id: target.clone(),
                 kind: new_kind.clone(),
@@ -218,7 +220,7 @@ fn collect_op_missing(gate: &CapabilityGate, op: &TreeOp, missing: &mut BTreeSet
             };
             collect_node_missing(gate, &scratch, missing);
         }
-        TreeOp::Batch(ops) => {
+        TreeOp::Batch(ops, _) => {
             for inner in ops {
                 collect_op_missing(gate, inner, missing);
             }

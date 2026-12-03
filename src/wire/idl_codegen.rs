@@ -84,9 +84,9 @@ pub const GENERATED_PATH: &str = "src/wire/generated.rs";
 mod dialect;
 
 use dialect::{
-    CATEGORIES, Check, DECODE_ALIASES, DECODE_CHECKS, DECODE_ENTER, DECODE_HOOKS, DECODE_OWNERS,
-    DERIVES, ENCODE_HOOKS, ENCODE_OWNERS, ENUM_ALIASES, FIELDS, HAND_TYPES, HOST_SLOTS, Hook,
-    INLINED, KIND_PAYLOADS, NOTES, TYPE_NAMES, UNION_PRE,
+    CASE_SLOTS, CATEGORIES, Check, DECODE_ALIASES, DECODE_CHECKS, DECODE_ENTER, DECODE_HOOKS,
+    DECODE_OWNERS, DERIVES, ENCODE_HOOKS, ENCODE_OWNERS, ENUM_ALIASES, FIELDS, HAND_TYPES,
+    HOST_SLOTS, Hook, INLINED, KIND_PAYLOADS, NOTES, TYPE_NAMES, UNION_PRE,
 };
 
 /// Rust keywords an IDL field or case name can collide with, and how this host
@@ -626,6 +626,57 @@ fn members(
     Ok(out)
 }
 
+/// A `CASE_SLOTS` entry: `(union, member, Rust type, encode hook, decode hook, doc)`.
+type CaseSlot = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// Rule: the dialect's case slot of `union`, as the member a case with members
+/// carries last — the next position in a positional case, otherwise named. A case
+/// with no member carries no slot. A member already of that name is refused.
+fn case_slot(union: &str, ms: &[Member]) -> Result<Option<(&'static CaseSlot, Member)>, String> {
+    let Some(slot) = CASE_SLOTS.iter().find(|s| s.0 == union) else {
+        return Ok(None);
+    };
+    if ms.is_empty() {
+        return Ok(None);
+    }
+    let positional = ms
+        .iter()
+        .all(|m| m.ident.chars().all(|c| c.is_ascii_digit()));
+    let ident = if positional {
+        ms.len().to_string()
+    } else {
+        slot.1.to_string()
+    };
+    if ms.iter().any(|m| m.ident == ident) {
+        return Err(format!(
+            "dialect case slot {union}.{} collides with a member of that name",
+            slot.1
+        ));
+    }
+    Ok(Some((
+        slot,
+        Member {
+            ident,
+            ty: slot.2.to_string(),
+        },
+    )))
+}
+
+/// `ms` with `union`'s case slot, when the dialect declares one, appended.
+fn with_case_slot(union: &str, mut ms: Vec<Member>) -> Result<Vec<Member>, String> {
+    if let Some((_, m)) = case_slot(union, &ms)? {
+        ms.push(m);
+    }
+    Ok(ms)
+}
+
 /// The doc comment for a generated item, from the dialect's notes.
 fn write_doc(w: &mut String, indent: &str, key: &str, noted: &mut Noted) {
     if let Some((_, text)) = NOTES.iter().find(|(k, _)| *k == key) {
@@ -698,6 +749,11 @@ fn write_enum(
             for m in ms {
                 let key = format!("{ty}::{case}.{}", key_ident(&m.ident));
                 write_doc(w, "        ", &key, noted);
+                if let Some(slot) = CASE_SLOTS.iter().find(|s| s.0 == ty && s.1 == m.ident) {
+                    for line in slot.5.lines() {
+                        let _ = writeln!(w, "        /// {line}");
+                    }
+                }
                 let _ = writeln!(w, "        {}: {},", m.ident, m.ty);
             }
             let _ = writeln!(w, "    }},");
@@ -748,7 +804,7 @@ fn write_types(w: &mut String, idl: &Idl) -> Result<(), String> {
         for c in &u.cases {
             let key = format!("{}.{}", u.name, c.name);
             let ms = members(&g, &key, &ty, &c.fields, &mut used)?;
-            cases.push((c.name.clone(), ms));
+            cases.push((c.name.clone(), with_case_slot(&ty, ms)?));
         }
         write_enum(w, &ty, &cases, &mut noted)?;
         emitted.push(ty);
@@ -790,7 +846,7 @@ fn write_types(w: &mut String, idl: &Idl) -> Result<(), String> {
     for o in &idl.ops {
         let key = format!("TreeOp.{}", o.name);
         let ms = members(&g, &key, "TreeOp", &o.fields, &mut used)?;
-        ops.push((o.name.clone(), ms));
+        ops.push((o.name.clone(), with_case_slot("TreeOp", ms)?));
     }
     write_enum(w, "TreeOp", &ops, &mut noted)?;
     emitted.extend(["NodeKind", "Node", "TreeOp"].map(String::from));
@@ -1333,6 +1389,8 @@ struct CodecOwner<'a> {
     per_field: Vec<Vec<Member>>,
     /// Every member, in declaration order.
     members: Vec<Member>,
+    /// The dialect's case slot this owner carries (`CASE_SLOTS`), last in `members`.
+    slot: Option<(&'static CaseSlot, Member)>,
 }
 
 impl CodecOwner<'_> {
@@ -1756,7 +1814,19 @@ fn codec_owner<'a>(
         fields,
         per_field,
         members,
+        slot: None,
     })
+}
+
+/// `o` with `union`'s case slot (`CASE_SLOTS`), when the dialect declares one and
+/// the case has a member: the member is bound last and the slot's hooks wrap the
+/// case's codec.
+fn add_case_slot(o: &mut CodecOwner, union: &str) -> Result<(), String> {
+    if let Some((slot, m)) = case_slot(union, &o.members)? {
+        o.members.push(m.clone());
+        o.slot = Some((slot, m));
+    }
+    Ok(())
 }
 
 type HookUse = std::collections::BTreeSet<(String, String)>;
@@ -1862,6 +1932,11 @@ impl Emit {
                     .insert((o.key.clone(), (*field).to_string()));
                 wrapped = format!("{enc}({}, {wrapped})", args(ms));
             }
+        }
+        if let Some(((union, member, _, enc, _, _), m)) = &o.slot {
+            self.slots_used
+                .insert(((*union).to_string(), (*member).to_string()));
+            wrapped = format!("{enc}({}, {wrapped})", bind(m));
         }
         let wrap = wrapped.as_str();
         let mut stmts = Vec::new();
@@ -1986,6 +2061,9 @@ impl Emit {
                     }
                 }
             }
+        }
+        if let Some(((_, _, _, _, dec, _), m)) = &o.slot {
+            let _ = writeln!(body, "    let {} = {dec}(path, fields)?;", bind(m));
         }
         let built = pattern(o);
         match DECODE_CHECKS
@@ -2299,14 +2377,16 @@ pub(in super::super) fn decode_node_kind(path: &str, j: &JVal) -> DResult<NodeKi
         let rust = rust_type_name(&u.name);
         let mut cases = Vec::new();
         for case in &u.cases {
-            cases.push(codec_owner(
+            let mut o = codec_owner(
                 &g,
                 format!("{}.{}", u.name, case.name),
                 format!("{}{}", u.name, case.name),
                 format!("{rust}::{}", case.name),
                 &rust,
                 case.fields.iter().collect(),
-            )?);
+            )?;
+            add_case_slot(&mut o, &rust)?;
+            cases.push(o);
         }
         let tags = if u.name == "FormFieldKind" {
             "CANONICAL_FORM_FIELD_KINDS".to_string()
@@ -2360,14 +2440,16 @@ pub(in super::super) fn decode_node_kind(path: &str, j: &JVal) -> DResult<NodeKi
     // Tree ops.
     let mut ops = Vec::new();
     for o in &idl.ops {
-        ops.push(codec_owner(
+        let mut op = codec_owner(
             &g,
             format!("TreeOp.{}", o.name),
             String::new(),
             format!("TreeOp::{}", o.name),
             "TreeOp",
             o.fields.iter().collect(),
-        )?);
+        )?;
+        add_case_slot(&mut op, "TreeOp")?;
+        ops.push(op);
     }
     e.union_owner(&c, "TreeOp", "TreeOp", "TREE_OP_TAGS", &ops)?;
 
@@ -2426,6 +2508,16 @@ pub(super) mod gen_decode {{
 
 /// Every codec entry of the dialect names something the IDL defines, and was used.
 fn check_codec_dialect(idl: &Idl, e: &Emit) -> Result<(), String> {
+    for (union, member, _, _, _, _) in CASE_SLOTS {
+        if !e
+            .slots_used
+            .contains(&((*union).to_string(), (*member).to_string()))
+        {
+            return Err(format!(
+                "dialect case slot {union}.{member} names no union with a case that has a member;                  delete it"
+            ));
+        }
+    }
     for (owner, field, _, _, _) in HOST_SLOTS {
         if !e
             .slots_used
