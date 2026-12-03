@@ -8,17 +8,16 @@
 //! stacks two depths that each passed. All three were accepted past the limit.
 //! The last tests certify this host against the shared
 //! `apply/limits-apply.json`, `apply/duplicate-ids-apply.json`,
-//! `apply/style-normalise-apply.json`, `apply/update-prop-apply.json` and
-//! `apply/slot-reach-apply.json` corpus families.
+//! `apply/style-normalise-apply.json`, `apply/update-prop-apply.json`,
+//! `apply/slot-reach-apply.json` and `apply/replace-binding-value-apply.json`
+//! corpus families.
 
 mod common;
 
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::limits::{MAX_NODE_DEPTH, MAX_NODES};
-use fuaran_rs::ops::{ApplyErrorCode, apply};
-use fuaran_rs::wire::{
-    Node, NodeKind, StateBehaviour, TreeOp, decode_node, decode_op, encode_node,
-};
+use fuaran_rs::ops::{ApplyErrorCode, apply, apply_kept};
+use fuaran_rs::wire::{KeptOp, Node, NodeKind, StateBehaviour, TreeOp, decode_node, encode_node};
 
 const FLEX: &str =
     r#""layout":{"$type":"Flex","direction":"Vertical","wrap":false},"role":"Group""#;
@@ -284,7 +283,18 @@ fn slot_reach_apply_corpus_holds_on_this_host() {
     certify_apply_family("slotReachApply");
 }
 
-/// Decode and apply every vector of one `apply/` family. An accepting vector
+/// The `apply/replace-binding-value-apply.json` family (Phase 2943): a
+/// `ReplaceBinding` whose `Static` value the slot's own decode rule cannot read
+/// is refused with `KindMismatch`, while the same value as a `State` default is
+/// carried.
+#[test]
+fn replace_binding_value_apply_corpus_holds_on_this_host() {
+    certify_apply_family("replaceBindingValueApply");
+}
+
+/// Decode and apply every vector of one `apply/` family. The op is decoded and
+/// applied on the kept path, so a value the op carries (an unreadable default,
+/// Phase 2926) reaches the tree as the specification says. An accepting vector
 /// that pins `expected.tree` also requires the applied tree to re-encode to
 /// exactly those bytes.
 fn certify_apply_family(family_id: &str) {
@@ -321,9 +331,9 @@ fn certify_apply_family(family_id: &str) {
         let expected = field(v, "expected");
         let tree = decode_node(text(field(input, "tree")))
             .unwrap_or_else(|e| panic!("{id}: the tree did not decode: {e:?}"));
-        let op = decode_op(text(field(input, "op")))
+        let op = KeptOp::decode(text(field(input, "op")))
             .unwrap_or_else(|e| panic!("{id}: the op did not decode: {e:?}"));
-        match (text(field(expected, "verdict")), apply(&tree, &op)) {
+        match (text(field(expected, "verdict")), apply_kept(&tree, &op)) {
             ("accept", Ok(outcome)) => {
                 if let JVal::Obj(members) = expected
                     && let Some((_, want)) = members.iter().find(|(k, _)| k == "tree")

@@ -1161,6 +1161,7 @@ enum FamilyAnswer {
 const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("apply/duplicateIdsApply", FamilyAnswer::Covered),
     ("apply/limitsApply", FamilyAnswer::Covered),
+    ("apply/replaceBindingValueApply", FamilyAnswer::Covered),
     (
         "apply/skeletonApply",
         FamilyAnswer::Pending(
