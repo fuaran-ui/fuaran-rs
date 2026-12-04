@@ -67,7 +67,8 @@ pub(super) fn json_value(v: &JVal) -> String {
 /// Best-effort `obj`-typed payload (§2 rule 11): recognised JSON primitives
 /// encode natively; arrays / objects collapse to the `"<opaque>"` sentinel —
 /// the residual-opaque boundary (§5). A `ReplaceBinding`'s `Static` value is
-/// not one: it is written as carried (`static_as_carried`, Phase 2944).
+/// not one: it is written as carried, in the op (`static_as_carried`, Phase
+/// 2944) and in the tree it was applied to (`static_value`).
 pub(super) fn obj_value(v: &JVal) -> String {
     match v {
         JVal::Null => "null".to_string(),
@@ -110,6 +111,12 @@ pub(super) fn static_is_absent(v: &StaticValue) -> bool {
 
 pub(super) fn static_value(v: &StaticValue) -> String {
     match v {
+        // fuaran#2949 finding — this host's `Ast` holds only a value read from
+        // the wire, which is not an `obj`-typed value (§2 rule 11): a list or an
+        // object a `ReplaceBinding` carried into the tree is written as carried,
+        // as the op itself is, never as `"<opaque>"`.
+        StaticValue::Ast(j @ (JVal::Arr(_) | JVal::Obj(_))) => super::decode::carried_value(j)
+            .map_or_else(|| obj_value(j), |carried| json_value(&carried)),
         StaticValue::Ast(j) => obj_value(j),
         StaticValue::Options(options) => arr(options.iter().map(select_option).collect()),
         // Phase 677: unreachable — an absent payload omits its key upstream.
