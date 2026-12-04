@@ -7858,3 +7858,40 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Tree", "items", false),
     ("Tree", "selectionStateKey", false),
 ];
+
+/// The members a kind declares that a top-level `UpdateProp` does not reach, as
+/// `(kind, member)`: a `hostOnly` or closure-typed one and one whose value can
+/// carry a node. An `UpdateProp` naming one is refused with
+/// `PathNotSupportedYet`, and one naming a member the kind does not declare with
+/// `FieldNotFound` (Phase 2950).
+pub const UPDATE_PROP_EXCLUDED: &[(&str, &str)] = &[
+    ("Box", "children"),
+    ("Button", "tooltip"),
+    ("Chart", "onPointClick"),
+    ("DataGrid", "rowKey"),
+    ("DataGrid", "onRowClick"),
+    ("Disclosure", "children"),
+    ("Disclosure", "onToggle"),
+    ("ErrorBoundary", "child"),
+    ("ErrorBoundary", "fallback"),
+    ("FileUpload", "onSelect"),
+    ("FragmentDecl", "body"),
+    ("FragmentRef", "args"),
+    ("Map", "onMarkerClick"),
+    ("Modal", "children"),
+    ("Mount", "inputs"),
+    ("Mount", "onBubble"),
+    ("ScrollArea", "children"),
+    ("Select", "onChange"),
+    ("Select", "onChangeMulti"),
+    ("SplitPanel", "children"),
+    ("Stepper", "children"),
+    ("Stepper", "onSelect"),
+    ("SummaryList", "children"),
+    ("Switch", "cases"),
+    ("Switch", "default"),
+    ("Tabs", "children"),
+    ("Tabs", "onSelect"),
+    ("Tabs", "onSelectTag"),
+    ("Tree", "onSelect"),
+];

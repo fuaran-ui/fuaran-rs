@@ -1146,17 +1146,34 @@ fn static_unreadable(op: &TreeOp, binding: &Binding, node: &Node, slot: &str) ->
 /// IDL at generation, so a member a later revision declares is reached as soon
 /// as it is declared.
 fn reached_member(kind: &NodeKind, path: &str) -> Option<(&'static str, bool)> {
-    let tag = kind.type_name();
-    let mut chars = path.chars();
-    let first = chars.next()?;
-    if !first.is_ascii_uppercase() {
-        return None;
-    }
-    let camel = first.to_ascii_lowercase().to_string() + chars.as_str();
+    let (tag, camel) = (kind.type_name(), member_name(path)?);
     crate::wire::UPDATE_PROP_REACH
         .iter()
         .find(|(k, m, _)| *k == tag && *m == camel)
         .map(|(_, m, binding)| (*m, *binding))
+}
+
+/// Whether a top-level `UpdateProp` path names a member the kind declares and
+/// §3.4's rule does not reach (a closure-typed one, or one that holds a node):
+/// a refusal there is `PathNotSupportedYet`, and at a name the kind does not
+/// declare `FieldNotFound` (ruled Phase 2950). Read from the generated
+/// `UPDATE_PROP_EXCLUDED`.
+fn excluded_member(kind: &NodeKind, path: &str) -> bool {
+    let (tag, Some(camel)) = (kind.type_name(), member_name(path)) else {
+        return false;
+    };
+    crate::wire::UPDATE_PROP_EXCLUDED
+        .iter()
+        .any(|(k, m)| *k == tag && *m == camel)
+}
+
+/// The wire member a top-level path names by its PascalCase field name.
+fn member_name(path: &str) -> Option<String> {
+    let mut chars = path.chars();
+    let first = chars.next()?;
+    first
+        .is_ascii_uppercase()
+        .then(|| first.to_ascii_lowercase().to_string() + chars.as_str())
 }
 
 /// Write a reached member the per-kind dispatch does not name. The node,
@@ -1556,6 +1573,17 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
                         };
                     }
                     outcome = write_reached(member, value, target_node);
+                } else if matches!(
+                    outcome,
+                    UpdateOutcome::UnknownField | UpdateOutcome::NotSupported
+                ) {
+                    // Refused: a declared member the rule does not reach is
+                    // PathNotSupportedYet, an undeclared name FieldNotFound.
+                    outcome = if excluded_member(&target_node.kind, path) {
+                        UpdateOutcome::NotSupported
+                    } else {
+                        UpdateOutcome::UnknownField
+                    };
                 }
                 match outcome {
                     UpdateOutcome::Updated(kind) => finish(*kind, telem),

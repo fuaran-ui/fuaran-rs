@@ -1055,22 +1055,26 @@ fn holds_node(idl: &Idl, ty: &JVal, seen: &mut std::collections::BTreeSet<String
         .any(|f| f.optionality != "hostOnly" && holds_node(idl, &f.ty, seen))
 }
 
-/// The members a top-level `UpdateProp` reaches (WIRE_FORMAT §3.4): every wire
-/// member of every kind, except a closure-typed one (type `fn`) and one whose
-/// type can carry a node, as `(kind, member, binding-typed)` in IDL order.
-fn update_prop_reach(idl: &Idl) -> Vec<(String, String, bool)> {
+/// Every member a kind declares, in IDL order, as `(kind, member, reached)`:
+/// `reached` is `Some(binding-typed)` for a member a top-level `UpdateProp`
+/// reaches (WIRE_FORMAT §3.4) and `None` for one it does not: a `hostOnly` or
+/// closure-typed one (type `fn`) and one whose type can carry a node.
+fn update_prop_members(idl: &Idl) -> Vec<(String, String, Option<bool>)> {
     let mut out = Vec::new();
     for k in &idl.kinds {
         for f in &k.owner.fields {
-            if f.optionality == "hostOnly"
+            let reached = if f.optionality == "hostOnly"
                 || ty_tag(&f.ty) == "fn"
                 || holds_node(idl, &f.ty, &mut std::collections::BTreeSet::new())
             {
-                continue;
-            }
-            let binding = ty_tag(&f.ty) == "union"
-                && matches!(f.ty.field("name"), Some(JVal::Str(n)) if n == "Binding");
-            out.push((k.owner.name.clone(), f.name.clone(), binding));
+                None
+            } else {
+                Some(
+                    ty_tag(&f.ty) == "union"
+                        && matches!(f.ty.field("name"), Some(JVal::Str(n)) if n == "Binding"),
+                )
+            };
+            out.push((k.owner.name.clone(), f.name.clone(), reached));
         }
     }
     out
@@ -1410,11 +1414,19 @@ pub const NODE_SLOT_MEMBERS: &[&str] = {};",
 pub const CONSTRUCT_TOKENS: &[&str] = {};",
         str_list(&tokens_of(&idl))
     );
-    let mut reach = String::from("&[\n");
-    for (kind, member, binding) in update_prop_reach(&idl) {
-        let _ = writeln!(reach, "    (\"{kind}\", \"{member}\", {binding}),");
+    let (mut reach, mut excluded) = (String::from("&[\n"), String::from("&[\n"));
+    for (kind, member, reached) in update_prop_members(&idl) {
+        match reached {
+            Some(binding) => {
+                let _ = writeln!(reach, "    (\"{kind}\", \"{member}\", {binding}),");
+            }
+            None => {
+                let _ = writeln!(excluded, "    (\"{kind}\", \"{member}\"),");
+            }
+        }
     }
     reach.push(']');
+    excluded.push(']');
     let _ = writeln!(
         w,
         "
@@ -1424,7 +1436,14 @@ pub const CONSTRUCT_TOKENS: &[&str] = {};",
 /// binding-typed)`: every wire member a kind declares except a closure-typed
 /// one and one whose value can carry a node. A binding-typed member applies as
 /// `ReplaceBinding` at that slot.
-pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = {reach};"
+pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = {reach};
+
+/// The members a kind declares that a top-level `UpdateProp` does not reach, as
+/// `(kind, member)`: a `hostOnly` or closure-typed one and one whose value can
+/// carry a node. An `UpdateProp` naming one is refused with
+/// `PathNotSupportedYet`, and one naming a member the kind does not declare with
+/// `FieldNotFound` (Phase 2950).
+pub const UPDATE_PROP_EXCLUDED: &[(&str, &str)] = {excluded};"
     );
     // The imports the wire types need, and only those: a dialect entry that
     // stops naming a map type must not leave an unused import behind.
