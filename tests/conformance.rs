@@ -2825,3 +2825,36 @@ fn every_default_resolution_vector_seeds_its_map() {
         )
     );
 }
+
+/// Phase 2951 — an `UpdateProp` whose value is the closure placeholder is
+/// refused at decode, `WRONG_TYPE` at `$.value`, as the reference, Go and
+/// Python hosts refuse it: `"<closure>"` stands in for a function value (§4)
+/// and an `UpdateProp` value is a structured JSON position (rule 12), not a
+/// closure slot. Inside a `Batch` it is refused at that op's value; the same
+/// string nested inside a structured value is user data and decodes. The
+/// corpus pins it as `reject/reject-2951-updateprop-closure-value.json`.
+#[test]
+fn an_update_prop_closure_value_is_refused_at_decode() {
+    let refused = |json: &str, at: &str| {
+        let e = decode_op(json).expect_err("the closure placeholder decoded as a value");
+        assert_eq!(
+            (e.code.as_str(), e.path.as_str()),
+            ("WRONG_TYPE", at),
+            "{json}"
+        );
+    };
+    refused(
+        r#"{"$type":"UpdateProp","path":"Text","target":"m","value":"<closure>"}"#,
+        "$.value",
+    );
+    refused(
+        r#"{"$type":"Batch","ops":[{"$type":"UpdateProp","path":"Text","target":"m","value":"<closure>"}]}"#,
+        "$.ops[0].value",
+    );
+    assert!(
+        decode_op(
+            r#"{"$type":"UpdateProp","path":"Text","target":"m","value":{"note":"<closure>"}}"#
+        )
+        .is_ok()
+    );
+}

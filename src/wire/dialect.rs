@@ -2138,6 +2138,13 @@ pub(super) const DECODE_HOOKS: &[(&str, &str, &str, Hook, &str)] = &[
         Hook::Policy,
         "absent is the empty bag; each argument is discriminated by inspection",
     ),
+    (
+        "TreeOp.UpdateProp",
+        "value",
+        "decode_update_prop_value",
+        Hook::Policy,
+        "the closure placeholder is refused at decode: it stands in for a function, and the value is a structured JSON position, not a closure slot (Phase 2951)",
+    ),
 ];
 
 /// `(owner, hand function, kind, reason)`: the whole owner encoded by hand. The

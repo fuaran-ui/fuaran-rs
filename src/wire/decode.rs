@@ -4979,6 +4979,34 @@ pub(super) fn carried_value(v: &JVal) -> Option<JVal> {
     kept_log::carried(v)
 }
 
+/// Phase 2951 — an `UpdateProp`'s `value` (dialect `DECODE_HOOKS`): a structured
+/// JSON position (rule 12), with the closure placeholder refused at its own path.
+/// `"<closure>"` stands in for a function value (§4) and this is no closure slot,
+/// so no host can apply it; the reference host refuses it at decode, and so does
+/// this one. Only the TOP-LEVEL value: the string nested inside a structured value
+/// is user data.
+pub(super) fn decode_update_prop_value(path: &str, fields: &Fields) -> DResult<JVal> {
+    field_req(
+        path,
+        fields,
+        "value",
+        &[],
+        "TreeOp.UpdateProp.value: JSON value",
+        |p, j| match j {
+            JVal::Str(s) if s == "<closure>" => Err(make_error(
+                DecodeErrorCode::WrongType,
+                p,
+                "'<closure>' is the closure placeholder, not a wire value — an UpdateProp carries a value, never a function",
+                Some(
+                    "a wire-representable JSON value (the sentinels are reserved vocabulary)"
+                        .to_string(),
+                ),
+            )),
+            _ => decode_jval(p, j),
+        },
+    )
+}
+
 /// Decode a canonical-JSON `TreeOp` payload into the storage-shape typed op.
 pub fn decode_op(json: &str) -> Result<TreeOp, DecodeError> {
     decode_document(json, |ast| decode_tree_op_ast("$", ast))

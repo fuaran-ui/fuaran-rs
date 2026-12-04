@@ -6586,7 +6586,7 @@ pub(super) mod gen_decode {
     pub(in super::super) fn decode_tree_op_ast_update_prop(path: &str, fields: &Fields) -> DResult<TreeOp> {
         let m_path = field_req(path, fields, "path", &[], "TreeOp.UpdateProp.path: string", dec_string)?;
         let m_target = field_req(path, fields, "target", &[], "TreeOp.UpdateProp.target: string", dec_string)?;
-        let m_value = field_req(path, fields, "value", &[], "TreeOp.UpdateProp.value: JSON value", decode_jval)?;
+        let m_value = decode_update_prop_value(path, fields)?;
         let m_kept = decode_kept(path, fields)?;
         Ok(TreeOp::UpdateProp { path: m_path, target: m_target, value: m_value, kept: m_kept })
     }
