@@ -35,6 +35,7 @@
     "apply/slotReachApply": "covered",
     "apply/styleNormaliseApply": "covered",
     "apply/updatePropApply": "covered",
+    "apply/updatePropReachApply": "covered",
     "binding-propagation": {
       "pending": "this host has no binding walk deriving which bindings a write makes stale for the vectors to run against yet"
     },

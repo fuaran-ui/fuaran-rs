@@ -300,11 +300,21 @@ fn replace_binding_value_apply_corpus_holds_on_this_host() {
     certify_apply_family("replaceBindingValueApply");
 }
 
+/// The `apply/update-prop-reach-apply.json` family (Phase 2949): `UpdateProp`
+/// reaches every declared member but a closure-typed or node-holding one, a
+/// binding-typed member applies as `ReplaceBinding`, and the retired `Box`
+/// names stay reached. Its refusals name no code: only the refusal is asserted.
+#[test]
+fn update_prop_reach_apply_corpus_holds_on_this_host() {
+    certify_apply_family("updatePropReachApply");
+}
+
 /// Decode and apply every vector of one `apply/` family. The op is decoded and
 /// applied on the kept path, so a value the op carries (an unreadable default,
 /// Phase 2926) reaches the tree as the specification says. An accepting vector
 /// that pins `expected.tree` also requires the applied tree to re-encode to
-/// exactly those bytes.
+/// exactly those bytes; a rejecting vector naming no `expected.code` requires a
+/// refusal, whatever its code.
 fn certify_apply_family(family_id: &str) {
     let root = common::corpus_root();
     let read = |rel: &str| {
@@ -355,11 +365,13 @@ fn certify_apply_family(family_id: &str) {
             }
             ("accept", Err(e)) => panic!("{id}: expected accept, refused with {:?}", e.code),
             ("reject", Err(e)) => {
-                assert_eq!(
-                    e.code.as_str(),
-                    text(field(expected, "code")),
-                    "{id}: the refusal code"
-                )
+                if expected.field("code").is_some() {
+                    assert_eq!(
+                        e.code.as_str(),
+                        text(field(expected, "code")),
+                        "{id}: the refusal code"
+                    )
+                }
             }
             ("reject", Ok(_)) => panic!("{id}: expected a refusal, the op applied"),
             (other, _) => panic!("{id}: unknown verdict {other}"),

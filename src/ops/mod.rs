@@ -940,11 +940,17 @@ fn update_nested(segs: &[PathSeg], value: &JVal, kind: &NodeKind) -> NestedOutco
                         ..col.clone()
                     })
                 }),
+                Some("Field") => nested_patch(coerce::string(value), |x| {
+                    rebuild(crate::wire::ColumnErased {
+                        field: Some(x),
+                        ..col.clone()
+                    })
+                }),
                 // Closure-bearing — never addressable.
                 Some("Value") | Some("Kind") => NotSupported,
                 Some(other) => FieldNotFound {
                     segment: other.to_string(),
-                    available: &["Label", "Format", "Width"],
+                    available: &["Label", "Field", "Format", "Width"],
                 },
             }
         }
@@ -1131,6 +1137,77 @@ fn static_unreadable(op: &TreeOp, binding: &Binding, node: &Node, slot: &str) ->
         .strip_prefix(&at)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['));
     under.then_some(error.message)
+}
+
+/// The §3.4 reach row a top-level `UpdateProp` path names, as its wire member
+/// and whether it is binding-typed: every member the kind declares, named by its
+/// PascalCase field name, except a closure-typed member and one that holds a
+/// node. Read from the generated `UPDATE_PROP_REACH`, the rule applied to the
+/// IDL at generation, so a member a later revision declares is reached as soon
+/// as it is declared.
+fn reached_member(kind: &NodeKind, path: &str) -> Option<(&'static str, bool)> {
+    let tag = kind.type_name();
+    let mut chars = path.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    let camel = first.to_ascii_lowercase().to_string() + chars.as_str();
+    crate::wire::UPDATE_PROP_REACH
+        .iter()
+        .find(|(k, m, _)| *k == tag && *m == camel)
+        .map(|(_, m, binding)| (*m, *binding))
+}
+
+/// Write a reached member the per-kind dispatch does not name. The node,
+/// holding the op's value at the member (`null` clears it), is decoded by this
+/// host's node decoder, and the decoded kind is the result: the value is read by
+/// the member's own decode rule and an omitted default dropped, so the tree
+/// holds only what a decode could have produced.
+fn write_reached(member: &str, value: &JVal, node: &Node) -> UpdateOutcome {
+    let Ok(JVal::Obj(mut node_members)) = crate::canonical::parse(&crate::wire::encode_node(node))
+    else {
+        return UpdateOutcome::TypeMismatch("the node does not re-encode".to_string());
+    };
+    let Some((_, JVal::Obj(kind_members))) = node_members.iter_mut().find(|(k, _)| k == "kind")
+    else {
+        return UpdateOutcome::TypeMismatch("the node has no kind object".to_string());
+    };
+    kind_members.retain(|(k, _)| k != member);
+    if !matches!(value, JVal::Null) {
+        kind_members.push((member.to_string(), value.clone()));
+    }
+    let written = crate::canonical::render_canonical(&JVal::Obj(node_members));
+    match crate::wire::decode_node(&written) {
+        Ok(decoded) => UpdateOutcome::Updated(Box::new(decoded.kind)),
+        Err(e) if e.code == crate::wire::DecodeErrorCode::LimitExceeded => {
+            UpdateOutcome::OverLimit(e.message)
+        }
+        Err(e) => UpdateOutcome::TypeMismatch(e.message),
+    }
+}
+
+/// `UpdateProp` at a binding-typed member, as the `ReplaceBinding` naming the
+/// member as its slot (§3.4): the value is read as the decoder reads that
+/// member, a binding object as itself and any other value as a `Static`.
+fn as_replace_binding(target: &str, slot: &str, value: &JVal) -> Result<TreeOp, String> {
+    let is_binding = matches!(value.field("$type"), Some(JVal::Str(tag))
+        if crate::wire::CONSTRUCT_TOKENS.contains(&format!("Binding.{tag}").as_str()));
+    let binding = if is_binding {
+        value.clone()
+    } else {
+        JVal::Obj(vec![
+            ("$type".to_string(), JVal::Str("Static".to_string())),
+            ("value".to_string(), value.clone()),
+        ])
+    };
+    let op = JVal::Obj(vec![
+        ("$type".to_string(), JVal::Str("ReplaceBinding".to_string())),
+        ("binding".to_string(), binding),
+        ("slot".to_string(), JVal::Str(slot.to_string())),
+        ("target".to_string(), JVal::Str(target.to_string())),
+    ]);
+    crate::wire::decode_op(&crate::canonical::render_canonical(&op)).map_err(|e| e.message)
 }
 
 /// A kind's slots are exactly its binding-typed fields (WIRE_FORMAT §3.4,
@@ -1438,8 +1515,49 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
                 Ok(new_tree)
             };
             if segs.len() == 1 && segs[0].index.is_none() {
-                // Top-level path — the per-kind field dispatch.
-                match update_field(path, value, &target_node.kind) {
+                // Top-level path — the per-kind field dispatch answers first; a
+                // member it does not name is reached by §3.4's derived rule.
+                let mut outcome = update_field(path, value, &target_node.kind);
+                let reached = match outcome {
+                    UpdateOutcome::UnknownField | UpdateOutcome::NotSupported => {
+                        reached_member(&target_node.kind, path)
+                    }
+                    _ => None,
+                };
+                if let Some((member, binding)) = reached {
+                    if binding && !matches!(value, JVal::Null) {
+                        let rb = match as_replace_binding(target, path, value) {
+                            Ok(rb) => rb,
+                            Err(detail) => {
+                                return fail(
+                                    ApplyErrorCode::KindMismatch,
+                                    format!(
+                                        "UpdateProp value for '{path}' on node '{target}' does not match the field's expected type: {detail}"
+                                    ),
+                                );
+                            }
+                        };
+                        return match apply_one(&rb, root, &mut Vec::new()) {
+                            Ok(tree) => {
+                                telem.push(OpApplyTelemetryRecord {
+                                    op: "UpdateProp",
+                                    target_id: target.clone(),
+                                });
+                                Ok(tree)
+                            }
+                            Err(e) if e.code == ApplyErrorCode::SlotNotFound => fail(
+                                ApplyErrorCode::FieldNotFound,
+                                format!(
+                                    "Field '{path}' not found on node '{target}': {}",
+                                    e.message
+                                ),
+                            ),
+                            Err(e) => Err(e),
+                        };
+                    }
+                    outcome = write_reached(member, value, target_node);
+                }
+                match outcome {
                     UpdateOutcome::Updated(kind) => finish(*kind, telem),
                     UpdateOutcome::UnknownField => fail(
                         ApplyErrorCode::FieldNotFound,

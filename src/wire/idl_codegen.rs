@@ -1015,6 +1015,67 @@ fn node_slot_members(idl: &Idl) -> Vec<String> {
     out
 }
 
+/// Whether a value of the type can carry a node: a node, or a list, map, record
+/// field, union case field or type argument that does.
+fn holds_node(idl: &Idl, ty: &JVal, seen: &mut std::collections::BTreeSet<String>) -> bool {
+    let tag = ty_tag(ty);
+    if tag == "node" {
+        return true;
+    }
+    let inner = ["of", "values"]
+        .iter()
+        .filter_map(|k| ty.field(k))
+        .chain(match ty.field("args") {
+            Some(JVal::Arr(args)) => args.iter().collect(),
+            _ => Vec::new(),
+        });
+    for t in inner.collect::<Vec<_>>() {
+        if holds_node(idl, t, seen) {
+            return true;
+        }
+    }
+    let Some(JVal::Str(name)) = ty.field("name") else {
+        return false;
+    };
+    if (tag != "record" && tag != "union") || !seen.insert(name.clone()) {
+        return false;
+    }
+    let owners: Vec<&Owner> = if tag == "record" {
+        idl.records.iter().filter(|r| &r.name == name).collect()
+    } else {
+        idl.unions
+            .iter()
+            .filter(|u| &u.name == name)
+            .flat_map(|u| u.cases.iter())
+            .collect()
+    };
+    owners
+        .iter()
+        .flat_map(|o| o.fields.iter())
+        .any(|f| f.optionality != "hostOnly" && holds_node(idl, &f.ty, seen))
+}
+
+/// The members a top-level `UpdateProp` reaches (WIRE_FORMAT §3.4): every wire
+/// member of every kind, except a closure-typed one (type `fn`) and one whose
+/// type can carry a node, as `(kind, member, binding-typed)` in IDL order.
+fn update_prop_reach(idl: &Idl) -> Vec<(String, String, bool)> {
+    let mut out = Vec::new();
+    for k in &idl.kinds {
+        for f in &k.owner.fields {
+            if f.optionality == "hostOnly"
+                || ty_tag(&f.ty) == "fn"
+                || holds_node(idl, &f.ty, &mut std::collections::BTreeSet::new())
+            {
+                continue;
+            }
+            let binding = ty_tag(&f.ty) == "union"
+                && matches!(f.ty.field("name"), Some(JVal::Str(n)) if n == "Binding");
+            out.push((k.owner.name.clone(), f.name.clone(), binding));
+        }
+    }
+    out
+}
+
 fn str_list(items: &[String]) -> String {
     let mut out = String::from("&[\n");
     for i in items {
@@ -1348,6 +1409,22 @@ pub const NODE_SLOT_MEMBERS: &[&str] = {};",
 /// host capability manifest publishes it as this host's token claim.
 pub const CONSTRUCT_TOKENS: &[&str] = {};",
         str_list(&tokens_of(&idl))
+    );
+    let mut reach = String::from("&[\n");
+    for (kind, member, binding) in update_prop_reach(&idl) {
+        let _ = writeln!(reach, "    (\"{kind}\", \"{member}\", {binding}),");
+    }
+    reach.push(']');
+    let _ = writeln!(
+        w,
+        "
+// ─── UpdateProp reach (WIRE_FORMAT §3.4) ────────────────────────────────────
+
+/// The members a top-level `UpdateProp` reaches, as `(kind, member,
+/// binding-typed)`: every wire member a kind declares except a closure-typed
+/// one and one whose value can carry a node. A binding-typed member applies as
+/// `ReplaceBinding` at that slot.
+pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = {reach};"
     );
     // The imports the wire types need, and only those: a dialect entry that
     // stops naming a map type must not leave an unused import behind.

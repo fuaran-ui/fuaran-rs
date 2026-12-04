@@ -1179,6 +1179,7 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("apply/slotReachApply", FamilyAnswer::Covered),
     ("apply/styleNormaliseApply", FamilyAnswer::Covered),
     ("apply/updatePropApply", FamilyAnswer::Covered),
+    ("apply/updatePropReachApply", FamilyAnswer::Covered),
     (
         "binding-propagation",
         FamilyAnswer::Pending(
