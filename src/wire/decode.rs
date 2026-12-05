@@ -2014,8 +2014,8 @@ pub(super) fn decode_binding(path: &str, j: &JVal) -> DResult<Binding> {
 ///
 /// `default_slot` is the type the binding's DEFAULT is read at, which is `slot`
 /// except where the `Static` payload is read untyped while the binding itself is
-/// typed (`Switch.on` is a `Binding<string>`, `Binding.Format.source` a
-/// `Binding<float>`). A default a scalar `default_slot` cannot read is also logged
+/// typed (a `TextSource.Bound` binding is a `Binding<string>`,
+/// `Binding.Format.source` a `Binding<float>`). A default a scalar `default_slot` cannot read is also logged
 /// as UNREADABLE, so the seeding pass seeds nothing from it (§5 rule 2, Phase 2945).
 fn read_default(
     path: &str,
@@ -3616,16 +3616,13 @@ pub(super) fn decode_mount_inputs(
 }
 
 /// `Switch.on` — absent, the compact `stateKey` spelling names a State binding
-/// (required in that case). An explicit `on` decodes untyped, and its default is
-/// read as the string the selector is (Phase 2945).
+/// (required in that case). An explicit `on` is a `Binding<string>`, read as every
+/// other one is (ruled 2026-12-03, Phase 2956): a `Static` holding anything but a
+/// string (`null` and no value included) is WRONG_TYPE at `on.value`, as at
+/// `Link.href`, and a default the string reading refuses is carried (Phase 2945).
 pub(super) fn decode_switch_on(path: &str, fields: &Fields) -> DResult<Binding> {
     match get(fields, "on") {
-        Some(v) => decode_binding_at(
-            &format!("{path}.on"),
-            v,
-            StaticSlot::Untyped,
-            StaticSlot::Str,
-        ),
+        Some(v) => decode_binding_slot(&format!("{path}.on"), v, StaticSlot::Str),
         None => Ok(Binding::State {
             key: req_string(path, fields, "stateKey", "Switch stateKey string")?,
             default_value: StaticValue::Ast(JVal::Null),
