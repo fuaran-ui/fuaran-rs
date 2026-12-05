@@ -1101,42 +1101,57 @@ fn update_nested(segs: &[PathSeg], value: &JVal, kind: &NodeKind) -> NestedOutco
 
 // ─── ReplaceBinding slot dispatch ────────────────────────────────────────────
 
-/// Phase 2943 — a `Static` value the slot cannot read is refused. Applying a
-/// `ReplaceBinding` reads the value by the slot's own decode rule (WIRE_FORMAT
-/// §5, as §3.4 says of `UpdateProp`): the target node is re-encoded with the
-/// op's wire binding at the member and decoded, and an error AT that member is
-/// the refusal. Any other binding is not re-read, so an unreadable default is
-/// carried (Phase 2926). `None` when the value is readable.
-fn static_unreadable(op: &TreeOp, binding: &Binding, node: &Node, slot: &str) -> Option<String> {
+/// A `ReplaceBinding`'s `Static` value read by the slot's own decode rule
+/// (WIRE_FORMAT §3.4 and §5): the target node is re-encoded with the op's wire
+/// binding at the member and decoded. An error AT that member is the refusal
+/// (Phase 2943, `Err`); a value the slot reads is written as the typed value the
+/// decoder makes of it (Phase 2955, `Ok(Some(kind))`, the decoded kind, as
+/// `write_reached` writes an `UpdateProp`), so a `Sparkline.Source` holds a
+/// `FloatSeq` rather than the op's untyped `Ast`. `Ok(None)` when nothing is
+/// re-read: any binding but a `Static` (an unreadable default is carried, Phase
+/// 2926), or a node that does not decode for a reason elsewhere.
+fn read_static(
+    op: &TreeOp,
+    binding: &Binding,
+    node: &Node,
+    slot: &str,
+) -> Result<Option<NodeKind>, String> {
     if !matches!(binding, Binding::Static { .. }) {
-        return None;
+        return Ok(None);
     }
     let mut chars = slot.chars();
-    let first = chars.next()?;
+    let Some(first) = chars.next() else {
+        return Ok(None);
+    };
     let member = first.to_ascii_lowercase().to_string() + chars.as_str();
     let Ok(JVal::Obj(op_members)) = crate::canonical::parse(&crate::wire::encode_op(op)) else {
-        return Some("the op does not re-encode".to_string());
+        return Err("the op does not re-encode".to_string());
     };
-    let wire_binding = op_members.into_iter().find(|(k, _)| k == "binding")?.1;
+    let Some((_, wire_binding)) = op_members.into_iter().find(|(k, _)| k == "binding") else {
+        return Ok(None);
+    };
     let Ok(JVal::Obj(mut node_members)) = crate::canonical::parse(&crate::wire::encode_node(node))
     else {
-        return Some("the node does not re-encode".to_string());
+        return Err("the node does not re-encode".to_string());
     };
     let Some((_, JVal::Obj(kind_members))) = node_members.iter_mut().find(|(k, _)| k == "kind")
     else {
-        return Some("the node has no kind object".to_string());
+        return Err("the node has no kind object".to_string());
     };
     // `Switch.On` is written either as `on` or as the compact `stateKey`.
     kind_members.retain(|(k, _)| *k != member && !(member == "on" && k == "stateKey"));
     kind_members.push((member.clone(), wire_binding));
     let written = crate::canonical::render_canonical(&JVal::Obj(node_members));
-    let error = crate::wire::decode_node(&written).err()?;
-    let at = format!("$.kind.{member}");
-    let under = error
-        .path
-        .strip_prefix(&at)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['));
-    under.then_some(error.message)
+    match crate::wire::decode_node(&written) {
+        Ok(decoded) => Ok(Some(decoded.kind)),
+        Err(error) => {
+            let at = format!("$.kind.{member}");
+            let under = error.path.strip_prefix(&at).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with('.') || rest.starts_with('[')
+            });
+            if under { Err(error.message) } else { Ok(None) }
+        }
+    }
 }
 
 /// The §3.4 reach row a top-level `UpdateProp` path names, as its wire member
@@ -1677,14 +1692,17 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
                     format!("Binding slot '{slot}' not found on node '{target}'."),
                 );
             };
-            if let Some(detail) = static_unreadable(op, binding, target_node, slot) {
-                return fail(
-                    ApplyErrorCode::KindMismatch,
-                    format!(
-                        "Binding value for slot '{slot}' on node '{target}' does not match the slot's expected type: {detail}"
-                    ),
-                );
-            }
+            let new_kind = match read_static(op, binding, target_node, slot) {
+                Ok(read) => read.unwrap_or(new_kind),
+                Err(detail) => {
+                    return fail(
+                        ApplyErrorCode::KindMismatch,
+                        format!(
+                            "Binding value for slot '{slot}' on node '{target}' does not match the slot's expected type: {detail}"
+                        ),
+                    );
+                }
+            };
             let Some(new_tree) = set_kind(root, target, new_kind) else {
                 return fail(
                     ApplyErrorCode::NodeNotFound,

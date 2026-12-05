@@ -18,7 +18,8 @@ use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::limits::{MAX_NODE_DEPTH, MAX_NODES};
 use fuaran_rs::ops::{ApplyErrorCode, apply, apply_kept};
 use fuaran_rs::wire::{
-    KeptMembers, KeptOp, Node, NodeKind, StateBehaviour, TreeOp, decode_node, encode_node,
+    Binding, KeptMembers, KeptOp, Node, NodeKind, StateBehaviour, StaticValue, TreeOp, decode_node,
+    decode_op, encode_node,
 };
 
 const FLEX: &str =
@@ -294,10 +295,93 @@ fn slot_reach_apply_corpus_holds_on_this_host() {
 /// The `apply/replace-binding-value-apply.json` family (Phase 2943): a
 /// `ReplaceBinding` whose `Static` value the slot's own decode rule cannot read
 /// is refused with `KindMismatch`, while the same value as a `State` default is
-/// carried.
+/// carried; and one it can read is applied and written as the value it reads
+/// (Phase 2955).
 #[test]
 fn replace_binding_value_apply_corpus_holds_on_this_host() {
     certify_apply_family("replaceBindingValueApply");
+}
+
+/// Phase 2955 — a `ReplaceBinding`'s `Static` value the slot can read is read by
+/// the slot's own decode rule, so the typed tree holds the typed value the node
+/// decoder makes of it, never the op's untyped `StaticValue::Ast`: a
+/// `Sparkline.Source` holds a `FloatSeq`, a `Map.Source` its `Markers`, a
+/// `Select.Source` its `Options` (a bare option string read as the option), a
+/// `Select.Values` its `StringList`, and a rows slot its `Rows`. The wire bytes
+/// of the first four already matched (encoder fix 8016109); the typed value did not.
+#[test]
+fn replace_binding_writes_a_readable_static_as_the_typed_value() {
+    /// A tree, the slot, the op's `Static` value, and what the typed slot must hold.
+    type TypedCase = (
+        &'static str,
+        &'static str,
+        &'static str,
+        fn(&StaticValue) -> bool,
+    );
+    let cases: [TypedCase; 6] = [
+        (
+            r#"{"id":"s","kind":{"$type":"Sparkline","source":{"$type":"Static","value":[1,2,3]}}}"#,
+            "Source",
+            r#"[1,2.5,"NaN"]"#,
+            |v| matches!(v, StaticValue::FloatSeq(xs) if xs.len() == 3 && xs[2].is_nan()),
+        ),
+        (
+            r#"{"id":"s","kind":{"$type":"Map","centreLatitude":51.5,"centreLongitude":-0.12,"source":{"$type":"State","key":"depots"},"zoom":6}}"#,
+            "Source",
+            r#"[{"label":"Depot","latitude":51.5,"longitude":-0.12}]"#,
+            |v| matches!(v, StaticValue::Markers(ms) if ms.len() == 1),
+        ),
+        (
+            r#"{"id":"s","kind":{"$type":"Select","label":"Region","source":{"$type":"State","key":"o"},"value":{"$type":"State","key":"r"}}}"#,
+            "Source",
+            r#"[{"label":"North","value":"n"}]"#,
+            |v| matches!(v, StaticValue::Options(os) if os.len() == 1),
+        ),
+        (
+            r#"{"id":"s","kind":{"$type":"Select","label":"Region","source":{"$type":"State","key":"o"},"value":{"$type":"State","key":"r"}}}"#,
+            "Source",
+            r#"["a"]"#,
+            |v| matches!(v, StaticValue::Options(os) if os.len() == 1 && os[0].value == "a"),
+        ),
+        (
+            r#"{"id":"s","kind":{"$type":"Select","label":"Tags","multiple":true,"source":{"$type":"State","key":"o"},"values":{"$type":"State","key":"t"}}}"#,
+            "Values",
+            r#"["north","south"]"#,
+            |v| matches!(v, StaticValue::StringList(xs) if xs.len() == 2),
+        ),
+        (
+            r#"{"id":"s","kind":{"$type":"DataGrid","columns":[{"field":"line","kind":{"$type":"Text"},"label":"Line"}],"rowKeyField":"line","source":{"$type":"Query","name":"lines"}}}"#,
+            "Source",
+            r#"[{"line":"a"}]"#,
+            |v| matches!(v, StaticValue::Rows(rs) if rs.len() == 1),
+        ),
+    ];
+    for (tree, slot, value, typed) in cases {
+        let op = decode_op(&format!(
+            r#"{{"$type":"ReplaceBinding","binding":{{"$type":"Static","value":{value}}},"slot":"{slot}","target":"s"}}"#
+        ))
+        .expect("the op decodes");
+        let applied = apply(&node(tree), &op)
+            .unwrap_or_else(|e| panic!("{slot} {value}: refused with {:?}", e.code))
+            .new_tree;
+        let binding = match &applied.kind {
+            NodeKind::Sparkline(s) => Some(&s.source),
+            NodeKind::Map(s) => Some(&s.source),
+            NodeKind::Select(s) if slot == "Values" => s.values.as_ref(),
+            NodeKind::Select(s) => Some(&s.source),
+            NodeKind::DataGrid(s) => Some(&s.source),
+            _ => None,
+        };
+        match binding {
+            Some(Binding::Static { value: v }) => {
+                assert!(
+                    typed(v),
+                    "{slot} {value}: the slot holds {v:?}, not the typed value"
+                )
+            }
+            other => panic!("{slot} {value}: the slot holds {other:?}"),
+        }
+    }
 }
 
 /// The `apply/update-prop-reach-apply.json` family (Phase 2949): `UpdateProp`
