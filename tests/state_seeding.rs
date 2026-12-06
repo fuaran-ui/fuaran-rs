@@ -817,3 +817,50 @@ fn a_switch_does_not_select_on_its_unreadable_default() {
     let html = render_to_html(&tree(doc), &BindingSources::default());
     assert!(!html.contains("FIVE") && html.contains("OTHER"), "{html}");
 }
+
+/// Phase 2960 — a `State` default written as a `Static` envelope seeds the
+/// value it wraps where the slot can read that value, and nothing otherwise, at
+/// every position, the options slot and `Switch.on` included; the envelope
+/// object is never a seed (§24.9, ruled 2026-12-03). At the options slot the
+/// wrapped list is read as the same list written bare is, so a bare-string row
+/// is the option object.
+#[test]
+fn a_static_envelope_default_seeds_the_value_it_wraps() {
+    const SELECT_VALUE: &str = r#"{"id":"s","kind":{"$type":"Select","label":"L","source":{"$type":"Static","value":[{"label":"A","value":"a"}]},"value":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#;
+    const OPTIONS: &str = r#"{"id":"s","kind":{"$type":"Select","label":"L","source":{"$type":"State","defaultValue":"@D@","key":"k"},"value":{"$type":"State","key":"v"}}}"#;
+    const SWITCH_ON: &str = r#"{"id":"w","kind":{"$type":"Switch","cases":[{"child":{"id":"a","kind":{"$type":"Markdown","text":"A"}},"match":"a"}],"default":{"id":"b","kind":{"$type":"Markdown","text":"B"}},"on":{"$type":"State","defaultValue":"@D@","key":"k"}}}"#;
+    let cases: &[(&str, &str, &str, Option<&str>)] = &[
+        ("Select.value", SELECT_VALUE, r#""a""#, Some(r#""a""#)),
+        ("Select.value", SELECT_VALUE, "5", None),
+        (
+            "options",
+            OPTIONS,
+            r#"[{"label":"A","value":"a"}]"#,
+            Some(r#"[{"label":"A","value":"a"}]"#),
+        ),
+        (
+            "options",
+            OPTIONS,
+            r#"["a","b"]"#,
+            Some(r#"[{"label":"a","value":"a"},{"label":"b","value":"b"}]"#),
+        ),
+        ("options", OPTIONS, r#""x""#, None),
+        ("options", OPTIONS, "5", None),
+        ("options", OPTIONS, "true", None),
+        ("options", OPTIONS, r#"{"a":"x"}"#, None),
+        ("Switch.on", SWITCH_ON, r#""a""#, Some(r#""a""#)),
+        ("Switch.on", SWITCH_ON, r#"{"a":"x"}"#, None),
+    ];
+    for (position, template, wrapped, seed) in cases {
+        let envelope = format!(r#"{{"$type":"Static","value":{wrapped}}}"#);
+        let seeds = collect_state_seeds(&at(template, &envelope));
+        match seed {
+            None => assert!(seeds.is_empty(), "{position}: {envelope} seeded {seeds:?}"),
+            Some(want) => {
+                assert_eq!(seeds.len(), 1, "{position}: {envelope} seeded {seeds:?}");
+                let got = fuaran_rs::canonical::render_canonical(&seeds["k"]);
+                assert_eq!(&got, want, "{position}: {envelope}");
+            }
+        }
+    }
+}

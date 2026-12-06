@@ -2029,12 +2029,24 @@ fn read_default(
         return None;
     }
     let at = format!("{path}.defaultValue");
-    let parsed = slot.parse(&at, raw).ok();
-    let unreadable = default_slot.is_scalar()
+    // A `Static` envelope the slot cannot read as written is read as the value it
+    // wraps, as the slot reads that value written bare (§24.9, Phase 2960): it
+    // declares that reading, and nothing when the wrapped value is unreadable too.
+    // An envelope still unread is logged unreadable at every slot, so the seeding
+    // walk never seeds the envelope object.
+    let wrapped = unwrap_static_envelope(raw);
+    let enveloped = !std::ptr::eq(wrapped, raw);
+    let read_at = |s: StaticSlot| {
+        s.parse(&at, raw)
+            .ok()
+            .or_else(|| enveloped.then(|| s.parse(&at, wrapped).ok()).flatten())
+    };
+    let parsed = read_at(slot);
+    let unreadable = (default_slot.is_scalar() || enveloped)
         && (if default_slot == slot {
             parsed.is_none()
         } else {
-            default_slot.parse(&at, raw).is_err()
+            read_at(default_slot).is_none()
         });
     let unread = parsed.is_none()
         || unreadable
