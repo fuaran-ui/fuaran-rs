@@ -2111,13 +2111,6 @@ pub(super) const DECODE_HOOKS: &[(&str, &str, &str, Hook, &str)] = &[
         "lenient: absent is the default style",
     ),
     (
-        "Drawing",
-        "style",
-        "decode_style_or_default",
-        Hook::Policy,
-        "lenient: absent is the default style",
-    ),
-    (
         "BoxLayout.Grid",
         "cols",
         "decode_grid_cols",

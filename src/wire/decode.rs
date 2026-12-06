@@ -3835,7 +3835,9 @@ pub(super) fn check_masonry(path: &str, _fields: &Fields, layout: &BoxLayout) ->
     }
 }
 
-/// A `Shape` case's and `Drawing`'s `style` — absent is the default style.
+/// A `Shape` case's `style` — absent is the default style. `Drawing.style` is
+/// not read here: it is required, and an absent one is `MISSING_FIELD`
+/// (Phase 2961, ruled 2026-12-03), as on every other host.
 pub(super) fn decode_style_or_default(path: &str, fields: &Fields) -> DResult<DrawStyle> {
     field_or(
         path,

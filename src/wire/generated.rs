@@ -4653,7 +4653,7 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_description = field_opt(path, fields, "description", &[], decode_text_source)?;
         let m_shapes = field_req(path, fields, "shapes", &[], "Drawing.shapes: list of Shape", |p, j| dec_list(p, j, decode_shape))?;
-        let m_style = decode_style_or_default(path, fields)?;
+        let m_style = field_req(path, fields, "style", &[], "Drawing.style: DrawStyle", decode_draw_style)?;
         let m_title = field_opt(path, fields, "title", &[], decode_text_source)?;
         let m_view_box = field_req(path, fields, "viewBox", &[], "Drawing.viewBox: ViewBox", decode_view_box)?;
         Ok(DrawingSpec { description: m_description, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box })
