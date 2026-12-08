@@ -24,7 +24,12 @@ use fuaran_rs::render::sanitize::{
 /// Groups whose seam does not exist on this host, with the reason. Declared rather
 /// than omitted: a group silently skipped would read as covered in the family,
 /// which is the shape §22.2 refuses. Empty here — this host has every seam.
-const NOT_APPLICABLE: &[(&str, &str)] = &[];
+const NOT_APPLICABLE: &[(&str, &str)] = &[(
+    "theme-css",
+    "This host has no theme-to-CSS projection: its theme module decodes, validates and \
+     encodes a theme manifest and projects one FROM a stylesheet, and no code path writes a \
+     theme token into a <style> element, so the seam this group gates does not exist here.",
+)];
 
 fn str_field(v: &JVal, key: &str) -> Option<String> {
     match v.field(key) {
