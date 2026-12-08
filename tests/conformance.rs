@@ -1269,6 +1269,12 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
         "page-document",
         FamilyAnswer::NotApplicable("this host renders no stored page"),
     ),
+    (
+        "page-layers",
+        FamilyAnswer::NotApplicable(
+            "this host renders no stored page, so it folds no page layers (WIRE_FORMAT section 36)",
+        ),
+    ),
     ("reject", FamilyAnswer::Covered),
     (
         "repair",
