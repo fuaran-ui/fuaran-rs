@@ -136,6 +136,7 @@ pub fn try_lower_sparkline(series: &[f64]) -> Option<DrawingSpec> {
         // pins the absence, so adding one later is a deliberate cross-host act.
         title: None,
         description: None,
+        manipulation: None,
         style: crate::wire::DrawStyle::default(),
         shapes: vec![Shape::Polyline {
             points,

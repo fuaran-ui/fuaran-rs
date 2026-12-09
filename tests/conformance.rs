@@ -255,8 +255,8 @@ fn the_generator_refuses_a_stale_dialect_entry() {
         ),
         (
             "an entry naming an absent field",
-            r#""name":"stateKey""#,
-            r#""name":"stateKeyProbe""#,
+            r#""name":"stateKey","optionality":{"$type":"optional"}"#,
+            r#""name":"stateKeyProbe","optionality":{"$type":"optional"}"#,
             "dialect entry Switch.stateKey names a field the IDL does not have",
         ),
         (
@@ -2864,4 +2864,422 @@ fn an_update_prop_closure_value_is_refused_at_decode() {
         )
         .is_ok()
     );
+}
+
+// ─── Phase 3076: DrawingSpec.manipulation (2D drag / pan / zoom / reset) ─────
+
+#[test]
+fn drawing_manipulation_encode_omission_and_existing_fixtures_byte_identical() {
+    use fuaran_rs::wire::{
+        DrawStyle, DrawingAxisBinding, DrawingManipulation, DrawingSpec, KeptMembers, Node,
+        NodeKind, SemanticStyle, StateBehaviour, ViewBox,
+    };
+
+    // Existing 5 drawing corpus fixtures remain byte-for-byte identical when
+    // manipulation is None.
+    let corpus = common::corpus_root();
+    for fixture in [
+        "nodes/drawing-1.json",
+        "nodes/drawing-empty.json",
+        "nodes/drawing-nonfinite-sentinels.json",
+        "nodes/drawing-rotated-labels.json",
+        "nodes/drawing-tipped-shapes.json",
+    ] {
+        let raw = read_fixture(&corpus, fixture).trim_end().to_string();
+        let node = decode_node(&raw).unwrap_or_else(|e| panic!("{fixture} failed decode: {e:?}"));
+        let NodeKind::Drawing(ref spec) = node.kind else {
+            panic!("{fixture}: expected Drawing");
+        };
+        assert!(
+            spec.manipulation.is_none(),
+            "{fixture}: manipulation must be None"
+        );
+        assert_eq!(encode_node(&node), raw, "{fixture}: byte-identity broken");
+    }
+
+    // Minimal manipulation omits all None channels, all None axis params, and
+    // reset: false.
+    let minimal = Node {
+        id: "drawing-min".to_string(),
+        kind: NodeKind::Drawing(DrawingSpec {
+            description: None,
+            manipulation: Some(Box::new(DrawingManipulation {
+                pan_x: None,
+                pan_y: None,
+                reset: false,
+                x: Some(DrawingAxisBinding {
+                    initial: None,
+                    max: None,
+                    min: None,
+                    sensitivity: None,
+                    state_key: "canvas.x".to_string(),
+                    step: None,
+                }),
+                y: None,
+                zoom: None,
+            })),
+            shapes: vec![],
+            style: DrawStyle::default(),
+            title: None,
+            view_box: ViewBox {
+                height: 100.0,
+                min_x: 0.0,
+                min_y: 0.0,
+                width: 100.0,
+            },
+        }),
+        style: SemanticStyle::default(),
+        state: StateBehaviour::default(),
+        accessibility: None,
+        visible: None,
+        tooltip: None,
+        fallback: None,
+        kept_members: KeptMembers::empty(),
+    };
+    let encoded = encode_node(&minimal);
+    assert_eq!(
+        encoded,
+        r#"{"id":"drawing-min","kind":{"$type":"Drawing","manipulation":{"x":{"stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#
+    );
+    let round_tripped = decode_node(&encoded).expect("minimal manipulation decodes");
+    assert_eq!(round_tripped, minimal);
+}
+
+#[test]
+fn drawing_manipulation_decode_policy_accepts_edge_cases_and_refuses_r1_to_r10() {
+    // Negative sensitivity (axis inversion) and degenerate-but-ordered min==max==initial are valid.
+    let valid_edge = r#"{"id":"d-ok","kind":{"$type":"Drawing","manipulation":{"x":{"initial":5,"max":5,"min":5,"sensitivity":-0.5,"stateKey":"canvas.x","step":0.25},"zoom":{"initial":1,"max":4,"min":0.25,"stateKey":"canvas.zoom"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#;
+    let decoded = decode_node(valid_edge).expect("valid edge manipulation should decode");
+    assert_eq!(encode_node(&decoded), valid_edge);
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "R1 empty manipulation",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"reset":true},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation",
+        ),
+        (
+            "R2 whitespace stateKey",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"stateKey":"  "}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.stateKey",
+        ),
+        (
+            "R2 host-reserved stateKey",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"stateKey":"host.secret"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.stateKey",
+        ),
+        (
+            "R3 non-finite min",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"min":"NaN","stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.min",
+        ),
+        (
+            "R3 non-finite initial",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"initial":"Infinity","stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.initial",
+        ),
+        (
+            "R4 inverted bounds",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"max":-10,"min":10,"stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x",
+        ),
+        (
+            "R4 initial out of bounds",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"initial":20,"max":10,"min":-10,"stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.initial",
+        ),
+        (
+            "R5 zoom non-positive min",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"zoom":{"min":0,"stateKey":"canvas.zoom"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.zoom.min",
+        ),
+        (
+            "R5 zoom non-positive max",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"zoom":{"max":-1,"stateKey":"canvas.zoom"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.zoom.max",
+        ),
+        (
+            "R5 zoom effective bounds inverted",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"zoom":{"max":0.1,"stateKey":"canvas.zoom"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.zoom",
+        ),
+        (
+            "R5 zoom initial outside effective defaults",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"zoom":{"initial":5,"stateKey":"canvas.zoom"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.zoom.initial",
+        ),
+        (
+            "R6 zero sensitivity",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"sensitivity":0,"stateKey":"canvas.x"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.sensitivity",
+        ),
+        (
+            "R6 non-positive step",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"stateKey":"canvas.x","step":0}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.x.step",
+        ),
+        (
+            "R10 duplicate stateKey",
+            r#"{"id":"d","kind":{"$type":"Drawing","manipulation":{"x":{"stateKey":"canvas.shared"},"y":{"stateKey":"canvas.shared"}},"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#,
+            "$.kind.manipulation.y.stateKey",
+        ),
+    ];
+
+    for (label, json, expected_path) in cases {
+        let err = decode_node(json).expect_err(label);
+        assert_eq!(
+            (err.code.as_str(), err.path.as_str()),
+            ("WRONG_TYPE", *expected_path),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn drawing_manipulation_validator_covers_fuaran184_through_fuaran189() {
+    use fuaran_rs::validator::{Severity, validate};
+    use fuaran_rs::wire::{
+        DrawStyle, DrawingAxisBinding, DrawingManipulation, DrawingSpec, KeptMembers, Node,
+        NodeKind, SemanticStyle, StateBehaviour, ViewBox,
+    };
+
+    let make_axis = |key: &str| DrawingAxisBinding {
+        initial: None,
+        max: None,
+        min: None,
+        sensitivity: None,
+        state_key: key.to_string(),
+        step: None,
+    };
+    let make_drawing = |vb: ViewBox, manipulation: Option<DrawingManipulation>| Node {
+        id: "draw-1".to_string(),
+        kind: NodeKind::Drawing(DrawingSpec {
+            description: None,
+            manipulation: manipulation.map(Box::new),
+            shapes: vec![],
+            style: DrawStyle::default(),
+            title: None,
+            view_box: vb,
+        }),
+        style: SemanticStyle::default(),
+        state: StateBehaviour::default(),
+        accessibility: None,
+        visible: None,
+        tooltip: None,
+        fallback: None,
+        kept_members: KeptMembers::empty(),
+    };
+    let ok_vb = ViewBox {
+        height: 100.0,
+        min_x: 0.0,
+        min_y: 0.0,
+        width: 100.0,
+    };
+
+    // Valid manipulation -> 0 findings.
+    let valid = make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: true,
+            x: Some(make_axis("canvas.x")),
+            y: Some(make_axis("canvas.y")),
+            zoom: Some(make_axis("canvas.zoom")),
+        }),
+    );
+    assert!(validate(&valid).is_empty(), "valid manipulation must pass");
+
+    // Degenerate viewBox WITHOUT manipulation -> 0 findings (FUARAN189 only fires when manipulation is Some).
+    let static_degen = make_drawing(
+        ViewBox {
+            height: 0.0,
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 0.0,
+        },
+        None,
+    );
+    assert!(validate(&static_degen).is_empty());
+
+    // FUARAN184: empty manipulation.
+    let f184 = validate(&make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: true,
+            x: None,
+            y: None,
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f184.len(), 1);
+    assert_eq!(
+        (f184[0].code, f184[0].severity),
+        ("FUARAN184", Severity::Error)
+    );
+
+    // FUARAN185: blank and host-reserved stateKey.
+    let f185 = validate(&make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(make_axis("   ")),
+            y: Some(make_axis("host.blocked")),
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f185.len(), 2);
+    assert!(
+        f185.iter()
+            .all(|f| f.code == "FUARAN185" && f.severity == Severity::Error)
+    );
+
+    // FUARAN186: inverted bounds + zoom non-positive min + initial out of bounds.
+    let mut bad_x = make_axis("canvas.x");
+    bad_x.min = Some(10.0);
+    bad_x.max = Some(-10.0);
+    let mut bad_zoom = make_axis("canvas.zoom");
+    bad_zoom.min = Some(0.0);
+    let mut bad_y = make_axis("canvas.y");
+    bad_y.min = Some(-1.0);
+    bad_y.max = Some(1.0);
+    bad_y.initial = Some(2.0);
+    let f186 = validate(&make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(bad_x),
+            y: Some(bad_y),
+            zoom: Some(bad_zoom),
+        }),
+    ));
+    assert_eq!(f186.len(), 3);
+    assert!(
+        f186.iter()
+            .all(|f| f.code == "FUARAN186" && f.severity == Severity::Error)
+    );
+
+    // FUARAN187: zero sensitivity and non-positive step.
+    let mut bad_params = make_axis("canvas.x");
+    bad_params.sensitivity = Some(0.0);
+    bad_params.step = Some(-0.5);
+    let f187 = validate(&make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(bad_params),
+            y: None,
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f187.len(), 2);
+    assert!(
+        f187.iter()
+            .all(|f| f.code == "FUARAN187" && f.severity == Severity::Error)
+    );
+
+    // FUARAN188: duplicate stateKey across channels.
+    let f188 = validate(&make_drawing(
+        ok_vb.clone(),
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(make_axis("canvas.shared")),
+            y: Some(make_axis("canvas.shared")),
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f188.len(), 1);
+    assert_eq!(
+        (f188[0].code, f188[0].severity),
+        ("FUARAN188", Severity::Error)
+    );
+
+    // FUARAN189: degenerate viewBox with manipulation.
+    let f189 = validate(&make_drawing(
+        ViewBox {
+            height: 0.0,
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 100.0,
+        },
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(make_axis("canvas.x")),
+            y: None,
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f189.len(), 1);
+    assert_eq!(
+        (f189[0].code, f189[0].severity),
+        ("FUARAN189", Severity::Error)
+    );
+}
+
+#[test]
+fn drawing_manipulation_ssr_degrades_inert_byte_identically() {
+    use fuaran_rs::render::{BindingSources, render_to_html};
+    use fuaran_rs::wire::NodeKind;
+
+    let corpus = common::corpus_root();
+    let raw = read_fixture(&corpus, "nodes/drawing-manipulation.json");
+    let interactive = decode_node(&raw).expect("drawing-manipulation.json decodes");
+
+    let mut plain = interactive.clone();
+    if let NodeKind::Drawing(ref mut spec) = plain.kind {
+        spec.manipulation = None;
+    } else {
+        panic!("expected Drawing node");
+    }
+
+    let sources = BindingSources::default();
+    let interactive_html = render_to_html(&interactive, &sources);
+    let plain_html = render_to_html(&plain, &sources);
+
+    assert_eq!(
+        interactive_html, plain_html,
+        "SSR HTML for a Drawing with manipulation must be byte-identical to one without"
+    );
+    assert!(
+        !interactive_html.contains("tabindex"),
+        "zero fake tabindex on inert SSR"
+    );
+    assert!(
+        !interactive_html.contains("role=\"group\""),
+        "zero fake interactive role on inert SSR"
+    );
+    assert!(
+        !interactive_html.contains("fuaran-drawing-interactive")
+            && !interactive_html.contains("fuaran-drawing-surface"),
+        "zero interactive wrapper classes on inert SSR"
+    );
+    assert!(
+        !interactive_html.contains("data-fuaran-manipulation")
+            && !interactive_html.contains("data-state-key"),
+        "zero manipulation data-* attributes on inert SSR"
+    );
+    for key in [
+        "canvas.x",
+        "canvas.y",
+        "canvas.panX",
+        "canvas.panY",
+        "canvas.zoom",
+    ] {
+        assert!(
+            !interactive_html.contains(key),
+            "inert SSR must never disclose manipulation state key '{key}'"
+        );
+    }
 }

@@ -2537,6 +2537,12 @@ fn drawing_svg(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
     )
 }
 
+/// Static/SSR rendering of a `Drawing` node.
+///
+/// Phase 3076 inert degradation contract: `spec.manipulation` is deliberately
+/// NOT emitted into static HTML/SVG — the emitted markup is byte-identical to
+/// a non-interactive `Drawing`, with zero `tabindex`, zero interactive wrapper
+/// `role`, and zero `data-*` state-key disclosure.
 fn render_drawing(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
     format!("<div>{}</div>", drawing_svg(ctx, spec))
 }

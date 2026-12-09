@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:cc3c94f07393da30
+/* fuaran-vocabulary-fingerprint: fv1:4fd8ef5c259c1597
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -1642,6 +1642,34 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* ── interactive drawing surface (Phase 3076) ─────────────────── */
+/* Touch-action: none applies strictly to interactive drawing surfaces so
+   static drawings keep default page scrolling. Direct 1:1 updates without
+   forced transitions keep drag/nudge response crisp and compliant with
+   prefers-reduced-motion. */
+.fuaran-drawing-interactive {
+  display: block;
+  position: relative;
+}
+
+.fuaran-drawing-surface {
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  border-radius: var(--fuaran-radius-sm, 4px);
+}
+
+.fuaran-drawing-surface--dragging {
+  cursor: grabbing;
+}
+
+.fuaran-drawing-surface:focus-visible {
+  outline: 2px solid var(--fuaran-focus-ring-color, #93c5fd);
+  outline-offset: 2px;
 }
 
 /* ── pill (grid-cell-tone-bearing) ────────────────────────────── */

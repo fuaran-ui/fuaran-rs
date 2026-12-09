@@ -3849,6 +3849,168 @@ pub(super) fn decode_style_or_default(path: &str, fields: &Fields) -> DResult<Dr
     )
 }
 
+/// Policy check on `Drawing.manipulation` (Phase 3076, charter §3.1 R1–R6 and
+/// R10): at least one channel must be declared, every channel `stateKey` must
+/// be non-empty, outside the host-reserved `host.` prefix, and unique across
+/// channels, every numeric parameter must be finite, `sensitivity` must be
+/// non-zero, `step` must be strictly positive, bounds must be ordered (and
+/// strictly positive against the `[0.25, 4.0]` defaults for `zoom`), and any
+/// explicit `initial` must lie within effective `[min, max]`.
+pub(super) fn check_drawing_manipulation(
+    path: &str,
+    _fields: &Fields,
+    m: &DrawingManipulation,
+) -> DResult<()> {
+    let channels: [(&str, Option<&DrawingAxisBinding>); 5] = [
+        ("x", m.x.as_ref()),
+        ("y", m.y.as_ref()),
+        ("panX", m.pan_x.as_ref()),
+        ("panY", m.pan_y.as_ref()),
+        ("zoom", m.zoom.as_ref()),
+    ];
+
+    let mut declared_count = 0usize;
+    for (channel, binding) in channels {
+        let Some(b) = binding else {
+            continue;
+        };
+        declared_count += 1;
+        let axis_path = format!("{path}.{channel}");
+        let is_zoom = channel == "zoom";
+
+        if b.state_key.trim().is_empty() {
+            return Err(wrong_type(
+                &format!("{axis_path}.stateKey"),
+                "a non-empty stateKey string",
+            ));
+        }
+        if b.state_key
+            .starts_with(crate::render::HOST_RESERVED_STATE_PREFIX)
+        {
+            return Err(wrong_type(
+                &format!("{axis_path}.stateKey"),
+                "a stateKey outside the host-reserved 'host.' prefix",
+            ));
+        }
+
+        for (field_name, value) in [
+            ("initial", b.initial),
+            ("min", b.min),
+            ("max", b.max),
+            ("sensitivity", b.sensitivity),
+            ("step", b.step),
+        ] {
+            if let Some(v) = value
+                && !v.is_finite()
+            {
+                return Err(wrong_type(
+                    &format!("{axis_path}.{field_name}"),
+                    "a finite JSON number (NaN and Infinity are not valid manipulation parameters)",
+                ));
+            }
+        }
+
+        if let Some(s) = b.sensitivity
+            && s == 0.0
+        {
+            return Err(wrong_type(
+                &format!("{axis_path}.sensitivity"),
+                "a finite non-zero sensitivity factor",
+            ));
+        }
+        if let Some(st) = b.step
+            && st <= 0.0
+        {
+            return Err(wrong_type(
+                &format!("{axis_path}.step"),
+                "a finite strictly-positive step (> 0)",
+            ));
+        }
+
+        if is_zoom {
+            if let Some(lo) = b.min
+                && lo <= 0.0
+            {
+                return Err(wrong_type(
+                    &format!("{axis_path}.min"),
+                    "a strictly-positive zoom minimum (> 0)",
+                ));
+            }
+            if let Some(hi) = b.max
+                && hi <= 0.0
+            {
+                return Err(wrong_type(
+                    &format!("{axis_path}.max"),
+                    "a strictly-positive zoom maximum (> 0)",
+                ));
+            }
+            let eff_min = b.min.unwrap_or(0.25);
+            let eff_max = b.max.unwrap_or(4.0);
+            if eff_min > eff_max {
+                return Err(wrong_type(
+                    &axis_path,
+                    &format!(
+                        "ordered effective zoom bounds (min <= max; defaults are [0.25, 4.0], got [{eff_min}, {eff_max}])"
+                    ),
+                ));
+            }
+            if let Some(init) = b.initial
+                && (init < eff_min || init > eff_max)
+            {
+                return Err(wrong_type(
+                    &format!("{axis_path}.initial"),
+                    &format!("a zoom initial value inside effective bounds [{eff_min}, {eff_max}]"),
+                ));
+            }
+        } else {
+            if let (Some(lo), Some(hi)) = (b.min, b.max)
+                && lo > hi
+            {
+                return Err(wrong_type(
+                    &axis_path,
+                    &format!("ordered bounds (min <= max; got [{lo}, {hi}])"),
+                ));
+            }
+            if let Some(init) = b.initial {
+                let below_min = b.min.is_some_and(|lo| init < lo);
+                let above_max = b.max.is_some_and(|hi| init > hi);
+                if below_min || above_max {
+                    return Err(wrong_type(
+                        &format!("{axis_path}.initial"),
+                        "an initial value within declared [min, max] bounds",
+                    ));
+                }
+            }
+        }
+    }
+
+    if declared_count == 0 {
+        return Err(wrong_type(
+            path,
+            "at least one manipulation channel ('x', 'y', 'panX', 'panY', or 'zoom') — an empty manipulation object is rejected",
+        ));
+    }
+
+    let mut seen: Vec<(&str, &str)> = Vec::with_capacity(declared_count);
+    for (channel, binding) in channels {
+        let Some(b) = binding else {
+            continue;
+        };
+        if let Some((_, first)) = seen.iter().find(|(k, _)| *k == b.state_key.as_str()) {
+            return Err(wrong_type(
+                &format!("{path}.{channel}.stateKey"),
+                &format!(
+                    "a unique stateKey across manipulation channels ('{}' is already bound by '{first}')",
+                    b.state_key
+                ),
+            ));
+        }
+        seen.push((b.state_key.as_str(), channel));
+    }
+
+    Ok(())
+}
+
 /// `TextSource.Bound.binding` — read untyped: the bound value is rendered as
 /// text whatever it carries.
 pub(super) fn decode_text_bound(path: &str, fields: &Fields) -> DResult<Box<Binding>> {

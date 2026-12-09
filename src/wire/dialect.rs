@@ -140,6 +140,12 @@ pub(super) const FIELDS: &[FieldEntry] = &[
          the member is a plain list; spelled with NodeId",
     ),
     (
+        "Drawing",
+        "manipulation",
+        &[("manipulation", "Option<Box<DrawingManipulation>>")],
+        "boxed to keep NodeKind small: DrawingManipulation holds five optional axis bindings",
+    ),
+    (
         "FragmentRef",
         "args",
         &[("args", "Vec<(String, FragmentArg)>")],
@@ -1605,6 +1611,17 @@ unrecognised `$type` is `UNKNOWN_DU_CASE` at decode."#,
 escape hatch). An unrecognised `$type` is `UNKNOWN_DU_CASE` at decode."#,
     ),
     (
+        "DrawingAxisBinding",
+        r#"One 2D manipulation channel on a `Drawing` bound to a reactive state key
+(Phase 3076). All optional numeric limits omit cleanly when `None`."#,
+    ),
+    (
+        "DrawingManipulation",
+        r#"Declarative 2D surface manipulation capability (`x`, `y`, `panX`, `panY`,
+`zoom`, and optional `reset`) bound to reactive numeric state keys on a
+`Drawing` (Phase 3076)."#,
+    ),
+    (
         "DrawingSpec",
         r#"A bounded, typed vector-graphics primitive (`DisplayKind.Drawing`). Geometry
 is static numbers — a resolved artefact; only `DrawStyle` carries `Binding`s."#,
@@ -2411,6 +2428,12 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "check_switch",
         Check::Post,
         "a positive auto-advance interval",
+    ),
+    (
+        "DrawingManipulation",
+        "check_drawing_manipulation",
+        Check::Post,
+        "at least one active channel, valid non-reserved unique state keys, finite ordered bounds (strictly positive for zoom), non-zero sensitivity, and strictly positive step (Phase 3076)",
     ),
 ];
 

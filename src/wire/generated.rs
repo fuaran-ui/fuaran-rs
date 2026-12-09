@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "85f110c35a5f4085ce7fcf602e704e6179c21a4e7302e43332229e0a379d1548";
+pub const IDL_SHA256: &str = "c7418611785f4c0aa3a411c89934c1ad503c627178ffe7fb0777903005a0b35c";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -686,6 +686,7 @@ pub struct DisclosureSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingSpec {
     pub description: Option<TextSource>,
+    pub manipulation: Option<Box<DrawingManipulation>>,
     pub shapes: Vec<Shape>,
     pub style: DrawStyle,
     pub title: Option<TextSource>,
@@ -1278,6 +1279,31 @@ pub struct DrawStyle {
     /// legitimate PRESENT value and a different wire shape from `None` — never
     /// collapse the two.
     pub tip: Option<TextSource>,
+}
+
+/// One 2D manipulation channel on a `Drawing` bound to a reactive state key
+/// (Phase 3076). All optional numeric limits omit cleanly when `None`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingAxisBinding {
+    pub initial: Option<f64>,
+    pub max: Option<f64>,
+    pub min: Option<f64>,
+    pub sensitivity: Option<f64>,
+    pub state_key: String,
+    pub step: Option<f64>,
+}
+
+/// Declarative 2D surface manipulation capability (`x`, `y`, `panX`, `panY`,
+/// `zoom`, and optional `reset`) bound to reactive numeric state keys on a
+/// `Drawing` (Phase 3076).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingManipulation {
+    pub pan_x: Option<DrawingAxisBinding>,
+    pub pan_y: Option<DrawingAxisBinding>,
+    pub reset: bool,
+    pub x: Option<DrawingAxisBinding>,
+    pub y: Option<DrawingAxisBinding>,
+    pub zoom: Option<DrawingAxisBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2593,6 +2619,7 @@ pub(crate) mod defaults {
     pub(crate) const AFFORDANCE_NEVER_CONTROLLABLE: bool = false;
     pub(crate) const COLUMN_ERASED_FORMAT: CellFormat = CellFormat::None;
     pub(crate) const COLUMN_ERASED_WIDTH: ColumnWidth = ColumnWidth::Auto;
+    pub(crate) const DRAWING_MANIPULATION_RESET: bool = false;
     pub(crate) const FORM_FIELD_REQUIRED: bool = false;
     pub(crate) const METRIC_COMPARISON_FORMAT: CellFormat = CellFormat::None;
     pub(crate) const METRIC_COMPARISON_POLARITY: TrendPolarity = TrendPolarity::HigherIsBetter;
@@ -2848,10 +2875,13 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn drawing_spec(v: &DrawingSpec) -> String {
-        let DrawingSpec { description: m_description, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box } = v;
+        let DrawingSpec { description: m_description, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box } = v;
         let mut f: Vec<Field> = vec![];
         if let Some(x) = m_description {
             f.push(field("description", text_source(x)));
+        }
+        if let Some(x) = m_manipulation {
+            f.push(field("manipulation", drawing_manipulation(x)));
         }
         f.push(field("shapes", enc_list(m_shapes, shape)));
         f.push(field("style", draw_style(m_style)));
@@ -3543,6 +3573,52 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_tip {
             f.push(field("tip", text_source(x)));
+        }
+        obj(f)
+    }
+
+    pub(in super::super) fn drawing_axis_binding(v: &DrawingAxisBinding) -> String {
+        let DrawingAxisBinding { initial: m_initial, max: m_max, min: m_min, sensitivity: m_sensitivity, state_key: m_state_key, step: m_step } = v;
+        let mut f: Vec<Field> = vec![];
+        if let Some(x) = m_initial {
+            f.push(field("initial", num(*x)));
+        }
+        if let Some(x) = m_max {
+            f.push(field("max", num(*x)));
+        }
+        if let Some(x) = m_min {
+            f.push(field("min", num(*x)));
+        }
+        if let Some(x) = m_sensitivity {
+            f.push(field("sensitivity", num(*x)));
+        }
+        f.push(field("stateKey", s(m_state_key)));
+        if let Some(x) = m_step {
+            f.push(field("step", num(*x)));
+        }
+        obj(f)
+    }
+
+    pub(in super::super) fn drawing_manipulation(v: &DrawingManipulation) -> String {
+        let DrawingManipulation { pan_x: m_pan_x, pan_y: m_pan_y, reset: m_reset, x: m_x, y: m_y, zoom: m_zoom } = v;
+        let mut f: Vec<Field> = vec![];
+        if let Some(x) = m_pan_x {
+            f.push(field("panX", drawing_axis_binding(x)));
+        }
+        if let Some(x) = m_pan_y {
+            f.push(field("panY", drawing_axis_binding(x)));
+        }
+        if *m_reset != defaults::DRAWING_MANIPULATION_RESET {
+            f.push(field("reset", boolean(*m_reset)));
+        }
+        if let Some(x) = m_x {
+            f.push(field("x", drawing_axis_binding(x)));
+        }
+        if let Some(x) = m_y {
+            f.push(field("y", drawing_axis_binding(x)));
+        }
+        if let Some(x) = m_zoom {
+            f.push(field("zoom", drawing_axis_binding(x)));
         }
         obj(f)
     }
@@ -4652,11 +4728,12 @@ pub(super) mod gen_decode {
     pub(in super::super) fn decode_drawing_spec(path: &str, j: &JVal) -> DResult<DrawingSpec> {
         let fields = as_obj(path, j)?;
         let m_description = field_opt(path, fields, "description", &[], decode_text_source)?;
+        let m_manipulation = field_opt(path, fields, "manipulation", &[], |p, j| (decode_drawing_manipulation)(p, j).map(Box::new))?;
         let m_shapes = field_req(path, fields, "shapes", &[], "Drawing.shapes: list of Shape", |p, j| dec_list(p, j, decode_shape))?;
         let m_style = field_req(path, fields, "style", &[], "Drawing.style: DrawStyle", decode_draw_style)?;
         let m_title = field_opt(path, fields, "title", &[], decode_text_source)?;
         let m_view_box = field_req(path, fields, "viewBox", &[], "Drawing.viewBox: ViewBox", decode_view_box)?;
-        Ok(DrawingSpec { description: m_description, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box })
+        Ok(DrawingSpec { description: m_description, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box })
     }
 
     pub(in super::super) fn decode_embed_spec(path: &str, j: &JVal) -> DResult<EmbedSpec> {
@@ -5322,6 +5399,30 @@ pub(super) mod gen_decode {
         let m_text_anchor = field_opt(path, fields, "textAnchor", &[], decode_text_anchor)?;
         let m_tip = field_opt(path, fields, "tip", &[], decode_text_source)?;
         Ok(DrawStyle { emphasis: m_emphasis, fill: m_fill, font_family: m_font_family, font_size: m_font_size, mark_id: m_mark_id, opacity: m_opacity, rotation: m_rotation, stroke: m_stroke, stroke_width: m_stroke_width, text_anchor: m_text_anchor, tip: m_tip })
+    }
+
+    pub(in super::super) fn decode_drawing_axis_binding(path: &str, j: &JVal) -> DResult<DrawingAxisBinding> {
+        let fields = as_obj(path, j)?;
+        let m_initial = field_opt(path, fields, "initial", &[], as_float)?;
+        let m_max = field_opt(path, fields, "max", &[], as_float)?;
+        let m_min = field_opt(path, fields, "min", &[], as_float)?;
+        let m_sensitivity = field_opt(path, fields, "sensitivity", &[], as_float)?;
+        let m_state_key = field_req(path, fields, "stateKey", &[], "DrawingAxisBinding.stateKey: string", dec_string)?;
+        let m_step = field_opt(path, fields, "step", &[], as_float)?;
+        Ok(DrawingAxisBinding { initial: m_initial, max: m_max, min: m_min, sensitivity: m_sensitivity, state_key: m_state_key, step: m_step })
+    }
+
+    pub(in super::super) fn decode_drawing_manipulation(path: &str, j: &JVal) -> DResult<DrawingManipulation> {
+        let fields = as_obj(path, j)?;
+        let m_pan_x = field_opt(path, fields, "panX", &[], decode_drawing_axis_binding)?;
+        let m_pan_y = field_opt(path, fields, "panY", &[], decode_drawing_axis_binding)?;
+        let m_reset = field_or(path, fields, "reset", &[], defaults::DRAWING_MANIPULATION_RESET, as_bool)?;
+        let m_x = field_opt(path, fields, "x", &[], decode_drawing_axis_binding)?;
+        let m_y = field_opt(path, fields, "y", &[], decode_drawing_axis_binding)?;
+        let m_zoom = field_opt(path, fields, "zoom", &[], decode_drawing_axis_binding)?;
+        let v = DrawingManipulation { pan_x: m_pan_x, pan_y: m_pan_y, reset: m_reset, x: m_x, y: m_y, zoom: m_zoom };
+        check_drawing_manipulation(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_effect_class(path: &str, j: &JVal) -> DResult<EffectClass> {
@@ -7083,6 +7184,18 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawStyle.strokeWidth",
     "DrawStyle.textAnchor",
     "DrawStyle.tip",
+    "DrawingAxisBinding.initial",
+    "DrawingAxisBinding.max",
+    "DrawingAxisBinding.min",
+    "DrawingAxisBinding.sensitivity",
+    "DrawingAxisBinding.stateKey",
+    "DrawingAxisBinding.step",
+    "DrawingManipulation.panX",
+    "DrawingManipulation.panY",
+    "DrawingManipulation.reset",
+    "DrawingManipulation.x",
+    "DrawingManipulation.y",
+    "DrawingManipulation.zoom",
     "EffectClass.determinism",
     "EffectClass.hostEffect",
     "FieldRule.compare",
@@ -7316,6 +7429,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Disclosure.open",
     "Kind.Drawing",
     "Kind.Drawing.description",
+    "Kind.Drawing.manipulation",
     "Kind.Drawing.shapes",
     "Kind.Drawing.style",
     "Kind.Drawing.title",
@@ -7720,6 +7834,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Disclosure", "heading", false),
     ("Disclosure", "open", true),
     ("Drawing", "description", false),
+    ("Drawing", "manipulation", false),
     ("Drawing", "shapes", false),
     ("Drawing", "style", false),
     ("Drawing", "title", false),

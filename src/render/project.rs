@@ -406,6 +406,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             style: spec.style.clone(),
             title: map_opt_text(sources, &spec.title),
             description: map_opt_text(sources, &spec.description),
+            manipulation: spec.manipulation.clone(),
         }),
         // ── Input (map labels / prompts) ─────────────────────────────────────
         NodeKind::Form(spec) => NodeKind::Form(FormSpec {

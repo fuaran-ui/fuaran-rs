@@ -35,6 +35,12 @@
 //! | `FUARAN108` | Error | a `Media` node with an empty literal label — a transport has no decorative case (Phase 1076) |
 //! | `FUARAN084` | Warning / Error | `Binding.Computed` — host-only, erases on the wire (Error in orchestrated runs) |
 //! | `FUARAN175` | Warning | a member the node's JSON carried that its shape does not declare: kept on re-encode and never read (WIRE_FORMAT 15.8; Phase 2883), one finding per kept member |
+//! | `FUARAN184` | Error | `Drawing.manipulation` present with all five channels (`x`, `y`, `panX`, `panY`, `zoom`) absent (Phase 3076) |
+//! | `FUARAN185` | Error | `Drawing.manipulation` channel `stateKey` empty/whitespace or starting with `"host."` (Phase 3076) |
+//! | `FUARAN186` | Error | `Drawing.manipulation` channel bounds non-finite, inverted, non-positive for `zoom`, or excluding `initial` (Phase 3076) |
+//! | `FUARAN187` | Error | `Drawing.manipulation` channel `sensitivity` non-finite/zero or `step` non-finite/non-positive (Phase 3076) |
+//! | `FUARAN188` | Error | two or more channels in `Drawing.manipulation` bind the same `stateKey` (Phase 3076) |
+//! | `FUARAN189` | Error | `Drawing` declares `manipulation` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3076) |
 
 use std::collections::HashSet;
 
@@ -451,6 +457,7 @@ impl Walker {
                 self.check_binding(id, &s.source);
                 self.check_chart(id, s);
             }
+            NodeKind::Drawing(s) => self.check_drawing(id, s),
             NodeKind::Map(s) => self.check_binding(id, &s.source),
             NodeKind::Stepper(s) => self.check_binding(id, &s.active_step),
             NodeKind::FileUpload(s) => {
@@ -512,7 +519,6 @@ impl Walker {
             | NodeKind::ErrorBoundary(_)
             | NodeKind::FragmentDecl(_)
             | NodeKind::FragmentRef(_)
-            | NodeKind::Drawing(_)
             | NodeKind::Mount(_) => {}
         }
     }
@@ -618,6 +624,268 @@ impl Walker {
                 }
                 self.check_binding(id, value);
             }
+        }
+    }
+
+    /// FUARAN184–FUARAN189 (Phase 3076) — pre-emit validation for
+    /// `DrawingSpec.manipulation` (R1–R6, R10, and degenerate `viewBox`).
+    fn check_drawing(&mut self, id: &str, spec: &crate::wire::DrawingSpec) {
+        let Some(m) = &spec.manipulation else {
+            return;
+        };
+
+        let vb = &spec.view_box;
+        if !vb.min_x.is_finite()
+            || !vb.min_y.is_finite()
+            || !vb.width.is_finite()
+            || !vb.height.is_finite()
+            || vb.width <= 0.0
+            || vb.height <= 0.0
+        {
+            self.push(
+                Severity::Error,
+                "FUARAN189",
+                id,
+                format!(
+                    "drawing '{id}' declares manipulation over a degenerate viewBox (width={}, height={}) — coordinate inversion requires a finite viewBox with strictly positive width and height (Phase 3076)",
+                    vb.width, vb.height
+                ),
+            );
+        }
+
+        let channels: [(&str, Option<&crate::wire::DrawingAxisBinding>); 5] = [
+            ("x", m.x.as_ref()),
+            ("y", m.y.as_ref()),
+            ("panX", m.pan_x.as_ref()),
+            ("panY", m.pan_y.as_ref()),
+            ("zoom", m.zoom.as_ref()),
+        ];
+
+        let active: Vec<(&str, &crate::wire::DrawingAxisBinding)> = channels
+            .into_iter()
+            .filter_map(|(name, opt)| opt.map(|b| (name, b)))
+            .collect();
+
+        if active.is_empty() {
+            self.push(
+                Severity::Error,
+                "FUARAN184",
+                id,
+                format!(
+                    "drawing '{id}' declares manipulation with no active channels (x, y, panX, panY and zoom are all absent) — declare at least one channel or omit manipulation (Phase 3076)"
+                ),
+            );
+            return;
+        }
+
+        let mut seen_keys: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (channel, b) in active {
+            self.check_drawing_axis(id, channel, b, &mut seen_keys);
+        }
+
+        for (key, dup_channels) in seen_keys {
+            if dup_channels.len() > 1 {
+                self.push(
+                    Severity::Error,
+                    "FUARAN188",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation binds stateKey '{key}' on multiple channels ({}) — each manipulation channel on a drawing must target a distinct state key (Phase 3076)",
+                        dup_channels.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+
+    fn check_drawing_axis<'a>(
+        &mut self,
+        id: &str,
+        channel: &'a str,
+        b: &'a crate::wire::DrawingAxisBinding,
+        seen_keys: &mut Vec<(&'a str, Vec<&'a str>)>,
+    ) {
+        let key = b.state_key.as_str();
+        if key.trim().is_empty() {
+            self.push(
+                Severity::Error,
+                "FUARAN185",
+                id,
+                format!(
+                    "drawing '{id}' manipulation.{channel} has invalid stateKey '{key}': stateKey must be non-empty — supply a non-empty state key outside the host-reserved 'host.' prefix (Phase 3076)"
+                ),
+            );
+        } else if key.starts_with(crate::render::HOST_RESERVED_STATE_PREFIX) {
+            self.push(
+                Severity::Error,
+                "FUARAN185",
+                id,
+                format!(
+                    "drawing '{id}' manipulation.{channel} has invalid stateKey '{key}': stateKey must not start with 'host.' — supply a non-empty state key outside the host-reserved 'host.' prefix (Phase 3076)"
+                ),
+            );
+        } else if let Some((_, list)) = seen_keys.iter_mut().find(|(k, _)| *k == key) {
+            list.push(channel);
+        } else {
+            seen_keys.push((key, vec![channel]));
+        }
+
+        let mut check_finite_bound = |field_name: &str, v: Option<f64>| -> bool {
+            if let Some(x) = v
+                && !x.is_finite()
+            {
+                self.push(
+                    Severity::Error,
+                    "FUARAN186",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation.{channel} has invalid bounds: {field_name} must be a finite number — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                    ),
+                );
+                return false;
+            }
+            true
+        };
+
+        let min_finite = check_finite_bound("min", b.min);
+        let max_finite = check_finite_bound("max", b.max);
+        let init_finite = check_finite_bound("initial", b.initial);
+
+        if channel == "zoom" {
+            let min_pos_ok = match b.min {
+                Some(lo) if min_finite && lo <= 0.0 => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: zoom min ({lo}) must be strictly positive — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                    false
+                }
+                _ => true,
+            };
+            let max_pos_ok = match b.max {
+                Some(hi) if max_finite && hi <= 0.0 => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: zoom max ({hi}) must be strictly positive — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                    false
+                }
+                _ => true,
+            };
+            if min_finite && max_finite && min_pos_ok && max_pos_ok {
+                let eff_min = b.min.unwrap_or(0.25);
+                let eff_max = b.max.unwrap_or(4.0);
+                if eff_min > eff_max {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: effective zoom bounds [{eff_min}, {eff_max}] have min > max — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                } else if let Some(init) = b.initial
+                    && init_finite
+                    && (init < eff_min || init > eff_max)
+                {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: initial ({init}) lies outside effective zoom bounds [{eff_min}, {eff_max}] — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                }
+            }
+        } else {
+            let order_ok = match (b.min, b.max) {
+                (Some(lo), Some(hi)) if min_finite && max_finite && lo > hi => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: min ({lo}) is greater than max ({hi}) — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                    false
+                }
+                _ => true,
+            };
+            if order_ok
+                && init_finite
+                && let Some(init) = b.initial
+            {
+                let below_min = b.min.is_some_and(|lo| min_finite && init < lo);
+                let above_max = b.max.is_some_and(|hi| max_finite && init > hi);
+                if below_min || above_max {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN186",
+                        id,
+                        format!(
+                            "drawing '{id}' manipulation.{channel} has invalid bounds: initial ({init}) lies outside declared bounds — supply finite ordered bounds (strictly positive for zoom) containing any explicit initial value (Phase 3076)"
+                        ),
+                    );
+                }
+            }
+        }
+
+        match b.sensitivity {
+            Some(s) if !s.is_finite() => {
+                self.push(
+                    Severity::Error,
+                    "FUARAN187",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation.{channel} has invalid parameter: sensitivity must be a finite non-zero number — sensitivity must be finite and non-zero, and step must be finite and strictly positive (Phase 3076)"
+                    ),
+                );
+            }
+            Some(0.0) => {
+                self.push(
+                    Severity::Error,
+                    "FUARAN187",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation.{channel} has invalid parameter: sensitivity must be non-zero — sensitivity must be finite and non-zero, and step must be finite and strictly positive (Phase 3076)"
+                    ),
+                );
+            }
+            _ => {}
+        }
+
+        match b.step {
+            Some(st) if !st.is_finite() => {
+                self.push(
+                    Severity::Error,
+                    "FUARAN187",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation.{channel} has invalid parameter: step must be a finite strictly positive number — sensitivity must be finite and non-zero, and step must be finite and strictly positive (Phase 3076)"
+                    ),
+                );
+            }
+            Some(st) if st <= 0.0 => {
+                self.push(
+                    Severity::Error,
+                    "FUARAN187",
+                    id,
+                    format!(
+                        "drawing '{id}' manipulation.{channel} has invalid parameter: step ({st}) must be strictly positive — sensitivity must be finite and non-zero, and step must be finite and strictly positive (Phase 3076)"
+                    ),
+                );
+            }
+            _ => {}
         }
     }
 
