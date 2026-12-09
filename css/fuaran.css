@@ -1644,7 +1644,7 @@ body {
   height: 100%;
 }
 
-/* ── interactive drawing surface (Phase 3076) ─────────────────── */
+/* ── interactive drawing surface (pointer drag/pan/zoom) ──────────── */
 /* Touch-action: none applies strictly to interactive drawing surfaces so
    static drawings keep default page scrolling. Direct 1:1 updates without
    forced transitions keep drag/nudge response crisp and compliant with
