@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "c7418611785f4c0aa3a411c89934c1ad503c627178ffe7fb0777903005a0b35c";
+pub const IDL_SHA256: &str = "980d545575d68dbcb2a7677ee9a188ce92c3c7481ac8bbbfc39317bf123363f5";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -686,6 +686,7 @@ pub struct DisclosureSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingSpec {
     pub description: Option<TextSource>,
+    pub handles: Vec<DrawingHandle>,
     pub manipulation: Option<Box<DrawingManipulation>>,
     pub shapes: Vec<Shape>,
     pub style: DrawStyle,
@@ -1291,6 +1292,23 @@ pub struct DrawingAxisBinding {
     pub sensitivity: Option<f64>,
     pub state_key: String,
     pub step: Option<f64>,
+}
+
+/// One declarative draggable 2D control point inside a `Drawing`'s `viewBox`,
+/// binding X and/or Y coordinates and optional clamp bounds to reactive numeric
+/// state keys (Phase 3077).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingHandle {
+    pub hit_radius: Option<f64>,
+    pub id: String,
+    pub label: TextSource,
+    pub step: Option<f64>,
+    pub x: Option<f64>,
+    pub x_bounds: Option<RangePair>,
+    pub x_state_key: Option<String>,
+    pub y: Option<f64>,
+    pub y_bounds: Option<RangePair>,
+    pub y_state_key: Option<String>,
 }
 
 /// Declarative 2D surface manipulation capability (`x`, `y`, `panX`, `panY`,
@@ -2875,10 +2893,13 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn drawing_spec(v: &DrawingSpec) -> String {
-        let DrawingSpec { description: m_description, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box } = v;
+        let DrawingSpec { description: m_description, handles: m_handles, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box } = v;
         let mut f: Vec<Field> = vec![];
         if let Some(x) = m_description {
             f.push(field("description", text_source(x)));
+        }
+        if !m_handles.is_empty() {
+            f.push(field("handles", enc_list(m_handles, drawing_handle)));
         }
         if let Some(x) = m_manipulation {
             f.push(field("manipulation", drawing_manipulation(x)));
@@ -3595,6 +3616,38 @@ pub(super) mod gen_encode {
         f.push(field("stateKey", s(m_state_key)));
         if let Some(x) = m_step {
             f.push(field("step", num(*x)));
+        }
+        obj(f)
+    }
+
+    pub(in super::super) fn drawing_handle(v: &DrawingHandle) -> String {
+        let DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_state_key: m_y_state_key } = v;
+        let mut f: Vec<Field> = vec![];
+        if let Some(x) = m_hit_radius {
+            f.push(field("hitRadius", num(*x)));
+        }
+        f.push(field("id", s(m_id)));
+        f.push(field("label", text_source(m_label)));
+        if let Some(x) = m_step {
+            f.push(field("step", num(*x)));
+        }
+        if let Some(x) = m_x {
+            f.push(field("x", num(*x)));
+        }
+        if let Some(x) = m_x_bounds {
+            f.push(field("xBounds", range_pair(x)));
+        }
+        if let Some(x) = m_x_state_key {
+            f.push(field("xStateKey", s(x)));
+        }
+        if let Some(x) = m_y {
+            f.push(field("y", num(*x)));
+        }
+        if let Some(x) = m_y_bounds {
+            f.push(field("yBounds", range_pair(x)));
+        }
+        if let Some(x) = m_y_state_key {
+            f.push(field("yStateKey", s(x)));
         }
         obj(f)
     }
@@ -4727,13 +4780,17 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_drawing_spec(path: &str, j: &JVal) -> DResult<DrawingSpec> {
         let fields = as_obj(path, j)?;
+        check_drawing_handles_ceiling(path, fields)?;
         let m_description = field_opt(path, fields, "description", &[], decode_text_source)?;
+        let m_handles = field_or(path, fields, "handles", &[], Vec::new(), |p, j| dec_list(p, j, decode_drawing_handle))?;
         let m_manipulation = field_opt(path, fields, "manipulation", &[], |p, j| (decode_drawing_manipulation)(p, j).map(Box::new))?;
         let m_shapes = field_req(path, fields, "shapes", &[], "Drawing.shapes: list of Shape", |p, j| dec_list(p, j, decode_shape))?;
         let m_style = field_req(path, fields, "style", &[], "Drawing.style: DrawStyle", decode_draw_style)?;
         let m_title = field_opt(path, fields, "title", &[], decode_text_source)?;
         let m_view_box = field_req(path, fields, "viewBox", &[], "Drawing.viewBox: ViewBox", decode_view_box)?;
-        Ok(DrawingSpec { description: m_description, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box })
+        let v = DrawingSpec { description: m_description, handles: m_handles, manipulation: m_manipulation, shapes: m_shapes, style: m_style, title: m_title, view_box: m_view_box };
+        check_drawing_spec(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_embed_spec(path: &str, j: &JVal) -> DResult<EmbedSpec> {
@@ -5410,6 +5467,23 @@ pub(super) mod gen_decode {
         let m_state_key = field_req(path, fields, "stateKey", &[], "DrawingAxisBinding.stateKey: string", dec_string)?;
         let m_step = field_opt(path, fields, "step", &[], as_float)?;
         Ok(DrawingAxisBinding { initial: m_initial, max: m_max, min: m_min, sensitivity: m_sensitivity, state_key: m_state_key, step: m_step })
+    }
+
+    pub(in super::super) fn decode_drawing_handle(path: &str, j: &JVal) -> DResult<DrawingHandle> {
+        let fields = as_obj(path, j)?;
+        let m_hit_radius = field_opt(path, fields, "hitRadius", &[], as_float)?;
+        let m_id = field_req(path, fields, "id", &[], "DrawingHandle.id: string", dec_string)?;
+        let m_label = field_req(path, fields, "label", &[], "DrawingHandle.label: TextSource", decode_text_source)?;
+        let m_step = field_opt(path, fields, "step", &[], as_float)?;
+        let m_x = field_opt(path, fields, "x", &[], as_float)?;
+        let m_x_bounds = field_opt(path, fields, "xBounds", &[], decode_range_pair)?;
+        let m_x_state_key = field_opt(path, fields, "xStateKey", &[], dec_string)?;
+        let m_y = field_opt(path, fields, "y", &[], as_float)?;
+        let m_y_bounds = field_opt(path, fields, "yBounds", &[], decode_range_pair)?;
+        let m_y_state_key = field_opt(path, fields, "yStateKey", &[], dec_string)?;
+        let v = DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_state_key: m_y_state_key };
+        check_drawing_handle(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_drawing_manipulation(path: &str, j: &JVal) -> DResult<DrawingManipulation> {
@@ -7190,6 +7264,16 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawingAxisBinding.sensitivity",
     "DrawingAxisBinding.stateKey",
     "DrawingAxisBinding.step",
+    "DrawingHandle.hitRadius",
+    "DrawingHandle.id",
+    "DrawingHandle.label",
+    "DrawingHandle.step",
+    "DrawingHandle.x",
+    "DrawingHandle.xBounds",
+    "DrawingHandle.xStateKey",
+    "DrawingHandle.y",
+    "DrawingHandle.yBounds",
+    "DrawingHandle.yStateKey",
     "DrawingManipulation.panX",
     "DrawingManipulation.panY",
     "DrawingManipulation.reset",
@@ -7429,6 +7513,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Disclosure.open",
     "Kind.Drawing",
     "Kind.Drawing.description",
+    "Kind.Drawing.handles",
     "Kind.Drawing.manipulation",
     "Kind.Drawing.shapes",
     "Kind.Drawing.style",
@@ -7834,6 +7919,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Disclosure", "heading", false),
     ("Disclosure", "open", true),
     ("Drawing", "description", false),
+    ("Drawing", "handles", false),
     ("Drawing", "manipulation", false),
     ("Drawing", "shapes", false),
     ("Drawing", "style", false),

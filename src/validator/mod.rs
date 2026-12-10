@@ -41,6 +41,15 @@
 //! | `FUARAN187` | Error | `Drawing.manipulation` channel `sensitivity` non-finite/zero or `step` non-finite/non-positive (Phase 3076) |
 //! | `FUARAN188` | Error | two or more channels in `Drawing.manipulation` bind the same `stateKey` (Phase 3076) |
 //! | `FUARAN189` | Error | `Drawing` declares `manipulation` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3076) |
+//! | `FUARAN190` | Error | `Drawing.handles` exceeds the bounded ceiling of 64 handles (Phase 3077) |
+//! | `FUARAN191` | Error | `Drawing.handles[i].id` is empty/whitespace or duplicates another handle `id` on the same drawing (Phase 3077) |
+//! | `FUARAN192` | Error | `Drawing.handles[i].label` is an empty/whitespace `TextSource::Literal` (Phase 3077) |
+//! | `FUARAN193` | Error | `Drawing.handles[i]` omits both `xStateKey` and `yStateKey` (Phase 3077) |
+//! | `FUARAN194` | Error | `Drawing.handles[i]` has an empty/whitespace `xStateKey`/`yStateKey` or one starting with `"host."` (Phase 3077) |
+//! | `FUARAN195` | Error | `Drawing.handles[i]` has non-finite coordinates/bounds, inverted `xBounds`/`yBounds`, or an explicit coordinate outside its bounds (Phase 3077) |
+//! | `FUARAN196` | Error | `Drawing.handles[i]` has non-finite or non-positive `step` or `hitRadius` (Phase 3077) |
+//! | `FUARAN197` | Error | two or more handle axes share a `stateKey` (including `xStateKey == yStateKey`) or collide with `Drawing.manipulation` on the same drawing (Phase 3077) |
+//! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
 
 use std::collections::HashSet;
 
@@ -627,71 +636,328 @@ impl Walker {
         }
     }
 
-    /// FUARAN184–FUARAN189 (Phase 3076) — pre-emit validation for
-    /// `DrawingSpec.manipulation` (R1–R6, R10, and degenerate `viewBox`).
+    /// FUARAN184–FUARAN189 (Phase 3076) & FUARAN190–FUARAN198 (Phase 3077) —
+    /// pre-emit validation for `DrawingSpec.manipulation` and
+    /// `DrawingSpec.handles` (R1–R10, degenerate `viewBox`, empty literal
+    /// handle label, and cross-slot state-key collisions).
     fn check_drawing(&mut self, id: &str, spec: &crate::wire::DrawingSpec) {
-        let Some(m) = &spec.manipulation else {
-            return;
-        };
-
         let vb = &spec.view_box;
-        if !vb.min_x.is_finite()
+        let vb_degenerate = !vb.min_x.is_finite()
             || !vb.min_y.is_finite()
             || !vb.width.is_finite()
             || !vb.height.is_finite()
             || vb.width <= 0.0
-            || vb.height <= 0.0
-        {
+            || vb.height <= 0.0;
+
+        let mut manip_seen_keys: Vec<(&str, Vec<&str>)> = Vec::new();
+        if let Some(m) = &spec.manipulation {
+            if vb_degenerate {
+                self.push(
+                    Severity::Error,
+                    "FUARAN189",
+                    id,
+                    format!(
+                        "drawing '{id}' declares manipulation over a degenerate viewBox (width={}, height={}) — coordinate inversion requires a finite viewBox with strictly positive width and height (Phase 3076)",
+                        vb.width, vb.height
+                    ),
+                );
+            }
+
+            let channels: [(&str, Option<&crate::wire::DrawingAxisBinding>); 5] = [
+                ("x", m.x.as_ref()),
+                ("y", m.y.as_ref()),
+                ("panX", m.pan_x.as_ref()),
+                ("panY", m.pan_y.as_ref()),
+                ("zoom", m.zoom.as_ref()),
+            ];
+
+            let active: Vec<(&str, &crate::wire::DrawingAxisBinding)> = channels
+                .into_iter()
+                .filter_map(|(name, opt)| opt.map(|b| (name, b)))
+                .collect();
+
+            if active.is_empty() {
+                self.push(
+                    Severity::Error,
+                    "FUARAN184",
+                    id,
+                    format!(
+                        "drawing '{id}' declares manipulation with no active channels (x, y, panX, panY and zoom are all absent) — declare at least one channel or omit manipulation (Phase 3076)"
+                    ),
+                );
+            } else {
+                for (channel, b) in active {
+                    self.check_drawing_axis(id, channel, b, &mut manip_seen_keys);
+                }
+
+                for (key, dup_channels) in &manip_seen_keys {
+                    if dup_channels.len() > 1 {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN188",
+                            id,
+                            format!(
+                                "drawing '{id}' manipulation binds stateKey '{key}' on multiple channels ({}) — each manipulation channel on a drawing must target a distinct state key (Phase 3076)",
+                                dup_channels.join(", ")
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        if spec.handles.is_empty() {
+            return;
+        }
+
+        if vb_degenerate {
             self.push(
                 Severity::Error,
-                "FUARAN189",
+                "FUARAN198",
                 id,
                 format!(
-                    "drawing '{id}' declares manipulation over a degenerate viewBox (width={}, height={}) — coordinate inversion requires a finite viewBox with strictly positive width and height (Phase 3076)",
+                    "drawing '{id}' declares handles over a degenerate viewBox (width={}, height={}) — coordinate inversion requires a finite viewBox with strictly positive width and height (Phase 3077)",
                     vb.width, vb.height
                 ),
             );
         }
 
-        let channels: [(&str, Option<&crate::wire::DrawingAxisBinding>); 5] = [
-            ("x", m.x.as_ref()),
-            ("y", m.y.as_ref()),
-            ("panX", m.pan_x.as_ref()),
-            ("panY", m.pan_y.as_ref()),
-            ("zoom", m.zoom.as_ref()),
-        ];
-
-        let active: Vec<(&str, &crate::wire::DrawingAxisBinding)> = channels
-            .into_iter()
-            .filter_map(|(name, opt)| opt.map(|b| (name, b)))
-            .collect();
-
-        if active.is_empty() {
+        if spec.handles.len() > crate::wire::MAX_DRAWING_HANDLES {
             self.push(
                 Severity::Error,
-                "FUARAN184",
+                "FUARAN190",
                 id,
                 format!(
-                    "drawing '{id}' declares manipulation with no active channels (x, y, panX, panY and zoom are all absent) — declare at least one channel or omit manipulation (Phase 3076)"
+                    "drawing '{id}' declares {} handles, exceeding the ceiling of {} — keep handles within the bounded limit (Phase 3077)",
+                    spec.handles.len(),
+                    crate::wire::MAX_DRAWING_HANDLES
                 ),
             );
-            return;
         }
 
-        let mut seen_keys: Vec<(&str, Vec<&str>)> = Vec::new();
-        for (channel, b) in active {
-            self.check_drawing_axis(id, channel, b, &mut seen_keys);
-        }
+        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(spec.handles.len());
+        let mut handle_seen_keys: Vec<(&str, Vec<String>)> = Vec::new();
 
-        for (key, dup_channels) in seen_keys {
-            if dup_channels.len() > 1 {
+        for (idx, h) in spec.handles.iter().enumerate() {
+            self.check_text(id, &h.label);
+
+            if h.id.trim().is_empty() {
                 self.push(
                     Severity::Error,
-                    "FUARAN188",
+                    "FUARAN191",
                     id,
                     format!(
-                        "drawing '{id}' manipulation binds stateKey '{key}' on multiple channels ({}) — each manipulation channel on a drawing must target a distinct state key (Phase 3076)",
-                        dup_channels.join(", ")
+                        "drawing '{id}' handles[{idx}] has invalid id '{}': handle id must be non-empty — supply a unique non-empty handle id (Phase 3077)",
+                        h.id
+                    ),
+                );
+            } else if !seen_ids.insert(h.id.as_str()) {
+                self.push(
+                    Severity::Error,
+                    "FUARAN191",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] has invalid id '{}': duplicate handle id on drawing — supply a unique non-empty handle id (Phase 3077)",
+                        h.id
+                    ),
+                );
+            }
+
+            if matches!(&h.label, TextSource::Literal(s) if s.trim().is_empty()) {
+                self.push(
+                    Severity::Error,
+                    "FUARAN192",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{}') has an empty literal accessible label — supply a non-empty accessible name (Phase 3077)",
+                        h.id
+                    ),
+                );
+            }
+
+            if h.x_state_key.is_none() && h.y_state_key.is_none() {
+                self.push(
+                    Severity::Error,
+                    "FUARAN193",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{}') binds neither xStateKey nor yStateKey — bind at least one coordinate axis (Phase 3077)",
+                        h.id
+                    ),
+                );
+            }
+
+            for (axis_field, key_opt) in [
+                ("xStateKey", h.x_state_key.as_deref()),
+                ("yStateKey", h.y_state_key.as_deref()),
+            ] {
+                if let Some(key) = key_opt {
+                    if key.trim().is_empty() {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN194",
+                            id,
+                            format!(
+                                "drawing '{id}' handles[{idx}] ('{}') {axis_field} has invalid stateKey '{key}': stateKey must be non-empty — supply a non-empty state key outside the host-reserved 'host.' prefix (Phase 3077)",
+                                h.id
+                            ),
+                        );
+                    } else if key.starts_with(crate::render::HOST_RESERVED_STATE_PREFIX) {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN194",
+                            id,
+                            format!(
+                                "drawing '{id}' handles[{idx}] ('{}') {axis_field} has invalid stateKey '{key}': stateKey must not start with 'host.' — supply a non-empty state key outside the host-reserved 'host.' prefix (Phase 3077)",
+                                h.id
+                            ),
+                        );
+                    } else {
+                        let owner = format!("handles[{idx}].{axis_field}");
+                        if let Some((_, list)) =
+                            handle_seen_keys.iter_mut().find(|(k, _)| *k == key)
+                        {
+                            list.push(owner);
+                        } else {
+                            handle_seen_keys.push((key, vec![owner]));
+                        }
+                    }
+                }
+            }
+
+            self.check_drawing_handle_axis_bounds(id, idx, &h.id, "x", h.x, h.x_bounds.as_ref());
+            self.check_drawing_handle_axis_bounds(id, idx, &h.id, "y", h.y, h.y_bounds.as_ref());
+
+            match h.step {
+                Some(st) if !st.is_finite() => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN196",
+                        id,
+                        format!(
+                            "drawing '{id}' handles[{idx}] ('{}') has invalid parameter: step must be a finite strictly positive number (Phase 3077)",
+                            h.id
+                        ),
+                    );
+                }
+                Some(st) if st <= 0.0 => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN196",
+                        id,
+                        format!(
+                            "drawing '{id}' handles[{idx}] ('{}') has invalid parameter: step ({st}) must be strictly positive (Phase 3077)",
+                            h.id
+                        ),
+                    );
+                }
+                _ => {}
+            }
+
+            match h.hit_radius {
+                Some(r) if !r.is_finite() => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN196",
+                        id,
+                        format!(
+                            "drawing '{id}' handles[{idx}] ('{}') has invalid parameter: hitRadius must be a finite strictly positive number (Phase 3077)",
+                            h.id
+                        ),
+                    );
+                }
+                Some(r) if r <= 0.0 => {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN196",
+                        id,
+                        format!(
+                            "drawing '{id}' handles[{idx}] ('{}') has invalid parameter: hitRadius ({r}) must be strictly positive (Phase 3077)",
+                            h.id
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        for (key, handle_owners) in handle_seen_keys {
+            let mut all_owners: Vec<String> = Vec::new();
+            if let Some((_, m_channels)) = manip_seen_keys.iter().find(|(k, _)| *k == key) {
+                for ch in m_channels {
+                    all_owners.push(format!("manipulation.{ch}"));
+                }
+            }
+            all_owners.extend(handle_owners);
+            if all_owners.len() > 1 {
+                self.push(
+                    Severity::Error,
+                    "FUARAN197",
+                    id,
+                    format!(
+                        "drawing '{id}' binds stateKey '{key}' on multiple handle or manipulation slots ({}) — each handle axis and manipulation channel on a drawing must target a distinct state key (Phase 3077)",
+                        all_owners.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+
+    fn check_drawing_handle_axis_bounds(
+        &mut self,
+        id: &str,
+        idx: usize,
+        handle_id: &str,
+        axis_name: &str,
+        coord_opt: Option<f64>,
+        bounds_opt: Option<&crate::wire::RangePair>,
+    ) {
+        let coord_finite = match coord_opt {
+            Some(c) if !c.is_finite() => {
+                self.push(
+                    Severity::Error,
+                    "FUARAN195",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{handle_id}') {axis_name} has invalid bounds: {axis_name} must be a finite number (Phase 3077)"
+                    ),
+                );
+                false
+            }
+            _ => true,
+        };
+
+        if let Some(b) = bounds_opt {
+            if !b.min.is_finite() || !b.max.is_finite() {
+                self.push(
+                    Severity::Error,
+                    "FUARAN195",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{handle_id}') {axis_name} has invalid bounds: {axis_name}Bounds min and max must be finite numbers (Phase 3077)"
+                    ),
+                );
+            } else if b.min > b.max {
+                self.push(
+                    Severity::Error,
+                    "FUARAN195",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{handle_id}') {axis_name} has invalid bounds: {axis_name}Bounds min ({}) is greater than max ({}) (Phase 3077)",
+                        b.min, b.max
+                    ),
+                );
+            } else if let Some(c) = coord_opt
+                && coord_finite
+                && (c < b.min || c > b.max)
+            {
+                self.push(
+                    Severity::Error,
+                    "FUARAN195",
+                    id,
+                    format!(
+                        "drawing '{id}' handles[{idx}] ('{handle_id}') {axis_name} has invalid bounds: {axis_name} ({c}) lies outside {axis_name}Bounds [{}, {}] (Phase 3077)",
+                        b.min, b.max
                     ),
                 );
             }

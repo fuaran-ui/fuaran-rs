@@ -36,12 +36,13 @@ use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::render::bindings::{try_scalar_number, try_scalar_string};
 use crate::wire::{
-    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSpec, DisclosureSpec, DrawingSpec,
-    ErrorBoundarySpec, FactSpec, FilterSpec, FormField, FormSpec, FragmentArg, FragmentDeclSpec,
-    FragmentRefSpec, GridSpec, HeadingSpec, LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec,
-    MetricComparison, MetricSpec, ModalSpec, MountSpec, Node, NodeKind, ProgressSpec,
-    ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec, StaticRows, StaticValue, StepperSpec,
-    SummaryListSpec, SwitchSpec, TabHeader, TableCitation, TabsSpec, TextSource, ToastSpec,
+    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSpec, DisclosureSpec, DrawingHandle,
+    DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField, FormSpec, FragmentArg,
+    FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec, LabelValueRowSpec, LinkSpec,
+    ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec, MountSpec, Node, NodeKind,
+    ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec, StaticRows, StaticValue,
+    StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation, TabsSpec, TextSource,
+    ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -406,6 +407,22 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             style: spec.style.clone(),
             title: map_opt_text(sources, &spec.title),
             description: map_opt_text(sources, &spec.description),
+            handles: spec
+                .handles
+                .iter()
+                .map(|h| DrawingHandle {
+                    hit_radius: h.hit_radius,
+                    id: h.id.clone(),
+                    label: map_text(sources, &h.label),
+                    step: h.step,
+                    x: h.x,
+                    x_bounds: h.x_bounds.clone(),
+                    x_state_key: h.x_state_key.clone(),
+                    y: h.y,
+                    y_bounds: h.y_bounds.clone(),
+                    y_state_key: h.y_state_key.clone(),
+                })
+                .collect(),
             manipulation: spec.manipulation.clone(),
         }),
         // ── Input (map labels / prompts) ─────────────────────────────────────

@@ -4011,6 +4011,226 @@ pub(super) fn check_drawing_manipulation(
     Ok(())
 }
 
+/// Maximum number of declarative handles permitted on a single `DrawingSpec`
+/// (Phase 3077, charter §2.3 / R9).
+pub(crate) const MAX_DRAWING_HANDLES: usize = 64;
+
+/// Pre-decode ceiling check on `Drawing.handles` (Phase 3077, R9): rejects an
+/// array with more than [`MAX_DRAWING_HANDLES`] entries before decoding
+/// individual handle records.
+pub(super) fn check_drawing_handles_ceiling(path: &str, fields: &Fields) -> DResult<()> {
+    if let Some(JVal::Arr(items)) = get(fields, "handles")
+        && items.len() > MAX_DRAWING_HANDLES
+    {
+        return Err(wrong_type(
+            &format!("{path}.handles"),
+            &format!(
+                "at most {MAX_DRAWING_HANDLES} handles (got {})",
+                items.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Policy check on one `DrawingHandle` (Phase 3077, charter §3.1 R3, R4, R6,
+/// R7, R8, R10): non-empty `id`, at least one valid non-reserved bound axis
+/// (`xStateKey` / `yStateKey`) with distinct keys, finite coordinates and
+/// ordered bounds containing any explicit coordinate, and finite strictly
+/// positive `step` and `hitRadius`.
+pub(super) fn check_drawing_handle(path: &str, _fields: &Fields, h: &DrawingHandle) -> DResult<()> {
+    if h.id.trim().is_empty() {
+        return Err(wrong_type(
+            &format!("{path}.id"),
+            "a non-empty handle id string",
+        ));
+    }
+
+    for (axis_field, key_opt) in [
+        ("xStateKey", h.x_state_key.as_deref()),
+        ("yStateKey", h.y_state_key.as_deref()),
+    ] {
+        if let Some(key) = key_opt {
+            if key.trim().is_empty() {
+                return Err(wrong_type(
+                    &format!("{path}.{axis_field}"),
+                    "a non-empty stateKey string",
+                ));
+            }
+            if key.starts_with(crate::render::HOST_RESERVED_STATE_PREFIX) {
+                return Err(wrong_type(
+                    &format!("{path}.{axis_field}"),
+                    "a stateKey outside the host-reserved 'host.' prefix",
+                ));
+            }
+        }
+    }
+
+    if h.x_state_key.is_none() && h.y_state_key.is_none() {
+        return Err(wrong_type(
+            path,
+            "at least one bound axis ('xStateKey' or 'yStateKey')",
+        ));
+    }
+
+    if let (Some(xk), Some(yk)) = (h.x_state_key.as_deref(), h.y_state_key.as_deref())
+        && xk == yk
+    {
+        return Err(wrong_type(
+            &format!("{path}.yStateKey"),
+            &format!("a distinct yStateKey from xStateKey ('{yk}' is already bound by xStateKey)"),
+        ));
+    }
+
+    for (coord_name, bounds_name, coord, bounds) in [
+        ("x", "xBounds", h.x, h.x_bounds.as_ref()),
+        ("y", "yBounds", h.y, h.y_bounds.as_ref()),
+    ] {
+        if let Some(c) = coord
+            && !c.is_finite()
+        {
+            return Err(wrong_type(
+                &format!("{path}.{coord_name}"),
+                "a finite JSON number (NaN and Infinity are not valid handle parameters)",
+            ));
+        }
+        if let Some(b) = bounds {
+            if !b.min.is_finite() {
+                return Err(wrong_type(
+                    &format!("{path}.{bounds_name}.min"),
+                    "a finite JSON number (NaN and Infinity are not valid handle bounds)",
+                ));
+            }
+            if !b.max.is_finite() {
+                return Err(wrong_type(
+                    &format!("{path}.{bounds_name}.max"),
+                    "a finite JSON number (NaN and Infinity are not valid handle bounds)",
+                ));
+            }
+            if b.min > b.max {
+                return Err(wrong_type(
+                    &format!("{path}.{bounds_name}"),
+                    &format!("ordered bounds (min <= max, got [{}, {}])", b.min, b.max),
+                ));
+            }
+            if let Some(c) = coord
+                && (c < b.min || c > b.max)
+            {
+                return Err(wrong_type(
+                    &format!("{path}.{coord_name}"),
+                    &format!(
+                        "a coordinate inside declared {bounds_name} [{}, {}]",
+                        b.min, b.max
+                    ),
+                ));
+            }
+        }
+    }
+
+    if let Some(step) = h.step
+        && (!step.is_finite() || step <= 0.0)
+    {
+        return Err(wrong_type(
+            &format!("{path}.step"),
+            "a finite strictly-positive step (> 0)",
+        ));
+    }
+
+    if let Some(r) = h.hit_radius
+        && (!r.is_finite() || r <= 0.0)
+    {
+        return Err(wrong_type(
+            &format!("{path}.hitRadius"),
+            "a finite strictly-positive hitRadius (> 0)",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Cross-handle and cross-slot policy check on `DrawingSpec` (Phase 3077,
+/// charter §3.1 R7, R9, R10 & §3.2): enforces the handles ceiling, unique
+/// handle `id`s, unique handle `stateKey`s across handles, and disjointness
+/// from `DrawingSpec.manipulation` channel `stateKey`s.
+pub(super) fn check_drawing_spec(path: &str, _fields: &Fields, spec: &DrawingSpec) -> DResult<()> {
+    if spec.handles.is_empty() {
+        return Ok(());
+    }
+
+    if spec.handles.len() > MAX_DRAWING_HANDLES {
+        return Err(wrong_type(
+            &format!("{path}.handles"),
+            &format!(
+                "at most {MAX_DRAWING_HANDLES} handles (got {})",
+                spec.handles.len()
+            ),
+        ));
+    }
+
+    let mut seen_ids: Vec<&str> = Vec::with_capacity(spec.handles.len());
+    let mut seen_keys: Vec<(&str, String)> = Vec::with_capacity(spec.handles.len() * 2);
+
+    for (idx, h) in spec.handles.iter().enumerate() {
+        if seen_ids.contains(&h.id.as_str()) {
+            return Err(wrong_type(
+                &format!("{path}.handles[{idx}].id"),
+                &format!("a unique handle id ('{}' is already declared)", h.id),
+            ));
+        }
+        seen_ids.push(h.id.as_str());
+
+        for (axis_field, key_opt) in [
+            ("xStateKey", h.x_state_key.as_deref()),
+            ("yStateKey", h.y_state_key.as_deref()),
+        ] {
+            if let Some(k) = key_opt {
+                if let Some((_, first_owner)) =
+                    seen_keys.iter().find(|(existing, _)| *existing == k)
+                {
+                    return Err(wrong_type(
+                        &format!("{path}.handles[{idx}].{axis_field}"),
+                        &format!(
+                            "a unique stateKey across handles ('{k}' is already bound by '{first_owner}')"
+                        ),
+                    ));
+                }
+                seen_keys.push((k, format!("handles[{idx}].{axis_field}")));
+            }
+        }
+    }
+
+    if let Some(m) = spec.manipulation.as_deref() {
+        let manip_channels: [(&str, Option<&DrawingAxisBinding>); 5] = [
+            ("manipulation.x", m.x.as_ref()),
+            ("manipulation.y", m.y.as_ref()),
+            ("manipulation.panX", m.pan_x.as_ref()),
+            ("manipulation.panY", m.pan_y.as_ref()),
+            ("manipulation.zoom", m.zoom.as_ref()),
+        ];
+        for (idx, h) in spec.handles.iter().enumerate() {
+            for (axis_field, key_opt) in [
+                ("xStateKey", h.x_state_key.as_deref()),
+                ("yStateKey", h.y_state_key.as_deref()),
+            ] {
+                if let Some(k) = key_opt
+                    && let Some((owner, _)) = manip_channels
+                        .iter()
+                        .find(|(_, opt)| opt.is_some_and(|b| b.state_key == k))
+                {
+                    return Err(wrong_type(
+                        &format!("{path}.handles[{idx}].{axis_field}"),
+                        &format!(
+                            "a unique stateKey across manipulation and handles ('{k}' is already bound by '{owner}')"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// `TextSource.Bound.binding` — read untyped: the bound value is rendered as
 /// text whatever it carries.
 pub(super) fn decode_text_bound(path: &str, fields: &Fields) -> DResult<Box<Binding>> {

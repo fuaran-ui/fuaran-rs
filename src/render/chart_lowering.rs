@@ -3023,6 +3023,7 @@ pub fn lower_chart_with(
             style: DrawStyle::default(),
             title: title.cloned(),
             description: accessible_summary,
+            handles: Vec::new(),
             manipulation: None,
         };
     }
@@ -3998,6 +3999,7 @@ pub fn lower_chart_with(
         style: DrawStyle::default(),
         title: title.cloned(),
         description: accessible_summary,
+        handles: Vec::new(),
         manipulation: None,
     }
 }
@@ -4109,6 +4111,7 @@ fn refusal_drawing(title: Option<&TextSource>, description: String) -> DrawingSp
         style: DrawStyle::default(),
         title: title.cloned(),
         description: Some(TextSource::Literal(description)),
+        handles: Vec::new(),
         manipulation: None,
     }
 }

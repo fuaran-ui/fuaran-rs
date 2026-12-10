@@ -2903,6 +2903,7 @@ fn drawing_manipulation_encode_omission_and_existing_fixtures_byte_identical() {
         id: "drawing-min".to_string(),
         kind: NodeKind::Drawing(DrawingSpec {
             description: None,
+            handles: vec![],
             manipulation: Some(Box::new(DrawingManipulation {
                 pan_x: None,
                 pan_y: None,
@@ -3055,6 +3056,7 @@ fn drawing_manipulation_validator_covers_fuaran184_through_fuaran189() {
         id: "draw-1".to_string(),
         kind: NodeKind::Drawing(DrawingSpec {
             description: None,
+            handles: vec![],
             manipulation: manipulation.map(Box::new),
             shapes: vec![],
             style: DrawStyle::default(),
@@ -3281,5 +3283,463 @@ fn drawing_manipulation_ssr_degrades_inert_byte_identically() {
             !interactive_html.contains(key),
             "inert SSR must never disclose manipulation state key '{key}'"
         );
+    }
+}
+
+// ─── Phase 3077: DrawingSpec.handles (declarative 2D control points) ─────────
+
+#[test]
+fn drawing_handles_encode_omission_and_existing_fixtures_byte_identical() {
+    use fuaran_rs::wire::{
+        DrawStyle, DrawingHandle, DrawingSpec, KeptMembers, Node, NodeKind, SemanticStyle,
+        StateBehaviour, TextSource, ViewBox,
+    };
+
+    // All 7 existing drawing corpus fixtures remain byte-for-byte identical
+    // when handles is empty (strictly omitted on encode).
+    let corpus = common::corpus_root();
+    for fixture in [
+        "nodes/drawing-1.json",
+        "nodes/drawing-empty.json",
+        "nodes/drawing-manipulation.json",
+        "nodes/drawing-manipulation-minimal.json",
+        "nodes/drawing-nonfinite-sentinels.json",
+        "nodes/drawing-rotated-labels.json",
+        "nodes/drawing-tipped-shapes.json",
+    ] {
+        let raw = read_fixture(&corpus, fixture).trim_end().to_string();
+        let node = decode_node(&raw).unwrap_or_else(|e| panic!("{fixture} failed decode: {e:?}"));
+        let NodeKind::Drawing(ref spec) = node.kind else {
+            panic!("{fixture}: expected Drawing");
+        };
+        assert!(spec.handles.is_empty(), "{fixture}: handles must be empty");
+        assert_eq!(encode_node(&node), raw, "{fixture}: byte-identity broken");
+    }
+
+    // All 3 new Phase 3077 corpus fixtures round-trip byte-for-byte.
+    for fixture in [
+        "nodes/drawing-handles.json",
+        "nodes/drawing-handles-1d.json",
+        "nodes/drawing-manipulation-and-handles.json",
+    ] {
+        let raw = read_fixture(&corpus, fixture).trim_end().to_string();
+        let node = decode_node(&raw).unwrap_or_else(|e| panic!("{fixture} failed decode: {e:?}"));
+        let NodeKind::Drawing(ref spec) = node.kind else {
+            panic!("{fixture}: expected Drawing");
+        };
+        assert!(
+            !spec.handles.is_empty(),
+            "{fixture}: handles must be non-empty"
+        );
+        assert_eq!(
+            encode_node(&node),
+            raw,
+            "{fixture}: round-trip byte-identity broken"
+        );
+    }
+
+    // Minimal 1D handle omits every None optional field.
+    let minimal = Node {
+        id: "drawing-handle-min".to_string(),
+        kind: NodeKind::Drawing(DrawingSpec {
+            description: None,
+            handles: vec![DrawingHandle {
+                hit_radius: None,
+                id: "h0".to_string(),
+                label: TextSource::Literal("Control".to_string()),
+                step: None,
+                x: None,
+                x_bounds: None,
+                x_state_key: Some("pt.x".to_string()),
+                y: None,
+                y_bounds: None,
+                y_state_key: None,
+            }],
+            manipulation: None,
+            shapes: vec![],
+            style: DrawStyle::default(),
+            title: None,
+            view_box: ViewBox {
+                height: 100.0,
+                min_x: 0.0,
+                min_y: 0.0,
+                width: 100.0,
+            },
+        }),
+        style: SemanticStyle::default(),
+        state: StateBehaviour::default(),
+        accessibility: None,
+        visible: None,
+        tooltip: None,
+        fallback: None,
+        kept_members: KeptMembers::empty(),
+    };
+    let encoded = encode_node(&minimal);
+    assert_eq!(
+        encoded,
+        r#"{"id":"drawing-handle-min","kind":{"$type":"Drawing","handles":[{"id":"h0","label":"Control","xStateKey":"pt.x"}],"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#
+    );
+    let round_tripped = decode_node(&encoded).expect("minimal handle decodes");
+    assert_eq!(round_tripped, minimal);
+}
+
+#[test]
+fn drawing_handles_decode_policy_accepts_edge_cases_and_refuses_all_14_rejects() {
+    // Degenerate-but-ordered min==max==x and 64 handles at the exact ceiling are valid.
+    let valid_edge = r#"{"id":"d-ok","kind":{"$type":"Drawing","handles":[{"hitRadius":1,"id":"p0","label":"Pinned","step":0.5,"x":25,"xBounds":{"max":25,"min":25},"xStateKey":"pt.x"}],"shapes":[],"style":{},"viewBox":{"height":100,"minX":0,"minY":0,"width":100}}}"#;
+    let decoded = decode_node(valid_edge).expect("valid edge handle should decode");
+    assert_eq!(encode_node(&decoded), valid_edge);
+
+    // Exactly 64 handles (ceiling boundary) succeeds.
+    let handles_64: Vec<String> = (0..64)
+        .map(|i| format!(r#"{{"id":"h{i}","label":"Handle {i}","xStateKey":"h.{i}.x"}}"#))
+        .collect();
+    let at_ceiling = format!(
+        r#"{{"id":"d-64","kind":{{"$type":"Drawing","handles":[{}],"shapes":[],"style":{{}},"viewBox":{{"height":100,"minX":0,"minY":0,"width":100}}}}}}"#,
+        handles_64.join(",")
+    );
+    assert!(
+        decode_node(&at_ceiling).is_ok(),
+        "64 handles must be accepted at the ceiling"
+    );
+
+    // All 14 corpus reject fixtures fail with WRONG_TYPE at the exact normative JSONPath.
+    let corpus = common::corpus_root();
+    let reject_cases: &[(&str, &str)] = &[
+        (
+            "reject/reject-3077-drawing-handles-empty-id.json",
+            "$.kind.handles[0].id",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-duplicate-id.json",
+            "$.kind.handles[1].id",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-no-bound-axis.json",
+            "$.kind.handles[0]",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-empty-state-key.json",
+            "$.kind.handles[0].xStateKey",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-host-state-key.json",
+            "$.kind.handles[0].xStateKey",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-nonfinite-x.json",
+            "$.kind.handles[0].x",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-inverted-bounds.json",
+            "$.kind.handles[0].xBounds",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-coord-out-of-bounds.json",
+            "$.kind.handles[0].x",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-nonpositive-step.json",
+            "$.kind.handles[0].step",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-nonpositive-hit-radius.json",
+            "$.kind.handles[0].hitRadius",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-too-many.json",
+            "$.kind.handles",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-same-axis-state-key.json",
+            "$.kind.handles[0].yStateKey",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-duplicate-state-key.json",
+            "$.kind.handles[1].xStateKey",
+        ),
+        (
+            "reject/reject-3077-drawing-handles-cross-slot-state-key.json",
+            "$.kind.handles[0].xStateKey",
+        ),
+    ];
+
+    for (fixture, expected_path) in reject_cases {
+        let raw = read_fixture(&corpus, fixture);
+        let err = decode_node(&raw).expect_err(fixture);
+        assert_eq!(
+            (err.code.as_str(), err.path.as_str()),
+            ("WRONG_TYPE", *expected_path),
+            "{fixture}"
+        );
+    }
+}
+
+#[test]
+fn drawing_handles_validator_covers_fuaran190_through_fuaran198() {
+    use fuaran_rs::validator::{Severity, validate};
+    use fuaran_rs::wire::{
+        DrawStyle, DrawingAxisBinding, DrawingHandle, DrawingManipulation, DrawingSpec,
+        KeptMembers, Node, NodeKind, RangePair, SemanticStyle, StateBehaviour, TextSource, ViewBox,
+    };
+
+    let ok_vb = ViewBox {
+        height: 100.0,
+        min_x: 0.0,
+        min_y: 0.0,
+        width: 100.0,
+    };
+    let make_handle = |id: &str, xk: Option<&str>, yk: Option<&str>| DrawingHandle {
+        hit_radius: None,
+        id: id.to_string(),
+        label: TextSource::Literal(format!("Handle {id}")),
+        step: None,
+        x: None,
+        x_bounds: None,
+        x_state_key: xk.map(str::to_string),
+        y: None,
+        y_bounds: None,
+        y_state_key: yk.map(str::to_string),
+    };
+    let make_drawing =
+        |vb: ViewBox, handles: Vec<DrawingHandle>, manipulation: Option<DrawingManipulation>| {
+            Node {
+                id: "draw-h".to_string(),
+                kind: NodeKind::Drawing(DrawingSpec {
+                    description: None,
+                    handles,
+                    manipulation: manipulation.map(Box::new),
+                    shapes: vec![],
+                    style: DrawStyle::default(),
+                    title: None,
+                    view_box: vb,
+                }),
+                style: SemanticStyle::default(),
+                state: StateBehaviour::default(),
+                accessibility: None,
+                visible: None,
+                tooltip: None,
+                fallback: None,
+                kept_members: KeptMembers::empty(),
+            }
+        };
+
+    // Valid handles -> 0 findings.
+    assert!(
+        validate(&make_drawing(
+            ok_vb.clone(),
+            vec![
+                make_handle("pA", Some("pt.a.x"), Some("pt.a.y")),
+                make_handle("pB", Some("pt.b.x"), None),
+            ],
+            None,
+        ))
+        .is_empty()
+    );
+
+    // FUARAN190: > 64 handles.
+    let too_many: Vec<DrawingHandle> = (0..65)
+        .map(|i| {
+            let key = format!("h.{i}.x");
+            make_handle(&format!("h{i}"), Some(&key), None)
+        })
+        .collect();
+    let f190 = validate(&make_drawing(ok_vb.clone(), too_many, None));
+    assert_eq!(f190.len(), 1);
+    assert_eq!(
+        (f190[0].code, f190[0].severity),
+        ("FUARAN190", Severity::Error)
+    );
+
+    // FUARAN191: blank id and duplicate id.
+    let f191 = validate(&make_drawing(
+        ok_vb.clone(),
+        vec![
+            make_handle("  ", Some("pt.0.x"), None),
+            make_handle("dup", Some("pt.1.x"), None),
+            make_handle("dup", Some("pt.2.x"), None),
+        ],
+        None,
+    ));
+    assert_eq!(f191.len(), 2);
+    assert!(
+        f191.iter()
+            .all(|f| f.code == "FUARAN191" && f.severity == Severity::Error)
+    );
+
+    // FUARAN192: empty/whitespace literal label.
+    let mut bad_label = make_handle("pA", Some("pt.a.x"), None);
+    bad_label.label = TextSource::Literal("   ".to_string());
+    let f192 = validate(&make_drawing(ok_vb.clone(), vec![bad_label], None));
+    assert_eq!(f192.len(), 1);
+    assert_eq!(
+        (f192[0].code, f192[0].severity),
+        ("FUARAN192", Severity::Error)
+    );
+
+    // FUARAN193: neither xStateKey nor yStateKey bound.
+    let f193 = validate(&make_drawing(
+        ok_vb.clone(),
+        vec![make_handle("pA", None, None)],
+        None,
+    ));
+    assert_eq!(f193.len(), 1);
+    assert_eq!(
+        (f193[0].code, f193[0].severity),
+        ("FUARAN193", Severity::Error)
+    );
+
+    // FUARAN194: blank and host-reserved handle stateKeys.
+    let f194 = validate(&make_drawing(
+        ok_vb.clone(),
+        vec![make_handle("pA", Some("  "), Some("host.secret"))],
+        None,
+    ));
+    assert_eq!(f194.len(), 2);
+    assert!(
+        f194.iter()
+            .all(|f| f.code == "FUARAN194" && f.severity == Severity::Error)
+    );
+
+    // FUARAN195: non-finite coord, inverted bounds, and coord outside bounds.
+    let mut bad_bounds_1 = make_handle("pA", Some("pt.a.x"), Some("pt.a.y"));
+    bad_bounds_1.x = Some(f64::NAN);
+    bad_bounds_1.y_bounds = Some(RangePair {
+        min: 50.0,
+        max: 10.0,
+    });
+    let mut bad_bounds_2 = make_handle("pB", Some("pt.b.x"), None);
+    bad_bounds_2.x = Some(99.0);
+    bad_bounds_2.x_bounds = Some(RangePair {
+        min: 10.0,
+        max: 50.0,
+    });
+    let f195 = validate(&make_drawing(
+        ok_vb.clone(),
+        vec![bad_bounds_1, bad_bounds_2],
+        None,
+    ));
+    assert_eq!(f195.len(), 3);
+    assert!(
+        f195.iter()
+            .all(|f| f.code == "FUARAN195" && f.severity == Severity::Error)
+    );
+
+    // FUARAN196: non-positive step and non-finite hitRadius.
+    let mut bad_params = make_handle("pA", Some("pt.a.x"), None);
+    bad_params.step = Some(0.0);
+    bad_params.hit_radius = Some(f64::INFINITY);
+    let f196 = validate(&make_drawing(ok_vb.clone(), vec![bad_params], None));
+    assert_eq!(f196.len(), 2);
+    assert!(
+        f196.iter()
+            .all(|f| f.code == "FUARAN196" && f.severity == Severity::Error)
+    );
+
+    // FUARAN197: same-handle x==y, cross-handle duplicate, and cross-slot manipulation collision.
+    let f197 = validate(&make_drawing(
+        ok_vb.clone(),
+        vec![
+            make_handle("pA", Some("dup.same"), Some("dup.same")),
+            make_handle("pB", Some("dup.cross"), None),
+            make_handle("pC", Some("dup.cross"), Some("canvas.x")),
+        ],
+        Some(DrawingManipulation {
+            pan_x: None,
+            pan_y: None,
+            reset: false,
+            x: Some(DrawingAxisBinding {
+                initial: None,
+                max: None,
+                min: None,
+                sensitivity: None,
+                state_key: "canvas.x".to_string(),
+                step: None,
+            }),
+            y: None,
+            zoom: None,
+        }),
+    ));
+    assert_eq!(f197.len(), 3);
+    assert!(
+        f197.iter()
+            .all(|f| f.code == "FUARAN197" && f.severity == Severity::Error)
+    );
+
+    // FUARAN198: degenerate viewBox with non-empty handles.
+    let f198 = validate(&make_drawing(
+        ViewBox {
+            height: 0.0,
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 100.0,
+        },
+        vec![make_handle("pA", Some("pt.a.x"), None)],
+        None,
+    ));
+    assert_eq!(f198.len(), 1);
+    assert_eq!(
+        (f198[0].code, f198[0].severity),
+        ("FUARAN198", Severity::Error)
+    );
+}
+
+#[test]
+fn drawing_handles_ssr_degrades_inert_byte_identically() {
+    use fuaran_rs::render::{BindingSources, render_to_html};
+    use fuaran_rs::wire::NodeKind;
+
+    let corpus = common::corpus_root();
+    for (fixture, leaked_keys) in [
+        (
+            "nodes/drawing-handles.json",
+            &["pt.a.x", "pt.a.y", "pt.b.x", "pt.b.y", "pt.b.label"][..],
+        ),
+        (
+            "nodes/drawing-manipulation-and-handles.json",
+            &["focus.x", "focus.y", "canvas.x", "canvas.y", "canvas.zoom"][..],
+        ),
+    ] {
+        let raw = read_fixture(&corpus, fixture);
+        let interactive = decode_node(&raw).unwrap_or_else(|e| panic!("{fixture} decodes: {e:?}"));
+
+        let mut plain = interactive.clone();
+        if let NodeKind::Drawing(ref mut spec) = plain.kind {
+            spec.handles.clear();
+            spec.manipulation = None;
+        } else {
+            panic!("{fixture}: expected Drawing node");
+        }
+
+        let sources = BindingSources::default();
+        let interactive_html = render_to_html(&interactive, &sources);
+        let plain_html = render_to_html(&plain, &sources);
+
+        assert_eq!(
+            interactive_html, plain_html,
+            "{fixture}: SSR HTML with handles must be byte-identical to stripped Drawing"
+        );
+        assert!(
+            !interactive_html.contains("tabindex"),
+            "{fixture}: zero fake tabindex on inert SSR"
+        );
+        assert!(
+            !interactive_html.contains("role=\"slider\""),
+            "{fixture}: zero fake slider role on inert SSR"
+        );
+        assert!(
+            !interactive_html.contains("fuaran-drawing-handle"),
+            "{fixture}: zero interactive handle overlay classes on inert SSR"
+        );
+        assert!(
+            !interactive_html.contains("data-fuaran-handle-id"),
+            "{fixture}: zero handle data-* attributes on inert SSR"
+        );
+        for key in leaked_keys {
+            assert!(
+                !interactive_html.contains(key),
+                "{fixture}: inert SSR must never disclose state key '{key}'"
+            );
+        }
     }
 }

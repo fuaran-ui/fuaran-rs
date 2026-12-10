@@ -1622,6 +1622,12 @@ escape hatch). An unrecognised `$type` is `UNKNOWN_DU_CASE` at decode."#,
 `Drawing` (Phase 3076)."#,
     ),
     (
+        "DrawingHandle",
+        r#"One declarative draggable 2D control point inside a `Drawing`'s `viewBox`,
+binding X and/or Y coordinates and optional clamp bounds to reactive numeric
+state keys (Phase 3077)."#,
+    ),
+    (
         "DrawingSpec",
         r#"A bounded, typed vector-graphics primitive (`DisplayKind.Drawing`). Geometry
 is static numbers — a resolved artefact; only `DrawStyle` carries `Binding`s."#,
@@ -2434,6 +2440,24 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "check_drawing_manipulation",
         Check::Post,
         "at least one active channel, valid non-reserved unique state keys, finite ordered bounds (strictly positive for zoom), non-zero sensitivity, and strictly positive step (Phase 3076)",
+    ),
+    (
+        "Drawing",
+        "check_drawing_handles_ceiling",
+        Check::Pre,
+        "handles list ceiling (at most 64 handles; Phase 3077)",
+    ),
+    (
+        "DrawingHandle",
+        "check_drawing_handle",
+        Check::Post,
+        "non-empty id, at least one valid non-reserved bound axis with distinct state keys, finite ordered bounds containing any explicit coordinate, and finite strictly positive step and hitRadius (Phase 3077)",
+    ),
+    (
+        "Drawing",
+        "check_drawing_spec",
+        Check::Post,
+        "handles ceiling, unique handle ids and state keys across handles, and no cross-slot stateKey collision with manipulation (Phase 3077)",
     ),
 ];
 

@@ -22,7 +22,8 @@ mod result;
 pub(crate) use decode::coerce;
 pub(crate) use decode::live_data_source;
 pub(crate) use decode::{
-    UnreadableDefaults, document_bytes_error, parse_failure, unreadable_defaults,
+    MAX_DRAWING_HANDLES, UnreadableDefaults, document_bytes_error, parse_failure,
+    unreadable_defaults,
 };
 pub use decode::{decode_node, decode_op, is_hex_colour};
 pub use encode::{encode_node, encode_op};

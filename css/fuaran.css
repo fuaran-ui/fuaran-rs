@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:4fd8ef5c259c1597
+/* fuaran-vocabulary-fingerprint: fv1:aad124aea4f2ff95
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -1670,6 +1670,55 @@ body {
 .fuaran-drawing-surface:focus-visible {
   outline: 2px solid var(--fuaran-focus-ring-color, #93c5fd);
   outline-offset: 2px;
+}
+
+/* ── interactive drawing handles overlay ─────────────────────── */
+/* The aligned SVG overlay stacks handles strictly above shapes while passing
+   pointer events outside handles straight through to the surface beneath.
+   Each handle owns pointer capture and touch-action: none directly. */
+.fuaran-drawing-handles-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.fuaran-drawing-handles {
+  pointer-events: none;
+}
+
+.fuaran-drawing-handle {
+  pointer-events: all;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+
+.fuaran-drawing-handle--dragging {
+  cursor: grabbing;
+}
+
+.fuaran-drawing-handle:focus-visible {
+  outline: 2px solid var(--fuaran-focus-ring-color, #93c5fd);
+  outline-offset: 2px;
+}
+
+.fuaran-drawing-handle-hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.fuaran-drawing-handle-dot {
+  fill: var(--fuaran-tone-brand-fg, #1d4ed8);
+  stroke: var(--fuaran-surface-bg, #ffffff);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.fuaran-drawing-handle--dragging .fuaran-drawing-handle-dot {
+  fill: var(--fuaran-focus-ring-color, #93c5fd);
 }
 
 /* ── pill (grid-cell-tone-bearing) ────────────────────────────── */
