@@ -1280,11 +1280,14 @@ impl Walker {
                 }
             }
         }
-        for yf in &s.y_fields {
+        // On a Heatmap, yFields[0] is the categorical row field and only yFields[1]
+        // is the numeric value field: ground both (FUARAN086), exempting yFields[0]
+        // from FUARAN087's numeric requirement.
+        for (i, yf) in s.y_fields.iter().enumerate() {
             match col_type(yf) {
                 None => ungrounded(self, yf),
                 Some(t) => {
-                    if !numeric(t) {
+                    if !(matches!(s.kind, ChartKind::Heatmap) && i == 0) && !numeric(t) {
                         mismatch(self, yf, t);
                     }
                 }
