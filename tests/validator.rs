@@ -224,6 +224,14 @@ fn chart_schema_grounding_family_fuaran086_089() {
     let found = codes(&chart("Scatter", "false", "dept", "\"amount\""));
     assert_eq!(found, vec!["FUARAN087"], "{found:?}");
 
+    // FUARAN087 on Heatmap: yFields[0] is the categorical row field (string allowed,
+    // still grounded by FUARAN086); yFields[1] is the numeric value field.
+    assert!(codes(&chart("Heatmap", "false", "dept", "\"dept\",\"amount\"")).is_empty());
+    let found = codes(&chart("Heatmap", "false", "dept", "\"ghost\",\"amount\""));
+    assert_eq!(found, vec!["FUARAN086"], "{found:?}");
+    let found = codes(&chart("Heatmap", "false", "dept", "\"dept\",\"dept\""));
+    assert_eq!(found, vec!["FUARAN087"], "{found:?}");
+
     // FUARAN088 — pie with other than exactly one series (Error).
     let found = codes(&chart("Pie", "false", "dept", "\"amount\",\"amount\""));
     assert!(found.contains(&"FUARAN088".to_string()), "{found:?}");
