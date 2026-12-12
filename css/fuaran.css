@@ -432,6 +432,24 @@ body {
   min-width: 0;
 }
 
+/* Direct landmark or region children own their own surface and padding; neutralise
+   the pane's forced card chrome while leaving plain split-pane content unchanged. */
+.fuaran-split-pane:has(> [role="navigation"]),
+.fuaran-split-pane:has(> [role="main"]),
+.fuaran-split-pane:has(> [role="complementary"]),
+.fuaran-split-pane:has(> [role="region"]),
+.fuaran-split-pane:has(> nav),
+.fuaran-split-pane:has(> main),
+.fuaran-split-pane:has(> aside),
+.fuaran-split-pane:has(> .fuaran-node > nav),
+.fuaran-split-pane:has(> .fuaran-node > main),
+.fuaran-split-pane:has(> .fuaran-node > aside) {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
 .fuaran-layout-tabs {
   background: var(--fuaran-tone-default-bg, #ffffff);
   border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
@@ -1783,7 +1801,7 @@ body {
 
 .fuaran-button-primary {
   background: var(--fuaran-tone-brand-fg, #1d4ed8);
-  color: white;
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
   border-color: var(--fuaran-tone-brand-fg, #1d4ed8);
 }
 
@@ -1873,7 +1891,7 @@ body {
 
 .fuaran-button-destructive {
   background: var(--fuaran-tone-critical-fg, #b91c1c);
-  color: white;
+  color: var(--fuaran-tone-critical-on-solid, #ffffff);
   border-color: var(--fuaran-tone-critical-fg, #b91c1c);
 }
 
@@ -2438,7 +2456,7 @@ body {
   padding: var(--fuaran-button-pad-y, 8px) var(--fuaran-button-pad-x, 12px);
   border-radius: var(--fuaran-radius-md, 6px);
   background: var(--fuaran-tone-brand-fg, #1d4ed8);
-  color: white;
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
   border: none;
   cursor: pointer;
 }
@@ -3941,6 +3959,15 @@ html[data-fuaran-disconnected]::before {
   display: none;
 }
 
+.fuaran-toast-default {
+  border-color: var(--fuaran-tone-default-border, #e5e7eb);
+}
+.fuaran-toast-subdued {
+  border-color: var(--fuaran-tone-subdued-border, #d1d5db);
+}
+.fuaran-toast-brand {
+  border-color: var(--fuaran-tone-brand-border, #93c5fd);
+}
 .fuaran-toast-info {
   border-color: var(--fuaran-tone-info-border, #93c5fd);
 }
