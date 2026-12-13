@@ -17,8 +17,8 @@ mod common;
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::render::markdown::to_html;
 use fuaran_rs::render::sanitize::{
-    is_allowed_extra_attribute_key, is_safe_extra_attribute_value, sanitize_url,
-    sanitize_url_or_blank,
+    is_allowed_extra_attribute_key, is_colour_value, is_safe_css_value,
+    is_safe_extra_attribute_value, sanitize_paint_value, sanitize_url, sanitize_url_or_blank,
 };
 
 /// Groups whose seam does not exist on this host, with the reason. Declared rather
@@ -211,6 +211,8 @@ fn sanitization_corpus() {
         "markdown-body",
         "text-source",
         "extra-attributes",
+        "css-value",
+        "paint-value",
     ];
     if let Some(JVal::Arr(groups)) = doc.field("groups") {
         for g in groups {
@@ -290,7 +292,43 @@ fn sanitization_corpus() {
         }
     }
 
-    let total = url_cases.len() + md_cases.len() + text_cases.len() + attr_cases.len();
+    let css_cases = group(&doc, "css-value");
+    println!("sanitization/css-value: {} cases", css_cases.len());
+    for c in &css_cases {
+        let id = str_field(c, "id").unwrap_or_default();
+        let input = str_field(c, "input").unwrap_or_default();
+        let should_admit = str_field(c, "invariant").as_deref() == Some("accept");
+        if is_safe_css_value(&input) != should_admit {
+            let verb = if should_admit { "ACCEPT" } else { "REJECT" };
+            failures.push(format!("{id}: expected {verb}, payload {input:?}"));
+        }
+    }
+
+    let paint_cases = group(&doc, "paint-value");
+    println!("sanitization/paint-value: {} cases", paint_cases.len());
+    for c in &paint_cases {
+        let id = str_field(c, "id").unwrap_or_default();
+        let input = str_field(c, "input").unwrap_or_default();
+        let should_admit = str_field(c, "invariant").as_deref() == Some("accept");
+        if is_colour_value(&input) != should_admit {
+            let verb = if should_admit { "ACCEPT" } else { "REJECT" };
+            failures.push(format!("{id}: expected {verb}, payload {input:?}"));
+        }
+        let want_paint = if should_admit { input.trim() } else { "none" };
+        let got_paint = sanitize_paint_value(&input);
+        if got_paint != want_paint {
+            failures.push(format!(
+                "{id}: sanitize_paint_value gave {got_paint:?}, want {want_paint:?}"
+            ));
+        }
+    }
+
+    let total = url_cases.len()
+        + md_cases.len()
+        + text_cases.len()
+        + attr_cases.len()
+        + css_cases.len()
+        + paint_cases.len();
     assert!(total > 0, "sanitization manifest parsed but held no cases");
     assert!(
         failures.is_empty(),

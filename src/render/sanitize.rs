@@ -452,7 +452,23 @@ pub fn is_safe_extra_attribute_value(value: &str) -> bool {
 pub const CSS_REFUSAL_ATTRIBUTE: &str = "data-fuaran-css-refused";
 
 const CSS_FORBIDDEN_CHARS: &[char] = &[';', '{', '}', '\\'];
-const CSS_FORBIDDEN_FUNCTIONS: &[&str] = &["url(", "expression("];
+const CSS_FORBIDDEN_FUNCTIONS: &[&str] =
+    &["url(", "expression(", "image-set(", "src(", "cross-fade("];
+
+fn has_balanced_brackets(value: &str) -> bool {
+    let mut stack: Vec<char> = Vec::new();
+    for ch in value.chars() {
+        match ch {
+            '(' => stack.push(')'),
+            '[' => stack.push(']'),
+            '{' => stack.push('}'),
+            ')' | ']' | '}' if stack.pop() != Some(ch) => return false,
+            ')' | ']' | '}' => {}
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
 
 /// Is this string safe to concatenate into a CSS declaration?
 ///
@@ -462,11 +478,12 @@ const CSS_FORBIDDEN_FUNCTIONS: &[&str] = &["url(", "expression("];
 /// lands in a stylesheet; a backslash is CSS's own escape introducer, so `\\3b`
 /// is a semicolon the character scan would otherwise never see — refusing the
 /// introducer is what makes the rest of the list total; C0 controls and DEL are
-/// parser-differential fodder and never meaningful in a value.
+/// parser-differential fodder and never meaningful in a value; `/*` opens a
+/// comment; unbalanced `(`, `[`, `{` brackets let a value swallow subsequent
+/// declarations in a stylesheet.
 ///
-/// `url(` and `expression(` are refused by NAME rather than by character,
-/// because their harm is not in their punctuation: `url(` fetches, which is the
-/// finding, and `expression(` executes on legacy engines.
+/// `url(`, `expression(`, `image-set(`, `src(`, and `cross-fade(` are refused
+/// by NAME rather than by character.
 ///
 /// What this does NOT promise: it is not a CSS parser and says nothing about
 /// whether the surviving string is a VALID value for the property it lands in.
@@ -481,13 +498,16 @@ pub fn is_safe_css_value(value: &str) -> bool {
             return false;
         }
     }
+    if value.contains("/*") || !has_balanced_brackets(value) {
+        return false;
+    }
     // Case-insensitive and whitespace-tolerant on the CSS side: `URL (` and
     // `url<newline>(` are one token to a CSS tokenizer, so a scan for the
     // literal lowercase spelling alone is a scan a payload walks past.
     let squashed: String = value
         .chars()
         .filter(|c| !c.is_whitespace())
-        .flat_map(|c| c.to_lowercase())
+        .map(|c| c.to_ascii_lowercase())
         .collect();
     !CSS_FORBIDDEN_FUNCTIONS
         .iter()
@@ -536,16 +556,37 @@ const COLOUR_FUNCTIONS: &[&str] = &[
     "rgb(", "rgba(", "hsl(", "hsla(", "oklch(", "oklab(", "lch(", "lab(", "color(",
 ];
 
-/// Is this a CSS colour in the closed grammar — a `#rgb` / `#rrggbb` /
-/// `#rrggbbaa` hex, one of the keywords, or a call to one of the named colour
-/// functions?
-///
-/// A paint slot needs a POSITIVE grammar where a generic CSS value needs only a
-/// denylist, and that asymmetry is the finding: `url(https://collector/x)`
-/// contains no forbidden character, and in an SVG `fill` it names a paint server
-/// the user agent FETCHES. Only naming what a colour may BE excludes it.
-pub fn is_colour_value(value: &str) -> bool {
-    let t = value.trim();
+fn is_single_closed_call(t: &str, open_idx: usize) -> bool {
+    let bytes = t.as_bytes();
+    if open_idx >= bytes.len() || bytes[open_idx] != b'(' {
+        return false;
+    }
+    let mut depth: isize = 0;
+    for (i, &b) in bytes.iter().enumerate().skip(open_idx) {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 || (depth == 0 && i < bytes.len() - 1) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn is_fuaran_paint_property_name(name: &str) -> bool {
+    name.strip_prefix("--fuaran-").is_some_and(|ident| {
+        !ident.is_empty()
+            && ident
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    })
+}
+
+fn is_literal_colour_trimmed(t: &str) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -557,10 +598,64 @@ pub fn is_colour_value(value: &str) -> bool {
     if is_css_ident(t) {
         return true;
     }
-    let lower = t.to_lowercase();
-    COLOUR_FUNCTIONS.iter().any(|f| lower.starts_with(f))
-        && lower.ends_with(')')
-        && is_safe_css_value(t)
+    let lower = t.to_ascii_lowercase();
+    let no_ws: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if no_ws.contains("var(") {
+        return false;
+    }
+    COLOUR_FUNCTIONS
+        .iter()
+        .find(|&&f| lower.starts_with(f))
+        .is_some_and(|f| is_single_closed_call(t, f.len() - 1) && is_safe_css_value(t))
+}
+
+fn is_fuaran_var_colour_trimmed(t: &str) -> bool {
+    if t.len() < 6 || !t.as_bytes()[..4].eq_ignore_ascii_case(b"var(") {
+        return false;
+    }
+    if !is_single_closed_call(t, 3) || !is_safe_css_value(t) {
+        return false;
+    }
+    let inner = &t[4..t.len() - 1];
+    let mut depth: isize = 0;
+    let mut comma_idx: Option<usize> = None;
+    for (i, &b) in inner.as_bytes().iter().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                if comma_idx.is_some() {
+                    return false;
+                }
+                comma_idx = Some(i);
+            }
+            _ => {}
+        }
+    }
+    match comma_idx {
+        None => is_fuaran_paint_property_name(inner.trim()),
+        Some(idx) => {
+            let prop_name = inner[..idx].trim();
+            let fallback = inner[idx + 1..].trim();
+            is_fuaran_paint_property_name(prop_name)
+                && !fallback.is_empty()
+                && is_literal_colour_trimmed(fallback)
+        }
+    }
+}
+
+/// Is this a CSS colour in the closed grammar — a `#rgb` / `#rrggbb` /
+/// `#rrggbbaa` hex, one of the keywords, a single closed call to one of the
+/// named colour functions, or a closed `var(--fuaran-<ident>)` paint reference
+/// (with at most one optional non-`var` literal [`is_colour_value`] fallback)?
+///
+/// A paint slot needs a POSITIVE grammar where a generic CSS value needs only a
+/// denylist, and that asymmetry is the finding: `url(https://collector/x)`
+/// contains no forbidden character, and in an SVG `fill` it names a paint server
+/// the user agent FETCHES. Only naming what a colour may BE excludes it.
+pub fn is_colour_value(value: &str) -> bool {
+    let t = value.trim();
+    is_literal_colour_trimmed(t) || is_fuaran_var_colour_trimmed(t)
 }
 
 /// The SVG paint to emit: the value when it is a colour, `"none"` when it is not.
@@ -888,8 +983,19 @@ mod tests {
             "context-fill",
             "rgb(1 2 3)",
             "oklch(0.7 0.1 200)",
+            "var(--fuaran-tone-brand-bg)",
+            "var(--fuaran-tone-brand-bg, #3730a3)",
         ] {
             assert_eq!(sanitize_paint_value(paint), paint, "paint {paint}");
+        }
+        for bad in [
+            "image-set(\"https://evil/x\")",
+            "src(\"https://evil/x\")",
+            "rgb(0,0,0) image-set(\"https://evil/x\")",
+            "var(--evil)",
+            "var(--fuaran-a, var(--fuaran-b))",
+        ] {
+            assert_eq!(sanitize_paint_value(bad), "none", "bad paint {bad}");
         }
     }
 
