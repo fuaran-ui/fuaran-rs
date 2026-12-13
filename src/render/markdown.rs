@@ -141,7 +141,8 @@ fn named_entity(name: &str) -> Option<&'static str> {
 /// Decode an `&…;` entity at `i` (which points at `&`); returns the decoded
 /// text + the index past the `;`.
 fn try_decode_entity(text: &[char], i: usize) -> Option<(String, usize)> {
-    let semi = (i + 1..text.len()).find(|&k| text[k] == ';')?;
+    let limit = (i + 36).min(text.len());
+    let semi = (i + 1..limit).find(|&k| text[k] == ';')?;
     if semi == i + 1 {
         return None;
     }
@@ -177,6 +178,23 @@ enum Inline {
     Strike(Vec<Inline>),
     Soft,
     Hard,
+}
+
+impl Drop for Inline {
+    fn drop(&mut self) {
+        let mut stack: Vec<Inline> = match self {
+            Inline::Emph(k) | Inline::Strong(k) | Inline::Strike(k) => std::mem::take(k),
+            _ => return,
+        };
+        while let Some(mut node) = stack.pop() {
+            match &mut node {
+                Inline::Emph(k) | Inline::Strong(k) | Inline::Strike(k) => {
+                    stack.extend(std::mem::take(k));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 type Refs = HashMap<String, (String, Option<String>)>;
@@ -280,227 +298,437 @@ fn norm_label(s: &str) -> String {
     out
 }
 
-fn scan_code_span(text: &[char], i: usize) -> Option<(Inline, usize)> {
-    let n = text.len();
-    let mut j = i;
-    while j < n && text[j] == '`' {
-        j += 1;
-    }
-    let open_len = j - i;
-    let mut k = j;
-    let mut close_start: Option<usize> = None;
-    while k < n && close_start.is_none() {
-        if text[k] == '`' {
-            let mut m = k;
-            while m < n && text[m] == '`' {
-                m += 1;
+struct InlineIndex<'a> {
+    text: &'a [char],
+    bt_end: Vec<usize>,
+    runs_by_len: HashMap<usize, Vec<usize>>,
+    bracket_close: Vec<Option<usize>>,
+    paren_close: Vec<Option<usize>>,
+    next_gt: Vec<Option<usize>>,
+    next_dq: Vec<Option<usize>>,
+    next_sq: Vec<Option<usize>>,
+    next_ws: Vec<usize>,
+    next_non_ws: Vec<usize>,
+}
+
+impl<'a> InlineIndex<'a> {
+    fn build(text: &'a [char]) -> Self {
+        let n = text.len();
+        let mut bt_end = vec![0; n];
+        let mut runs_by_len: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut i = 0;
+        while i < n {
+            if text[i] == '`' {
+                let mut j = i + 1;
+                while j < n && text[j] == '`' {
+                    j += 1;
+                }
+                bt_end[i] = j;
+                runs_by_len.entry(j - i).or_default().push(i);
+                i = j;
+            } else {
+                i += 1;
             }
-            if m - k == open_len {
-                close_start = Some(k);
+        }
+
+        let mut next_gt = vec![None; n + 1];
+        let mut next_dq = vec![None; n + 1];
+        let mut next_sq = vec![None; n + 1];
+        let mut next_ws = vec![n; n + 1];
+        let mut next_non_ws = vec![n; n + 1];
+        for idx in (0..n).rev() {
+            let c = text[idx];
+            next_gt[idx] = if c == '>' {
+                Some(idx)
+            } else {
+                next_gt[idx + 1]
+            };
+            next_dq[idx] = if c == '"' {
+                Some(idx)
+            } else {
+                next_dq[idx + 1]
+            };
+            next_sq[idx] = if c == '\'' {
+                Some(idx)
+            } else {
+                next_sq[idx + 1]
+            };
+            next_ws[idx] = if c == ' ' || c == '\t' || c == '\n' {
+                idx
+            } else {
+                next_ws[idx + 1]
+            };
+            next_non_ws[idx] = if is_ws(c) { next_non_ws[idx + 1] } else { idx };
+        }
+
+        let mut bracket_close = vec![None; n];
+        let mut b_stack: Vec<usize> = Vec::new();
+        let mut bi = 0;
+        while bi < n {
+            let c = text[bi];
+            if c == '\\' && bi + 1 < n {
+                bi += 2;
+            } else if c == '`' {
+                let end = bt_end[bi];
+                if end > 0 {
+                    let open_len = end - bi;
+                    if let Some(starts) = runs_by_len.get(&open_len) {
+                        let pos = starts.partition_point(|&s| s < end);
+                        if pos < starts.len() {
+                            bi = starts[pos] + open_len;
+                            continue;
+                        }
+                    }
+                }
+                bi += 1;
+            } else if c == '[' {
+                b_stack.push(bi);
+                bi += 1;
+            } else if c == ']' {
+                if let Some(open_pos) = b_stack.pop() {
+                    bracket_close[open_pos] = Some(bi);
+                }
+                bi += 1;
+            } else {
+                bi += 1;
             }
-            k = m;
-        } else {
-            k += 1;
+        }
+
+        let mut paren_close = vec![None; n];
+        let mut p_stack: Vec<usize> = Vec::new();
+        let mut pi = 0;
+        while pi < n {
+            let c = text[pi];
+            if c == '\\' && pi + 1 < n && is_ascii_punct(text[pi + 1]) {
+                pi += 2;
+            } else if c == ' ' || c == '\t' || c == '\n' {
+                p_stack.clear();
+                pi += 1;
+            } else if c == '(' {
+                p_stack.push(pi);
+                pi += 1;
+            } else if c == ')' {
+                if let Some(open_pos) = p_stack.pop() {
+                    paren_close[open_pos] = Some(pi);
+                }
+                pi += 1;
+            } else {
+                pi += 1;
+            }
+        }
+
+        Self {
+            text,
+            bt_end,
+            runs_by_len,
+            bracket_close,
+            paren_close,
+            next_gt,
+            next_dq,
+            next_sq,
+            next_ws,
+            next_non_ws,
         }
     }
-    let close_start = close_start?;
-    let raw: String = text[j..close_start].iter().collect();
-    let mut collapsed = raw.replace("\r\n", " ").replace(['\n', '\r'], " ");
-    let chars: Vec<char> = collapsed.chars().collect();
-    if chars.len() >= 2
-        && chars[0] == ' '
-        && chars[chars.len() - 1] == ' '
-        && !collapsed.trim().is_empty()
-    {
-        collapsed = chars[1..chars.len() - 1].iter().collect();
+
+    fn scan_code_span(&self, i: usize) -> Option<(Inline, usize)> {
+        let end = self.bt_end[i];
+        if end == 0 {
+            return None;
+        }
+        let open_len = end - i;
+        let starts = self.runs_by_len.get(&open_len)?;
+        let pos = starts.partition_point(|&s| s < end);
+        let close_start = *starts.get(pos)?;
+        let raw: String = self.text[end..close_start].iter().collect();
+        let mut collapsed = raw.replace("\r\n", " ").replace(['\n', '\r'], " ");
+        let chars: Vec<char> = collapsed.chars().collect();
+        if chars.len() >= 2
+            && chars[0] == ' '
+            && chars[chars.len() - 1] == ' '
+            && !collapsed.trim().is_empty()
+        {
+            collapsed = chars[1..chars.len() - 1].iter().collect();
+        }
+        Some((
+            Inline::Raw(format!("<code>{}</code>", escape_html(&collapsed))),
+            close_start + open_len,
+        ))
     }
-    Some((
-        Inline::Raw(format!("<code>{}</code>", escape_html(&collapsed))),
-        close_start + open_len,
-    ))
+
+    fn scan_autolink(&self, policy: &EgressPolicy, i: usize) -> Option<(Inline, usize)> {
+        let close = self.next_gt[i]?;
+        let body: String = self.text[i + 1..close].iter().collect();
+        if body.is_empty() || body.contains(' ') || body.contains('<') {
+            return None;
+        }
+        let colon = body.find(':');
+        let is_scheme_char =
+            |ch: char| ch.is_ascii_alphanumeric() || ch == '+' || ch == '.' || ch == '-';
+        let looks_uri = colon.is_some_and(|c| {
+            (2..=32).contains(&c)
+                && body[..c].chars().all(is_scheme_char)
+                && body.chars().next().is_some_and(|f| f.is_ascii_alphabetic())
+        });
+        let looks_email =
+            !looks_uri && body.contains('@') && !body.contains(':') && !body.starts_with('@');
+        if looks_uri {
+            let (safe, attrs) = markdown_destination(policy, EgressClass::Hyperlink, &body);
+            Some((
+                Inline::Raw(format!(
+                    "<a href=\"{}\"{attrs}>{}</a>",
+                    escape_html(&safe),
+                    escape_html(&body)
+                )),
+                close + 1,
+            ))
+        } else if looks_email {
+            let verdict =
+                check_destination(policy, EgressClass::Hyperlink, &format!("mailto:{body}"));
+            let html = match verdict {
+                EgressVerdict::Allowed(_) => format!(
+                    "<a href=\"mailto:{}\">{}</a>",
+                    escape_html(&body),
+                    escape_html(&body)
+                ),
+                refused => format!(
+                    "<a href=\"{}\"{}>{}</a>",
+                    escape_html(EGRESS_REFUSAL_URL),
+                    egress_attrs(&refused),
+                    escape_html(&body)
+                ),
+            };
+            Some((Inline::Raw(html), close + 1))
+        } else {
+            None
+        }
+    }
+
+    fn scan_inline_destination(&self, start: usize) -> Option<(String, Option<String>, usize)> {
+        let text = self.text;
+        let n = text.len();
+        let mut i = self.next_non_ws[start];
+        if i >= n {
+            return None;
+        }
+        let url: String;
+        if text[i] == '<' {
+            let close = self.next_gt[i]?;
+            url = text[i + 1..close].iter().collect();
+            i = close + 1;
+        } else {
+            if i == start {
+                if let Some(rp) = self.paren_close[start - 1] {
+                    let mut buf = String::new();
+                    let mut p = i;
+                    while p < rp {
+                        if text[p] == '\\' && p + 1 < rp && is_ascii_punct(text[p + 1]) {
+                            buf.push(text[p + 1]);
+                            p += 2;
+                        } else {
+                            buf.push(text[p]);
+                            p += 1;
+                        }
+                    }
+                    return Some((buf, None, rp + 1));
+                }
+            } else {
+                let ws_lim = self.next_ws[i];
+                let mut pdepth = 0usize;
+                let mut p = i;
+                while p < ws_lim {
+                    let ch = text[p];
+                    if ch == '\\' && p + 1 < ws_lim && is_ascii_punct(text[p + 1]) {
+                        p += 2;
+                    } else if ch == '(' {
+                        pdepth += 1;
+                        p += 1;
+                    } else if ch == ')' {
+                        if pdepth == 0 {
+                            let mut buf = String::new();
+                            let mut q = i;
+                            while q < p {
+                                if text[q] == '\\' && q + 1 < p && is_ascii_punct(text[q + 1]) {
+                                    buf.push(text[q + 1]);
+                                    q += 2;
+                                } else {
+                                    buf.push(text[q]);
+                                    q += 1;
+                                }
+                            }
+                            return Some((buf, None, p + 1));
+                        }
+                        pdepth -= 1;
+                        p += 1;
+                    } else {
+                        p += 1;
+                    }
+                }
+            }
+            let ws = self.next_ws[i];
+            if ws >= n {
+                return None;
+            }
+            let mut j = self.next_non_ws[ws];
+            let mut title = None;
+            if j < n && (text[j] == '"' || text[j] == '\'') {
+                let q = text[j];
+                let t_close = if q == '"' {
+                    self.next_dq[j + 1]
+                } else {
+                    self.next_sq[j + 1]
+                };
+                if let Some(tc) = t_close {
+                    let after_title = self.next_non_ws[tc + 1];
+                    if after_title >= n || text[after_title] != ')' {
+                        return None;
+                    }
+                    title = Some(text[j + 1..tc].iter().collect());
+                    j = after_title;
+                } else if j >= n || text[j] != ')' {
+                    return None;
+                }
+            } else if j >= n || text[j] != ')' {
+                return None;
+            }
+            let mut buf = String::new();
+            let mut p = i;
+            while p < ws {
+                if text[p] == '\\' && p + 1 < ws && is_ascii_punct(text[p + 1]) {
+                    buf.push(text[p + 1]);
+                    p += 2;
+                } else {
+                    buf.push(text[p]);
+                    p += 1;
+                }
+            }
+            return Some((buf, title, j + 1));
+        }
+
+        let mut title: Option<String> = None;
+        let j = self.next_non_ws[i];
+        if j < n && (text[j] == '"' || text[j] == '\'') {
+            let q = text[j];
+            let t_close = if q == '"' {
+                self.next_dq[j + 1]
+            } else {
+                self.next_sq[j + 1]
+            };
+            if let Some(t_close) = t_close {
+                title = Some(text[j + 1..t_close].iter().collect());
+                i = self.next_non_ws[t_close + 1];
+            } else {
+                i = j;
+            }
+        } else {
+            i = j;
+        }
+        if i < n && text[i] == ')' {
+            Some((url, title, i + 1))
+        } else {
+            None
+        }
+    }
 }
 
-fn is_scheme_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-'
-}
-
-fn scan_autolink(policy: &EgressPolicy, text: &[char], i: usize) -> Option<(Inline, usize)> {
-    let close = (i..text.len()).find(|&k| text[k] == '>')?;
-    let body: String = text[i + 1..close].iter().collect();
-    if body.is_empty() || body.contains(' ') || body.contains('<') {
+fn lookup_ref_idx(
+    refs: &Refs,
+    max_ref_len: usize,
+    idx: &InlineIndex<'_>,
+    lo: usize,
+    hi: usize,
+) -> Option<(String, Option<String>)> {
+    if refs.is_empty() || lo >= hi {
         return None;
     }
-    let colon = body.find(':');
-    let looks_uri = colon.is_some_and(|c| {
-        (2..=32).contains(&c)
-            && body[..c].chars().all(is_scheme_char)
-            && body.chars().next().is_some_and(|f| f.is_ascii_alphabetic())
-    });
-    let looks_email =
-        !looks_uri && body.contains('@') && !body.contains(':') && !body.starts_with('@');
-    if looks_uri {
-        let (safe, attrs) = markdown_destination(policy, EgressClass::Hyperlink, &body);
-        Some((
-            Inline::Raw(format!(
-                "<a href=\"{}\"{attrs}>{}</a>",
-                escape_html(&safe),
-                escape_html(&body)
-            )),
-            close + 1,
-        ))
-    } else if looks_email {
-        // An email autolink has no URL of its own — the `mailto:` is the
-        // renderer's, so the policy is asked about the destination the renderer
-        // is about to emit. On acceptance the ORIGINAL bytes are emitted rather
-        // than the normalised form, so a permissive render is unchanged to the
-        // byte.
-        let verdict = check_destination(policy, EgressClass::Hyperlink, &format!("mailto:{body}"));
-        let html = match verdict {
-            EgressVerdict::Allowed(_) => format!(
-                "<a href=\"mailto:{}\">{}</a>",
-                escape_html(&body),
-                escape_html(&body)
-            ),
-            refused => format!(
-                "<a href=\"{}\"{}>{}</a>",
-                escape_html(EGRESS_REFUSAL_URL),
-                egress_attrs(&refused),
-                escape_html(&body)
-            ),
-        };
-        Some((Inline::Raw(html), close + 1))
-    } else {
-        None
+    let mut p = idx.next_non_ws[lo];
+    if p >= hi {
+        return None;
     }
-}
-
-/// The `(url "title")` tail of an inline link/image, starting just past `(`.
-fn scan_inline_destination(text: &[char], start: usize) -> Option<(String, Option<String>, usize)> {
-    let n = text.len();
-    let mut i = start;
-    while i < n && (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
-        i += 1;
-    }
-    let url: String;
-    if i < n && text[i] == '<' {
-        let close = (i..n).find(|&k| text[k] == '>')?;
-        url = text[i + 1..close].iter().collect();
-        i = close + 1;
-    } else {
-        let mut depth = 0;
-        let mut buf = String::new();
-        while i < n {
-            let c = text[i];
-            if c == ' ' || c == '\t' || c == '\n' {
+    let mut out = String::new();
+    let mut in_ws = false;
+    while p < hi {
+        let c = idx.text[p];
+        if is_ws(c) {
+            let np = idx.next_non_ws[p];
+            if np >= hi {
                 break;
-            } else if c == '(' {
-                depth += 1;
-                buf.push(c);
-                i += 1;
-            } else if c == ')' {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-                buf.push(c);
-                i += 1;
-            } else if c == '\\' && i + 1 < n && is_ascii_punct(text[i + 1]) {
-                buf.push(text[i + 1]);
-                i += 2;
-            } else {
-                buf.push(c);
-                i += 1;
             }
+            in_ws = true;
+            p = np;
+            continue;
         }
-        url = buf;
-    }
-    let mut title: Option<String> = None;
-    let mut j = i;
-    while j < n && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n') {
-        j += 1;
-    }
-    if j < n && (text[j] == '"' || text[j] == '\'') {
-        let q = text[j];
-        if let Some(t_close) = (j + 1..n).find(|&k| text[k] == q) {
-            title = Some(text[j + 1..t_close].iter().collect());
-            i = t_close + 1;
-            while i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
-                i += 1;
+        if in_ws {
+            out.push(' ');
+            if out.chars().count() > max_ref_len {
+                return None;
             }
+            in_ws = false;
         }
-    }
-    if i < n && text[i] == ')' {
-        Some((url, title, i + 1))
-    } else {
-        None
-    }
-}
-
-/// The matching `]` for the `[` at `open0`, honouring escapes + code spans.
-fn match_bracket(text: &[char], open0: usize) -> Option<usize> {
-    let n = text.len();
-    let mut i = open0 + 1;
-    let mut depth = 1;
-    while i < n {
-        let c = text[i];
-        if c == '\\' && i + 1 < n {
-            i += 2;
-        } else if c == '`' {
-            i = match scan_code_span(text, i) {
-                Some((_, next)) => next,
-                None => i + 1,
-            };
-        } else if c == '[' {
-            depth += 1;
-            i += 1;
-        } else if c == ']' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i);
-            }
-            i += 1;
-        } else {
-            i += 1;
+        out.push(ascii_lower(c));
+        if out.chars().count() > max_ref_len {
+            return None;
         }
+        p += 1;
     }
-    None
+    refs.get(out.trim()).cloned()
 }
 
 fn render_inlines(nodes: &[Inline]) -> String {
+    enum Frame<'a> {
+        Visit(&'a Inline),
+        Close(&'static str),
+    }
+    let mut stack: Vec<Frame<'_>> = Vec::with_capacity(nodes.len());
+    for node in nodes.iter().rev() {
+        stack.push(Frame::Visit(node));
+    }
     let mut out = String::new();
-    for node in nodes {
-        match node {
-            Inline::Text(v) => out.push_str(&escape_html(v)),
-            Inline::Raw(v) => out.push_str(v),
-            Inline::Emph(c) => {
-                out.push_str("<em>");
-                out.push_str(&render_inlines(c));
-                out.push_str("</em>");
-            }
-            Inline::Strong(c) => {
-                out.push_str("<strong>");
-                out.push_str(&render_inlines(c));
-                out.push_str("</strong>");
-            }
-            Inline::Strike(c) => {
-                out.push_str("<del>");
-                out.push_str(&render_inlines(c));
-                out.push_str("</del>");
-            }
-            Inline::Soft => out.push('\n'),
-            Inline::Hard => out.push_str("<br />\n"),
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Close(tag) => out.push_str(tag),
+            Frame::Visit(node) => match node {
+                Inline::Text(v) => out.push_str(&escape_html(v)),
+                Inline::Raw(v) => out.push_str(v),
+                Inline::Emph(c) => {
+                    out.push_str("<em>");
+                    stack.push(Frame::Close("</em>"));
+                    for kid in c.iter().rev() {
+                        stack.push(Frame::Visit(kid));
+                    }
+                }
+                Inline::Strong(c) => {
+                    out.push_str("<strong>");
+                    stack.push(Frame::Close("</strong>"));
+                    for kid in c.iter().rev() {
+                        stack.push(Frame::Visit(kid));
+                    }
+                }
+                Inline::Strike(c) => {
+                    out.push_str("<del>");
+                    stack.push(Frame::Close("</del>"));
+                    for kid in c.iter().rev() {
+                        stack.push(Frame::Visit(kid));
+                    }
+                }
+                Inline::Soft => out.push('\n'),
+                Inline::Hard => out.push_str("<br />\n"),
+            },
         }
     }
     out
 }
 
 fn plain_text(nodes: &[Inline]) -> String {
+    let mut stack: Vec<&Inline> = nodes.iter().rev().collect();
     let mut out = String::new();
-    for node in nodes {
+    while let Some(node) = stack.pop() {
         match node {
             Inline::Text(v) => out.push_str(v),
             Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
-                out.push_str(&plain_text(c));
+                for kid in c.iter().rev() {
+                    stack.push(kid);
+                }
             }
             Inline::Soft | Inline::Hard => out.push(' '),
             Inline::Raw(_) => {}
@@ -557,7 +785,14 @@ enum Tok {
 }
 
 #[allow(clippy::too_many_lines)]
-fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
+fn tokenize_depth(ctx: Ctx<'_>, text: &[char], depth: usize) -> Vec<Tok> {
+    let idx = InlineIndex::build(text);
+    let max_ref_len = ctx
+        .refs
+        .keys()
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut toks: Vec<Tok> = Vec::new();
     let n = text.len();
     let mut i = 0;
@@ -583,7 +818,7 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
             pending.push(text[i + 1]);
             i += 2;
         } else if c == '`' {
-            if let Some((node, next)) = scan_code_span(text, i) {
+            if let Some((node, next)) = idx.scan_code_span(i) {
                 flush!();
                 toks.push(Tok::Node(node));
                 i = next;
@@ -599,8 +834,8 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
                 pending.push(c);
                 i += 1;
             }
-        } else if c == '<' {
-            if let Some((node, next)) = scan_autolink(ctx.policy, text, i) {
+        } else if c == '<' && depth < crate::limits::MAX_MARKDOWN_DEPTH {
+            if let Some((node, next)) = idx.scan_autolink(ctx.policy, i) {
                 flush!();
                 toks.push(Tok::Node(node));
                 i = next;
@@ -608,10 +843,12 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
                 pending.push(c);
                 i += 1;
             }
-        } else if (c == '!' && i + 1 < n && text[i + 1] == '[') || c == '[' {
+        } else if ((c == '!' && i + 1 < n && text[i + 1] == '[') || c == '[')
+            && depth < crate::limits::MAX_MARKDOWN_DEPTH
+        {
             let is_image = c == '!';
             let open = if is_image { i + 1 } else { i };
-            match match_bracket(text, open) {
+            match idx.bracket_close[open] {
                 None => {
                     pending.push(c);
                     i += 1;
@@ -620,21 +857,24 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
                     let label_text: String = text[open + 1..close].iter().collect();
                     let mut resolved: Option<(String, Option<String>, usize)> = None;
                     if close + 1 < n && text[close + 1] == '(' {
-                        resolved = scan_inline_destination(text, close + 2);
+                        resolved = idx.scan_inline_destination(close + 2);
                     } else {
-                        let mut ref_label = label_text.clone();
+                        let (mut ref_lo, mut ref_hi) = (open + 1, close);
                         let mut consumed_to = close + 1;
-                        if close + 1 < n && text[close + 1] == '[' {
-                            if let Some(r2) = match_bracket(text, close + 1) {
-                                let inner: String = text[close + 2..r2].iter().collect();
-                                if !inner.trim().is_empty() {
-                                    ref_label = inner;
-                                }
-                                consumed_to = r2 + 1;
+                        if close + 1 < n
+                            && text[close + 1] == '['
+                            && let Some(r2) = idx.bracket_close[close + 1]
+                        {
+                            if idx.next_non_ws[close + 2] < r2 {
+                                ref_lo = close + 2;
+                                ref_hi = r2;
                             }
+                            consumed_to = r2 + 1;
                         }
-                        if let Some((url, title)) = ctx.refs.get(&norm_label(&ref_label)) {
-                            resolved = Some((url.clone(), title.clone(), consumed_to));
+                        if let Some((url, title)) =
+                            lookup_ref_idx(ctx.refs, max_ref_len, &idx, ref_lo, ref_hi)
+                        {
+                            resolved = Some((url, title, consumed_to));
                         }
                     }
                     match resolved {
@@ -653,7 +893,11 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
                                     .find(|c| url.strip_prefix("cite:") == Some(c.name.as_str()))
                             };
                             if let Some(citation) = citation {
-                                let inner = render_inlines(&parse_inlines(ctx, &label_chars));
+                                let inner = render_inlines(&parse_inlines_depth(
+                                    ctx,
+                                    &label_chars,
+                                    depth + 1,
+                                ));
                                 let title_attr = title
                                     .map(|t| format!(" title=\"{}\"", escape_html(&t)))
                                     .unwrap_or_default();
@@ -675,14 +919,19 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
                                 .map(|t| format!(" title=\"{}\"", escape_html(&t)))
                                 .unwrap_or_default();
                             let html = if is_image {
-                                let alt = plain_text(&parse_inlines(ctx, &label_chars));
+                                let alt =
+                                    plain_text(&parse_inlines_depth(ctx, &label_chars, depth + 1));
                                 format!(
                                     "<img src=\"{}\" alt=\"{}\"{title_attr}{attrs} />",
                                     escape_html(&safe),
                                     escape_html(&alt),
                                 )
                             } else {
-                                let inner = render_inlines(&parse_inlines(ctx, &label_chars));
+                                let inner = render_inlines(&parse_inlines_depth(
+                                    ctx,
+                                    &label_chars,
+                                    depth + 1,
+                                ));
                                 format!(
                                     "<a href=\"{}\"{title_attr}{attrs}>{inner}</a>",
                                     escape_html(&safe),
@@ -736,6 +985,7 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
             toks.push(Tok::Node(if hard { Inline::Hard } else { Inline::Soft }));
             i += 1;
         } else if (c == 'h' || c == 'w')
+            && depth < crate::limits::MAX_MARKDOWN_DEPTH
             && (i == 0 || is_ws(prev_char(i)) || "(*_~".contains(prev_char(i)))
         {
             if let Some((node, next)) = scan_bare_autolink(ctx.policy, text, i) {
@@ -755,11 +1005,54 @@ fn tokenize(ctx: Ctx<'_>, text: &[char]) -> Vec<Tok> {
     toks
 }
 
+fn delim_bucket(ch: char, can_open: bool, count: usize) -> usize {
+    let ci = match ch {
+        '*' => 0,
+        '_' => 1,
+        _ => 2,
+    };
+    let oi = usize::from(can_open);
+    (ci * 2 + oi) * 3 + (count % 3)
+}
+
 #[allow(clippy::too_many_lines)]
-fn process_emphasis(mut toks: Vec<Tok>) -> Vec<Inline> {
-    let mut closer_idx = 0;
-    while closer_idx < toks.len() {
-        let (closer_ch, closer_count, closer_can_open, closer_can_close) = match &toks[closer_idx] {
+fn process_emphasis(toks: Vec<Tok>) -> Vec<Inline> {
+    let m = toks.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let mut nodes: Vec<Tok> = toks;
+    nodes.reserve(m / 2);
+    let mut all_prev: Vec<Option<usize>> = Vec::with_capacity(m + m / 2);
+    let mut all_next: Vec<Option<usize>> = Vec::with_capacity(m + m / 2);
+    let mut d_prev: Vec<Option<usize>> = vec![None; m];
+    let mut d_next: Vec<Option<usize>> = vec![None; m];
+    let mut delim_alive: Vec<bool> = vec![false; m];
+    let mut all_head: Option<usize> = Some(0);
+    let mut d_head: Option<usize> = None;
+    let mut d_tail: Option<usize> = None;
+
+    for i in 0..m {
+        all_prev.push(if i == 0 { None } else { Some(i - 1) });
+        all_next.push(if i + 1 < m { Some(i + 1) } else { None });
+        if matches!(nodes[i], Tok::Delim { count, .. } if count > 0) {
+            delim_alive[i] = true;
+            match d_tail {
+                None => d_head = Some(i),
+                Some(t) => {
+                    d_next[t] = Some(i);
+                    d_prev[i] = Some(t);
+                }
+            }
+            d_tail = Some(i);
+        }
+    }
+
+    let mut openers_bottom: [Option<usize>; 18] = [None; 18];
+    let mut closer_opt = d_head;
+    while let Some(closer_idx) = closer_opt {
+        let (closer_ch, closer_count, closer_can_open, closer_can_close) = match &nodes[closer_idx]
+        {
             Tok::Delim {
                 ch,
                 count,
@@ -767,24 +1060,28 @@ fn process_emphasis(mut toks: Vec<Tok>) -> Vec<Inline> {
                 can_close,
             } => (*ch, *count, *can_open, *can_close),
             Tok::Node(_) => {
-                closer_idx += 1;
+                closer_opt = d_next[closer_idx];
                 continue;
             }
         };
         if !(closer_can_close && closer_count > 0) {
-            closer_idx += 1;
+            closer_opt = d_next[closer_idx];
             continue;
         }
-        // Find the nearest eligible opener.
+        let bucket = delim_bucket(closer_ch, closer_can_open, closer_count);
+        let bottom = openers_bottom[bucket];
         let mut found: Option<usize> = None;
-        let mut opener_idx = closer_idx as isize - 1;
-        while opener_idx >= 0 && found.is_none() {
+        let mut op_opt = d_prev[closer_idx];
+        while let Some(op_idx) = op_opt {
+            if Some(op_idx) == bottom {
+                break;
+            }
             if let Tok::Delim {
                 ch,
                 count,
                 can_open,
                 can_close,
-            } = &toks[opener_idx as usize]
+            } = &nodes[op_idx]
                 && *ch == closer_ch
                 && *can_open
                 && *count > 0
@@ -795,25 +1092,39 @@ fn process_emphasis(mut toks: Vec<Tok>) -> Vec<Inline> {
                     true
                 };
                 if sum_ok {
-                    found = Some(opener_idx as usize);
-                } else {
-                    opener_idx -= 1;
+                    found = Some(op_idx);
+                    break;
                 }
-            } else {
-                opener_idx -= 1;
             }
+            op_opt = d_prev[op_idx];
         }
         let Some(found) = found else {
+            openers_bottom[bucket] = d_prev[closer_idx];
+            let next_c = d_next[closer_idx];
             if !closer_can_open {
-                toks[closer_idx] = Tok::Node(Inline::Text(repeat_char(closer_ch, closer_count)));
+                nodes[closer_idx] = Tok::Node(Inline::Text(repeat_char(closer_ch, closer_count)));
+                delim_alive[closer_idx] = false;
+                let p = d_prev[closer_idx];
+                let nx = d_next[closer_idx];
+                if let Some(pi) = p {
+                    d_next[pi] = nx;
+                } else if d_head == Some(closer_idx) {
+                    d_head = nx;
+                }
+                if let Some(ni) = nx {
+                    d_prev[ni] = p;
+                } else if d_tail == Some(closer_idx) {
+                    d_tail = p;
+                }
             }
-            closer_idx += 1;
+            closer_opt = next_c;
             continue;
         };
-        let opener_count = match &toks[found] {
+
+        let opener_count = match &nodes[found] {
             Tok::Delim { count, .. } => *count,
             Tok::Node(_) => {
-                closer_idx += 1;
+                closer_opt = d_next[closer_idx];
                 continue;
             }
         };
@@ -823,14 +1134,19 @@ fn process_emphasis(mut toks: Vec<Tok>) -> Vec<Inline> {
             1
         };
         let mut inner: Vec<Inline> = Vec::new();
-        for tok in toks.iter().take(closer_idx).skip(found + 1) {
-            match tok {
-                Tok::Node(node) => inner.push(node.clone()),
+        let mut cur_in = all_next[found];
+        while let Some(k) = cur_in {
+            if k == closer_idx {
+                break;
+            }
+            match &mut nodes[k] {
+                Tok::Node(node) => inner.push(std::mem::replace(node, Inline::Soft)),
                 Tok::Delim { ch, count, .. } if *count > 0 => {
                     inner.push(Inline::Text(repeat_char(*ch, *count)));
                 }
                 Tok::Delim { .. } => {}
             }
+            cur_in = all_next[k];
         }
         let wrapped = if closer_ch == '~' {
             Inline::Strike(inner)
@@ -841,34 +1157,103 @@ fn process_emphasis(mut toks: Vec<Tok>) -> Vec<Inline> {
         };
         let opener_left = opener_count.saturating_sub(use_count);
         let closer_left = closer_count.saturating_sub(use_count);
-        let mut rebuilt: Vec<Tok> = Vec::with_capacity(toks.len());
-        rebuilt.extend(toks.iter().take(found).cloned());
+
+        // Unlink delimiters `[found ..= closer_idx]`.
+        let next_delim_after = d_next[closer_idx];
+        let fallback_bottom = d_prev[found];
+        let mut dk_opt = Some(found);
+        while let Some(dk) = dk_opt {
+            let nx = d_next[dk];
+            if delim_alive[dk] {
+                delim_alive[dk] = false;
+                let p = d_prev[dk];
+                let dnx = d_next[dk];
+                if let Some(pi) = p {
+                    d_next[pi] = dnx;
+                } else if d_head == Some(dk) {
+                    d_head = dnx;
+                }
+                if let Some(ni) = dnx {
+                    d_prev[ni] = p;
+                } else if d_tail == Some(dk) {
+                    d_tail = p;
+                }
+                d_prev[dk] = None;
+                d_next[dk] = None;
+            }
+            if dk == closer_idx {
+                break;
+            }
+            dk_opt = nx;
+        }
+        for slot in &mut openers_bottom {
+            if let Some(b) = *slot
+                && !delim_alive[b]
+            {
+                *slot = fallback_bottom;
+            }
+        }
+
+        // Splice all_nodes `[found ..= closer_idx]` -> optional opener text + wrapped + optional closer text.
+        let before = all_prev[found];
+        let after = all_next[closer_idx];
+        let mut cur_prev = before;
+        let mut append_all = |prev_id: Option<usize>, tok: Tok| -> usize {
+            let id = nodes.len();
+            nodes.push(tok);
+            all_prev.push(prev_id);
+            all_next.push(None);
+            match prev_id {
+                Some(pi) => all_next[pi] = Some(id),
+                None => all_head = Some(id),
+            }
+            id
+        };
         if opener_left > 0 {
-            rebuilt.push(Tok::Node(Inline::Text(repeat_char(closer_ch, opener_left))));
+            cur_prev = Some(append_all(
+                cur_prev,
+                Tok::Node(Inline::Text(repeat_char(closer_ch, opener_left))),
+            ));
         }
-        rebuilt.push(Tok::Node(wrapped));
+        let wrapped_id = append_all(cur_prev, Tok::Node(wrapped));
+        cur_prev = Some(wrapped_id);
         if closer_left > 0 {
-            rebuilt.push(Tok::Node(Inline::Text(repeat_char(closer_ch, closer_left))));
+            cur_prev = Some(append_all(
+                cur_prev,
+                Tok::Node(Inline::Text(repeat_char(closer_ch, closer_left))),
+            ));
         }
-        rebuilt.extend(toks.iter().skip(closer_idx + 1).cloned());
-        toks = rebuilt;
-        closer_idx = found;
+        if let Some(cp) = cur_prev {
+            all_next[cp] = after;
+        }
+        if let Some(a) = after {
+            all_prev[a] = cur_prev;
+        }
+        closer_opt = next_delim_after;
     }
+
     let mut result: Vec<Inline> = Vec::new();
-    for tok in toks {
-        match tok {
-            Tok::Node(node) => result.push(node),
-            Tok::Delim { ch, count, .. } if count > 0 => {
-                result.push(Inline::Text(repeat_char(ch, count)));
+    let mut cur = all_head;
+    while let Some(k) = cur {
+        let nx = all_next[k];
+        match &mut nodes[k] {
+            Tok::Node(node) => result.push(std::mem::replace(node, Inline::Soft)),
+            Tok::Delim { ch, count, .. } if *count > 0 => {
+                result.push(Inline::Text(repeat_char(*ch, *count)));
             }
             Tok::Delim { .. } => {}
         }
+        cur = nx;
     }
     result
 }
 
 fn parse_inlines(ctx: Ctx<'_>, text: &[char]) -> Vec<Inline> {
-    process_emphasis(tokenize(ctx, text))
+    parse_inlines_depth(ctx, text, 0)
+}
+
+fn parse_inlines_depth(ctx: Ctx<'_>, text: &[char], depth: usize) -> Vec<Inline> {
+    process_emphasis(tokenize_depth(ctx, text, depth))
 }
 
 fn render_inline(ctx: Ctx<'_>, text: &str) -> String {
@@ -1113,6 +1498,10 @@ fn is_list_marker(s: &str) -> bool {
 
 #[allow(clippy::too_many_lines)]
 fn parse_blocks(lines: &[String]) -> Vec<Block> {
+    parse_blocks_depth(lines, 0)
+}
+
+fn parse_blocks_depth(lines: &[String], depth: usize) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let n = lines.len();
     let mut i = 0;
@@ -1197,9 +1586,16 @@ fn parse_blocks(lines: &[String]) -> Vec<Block> {
                 inner.push(ln.strip_prefix(' ').unwrap_or(ln).to_string());
                 j += 1;
             }
-            blocks.push(Block::Blockquote {
-                blocks: parse_blocks(&inner),
-            });
+            if depth >= crate::limits::MAX_MARKDOWN_DEPTH {
+                let text = inner.join("\n").trim().to_string();
+                if !text.is_empty() {
+                    blocks.push(Block::Paragraph { text });
+                }
+            } else {
+                blocks.push(Block::Blockquote {
+                    blocks: parse_blocks_depth(&inner, depth + 1),
+                });
+            }
             i = j;
         } else if line.contains('|')
             && i + 1 < n
@@ -1225,9 +1621,17 @@ fn parse_blocks(lines: &[String]) -> Vec<Block> {
             });
             i = j;
         } else if is_list_marker(trimmed_start) {
-            let (list_block, nxt) = parse_list(lines, i);
-            blocks.push(list_block);
-            i = nxt;
+            if depth >= crate::limits::MAX_MARKDOWN_DEPTH {
+                let text = trimmed_start.trim().to_string();
+                if !text.is_empty() {
+                    blocks.push(Block::Paragraph { text });
+                }
+                i += 1;
+            } else {
+                let (list_block, nxt) = parse_list_depth(lines, i, depth + 1);
+                blocks.push(list_block);
+                i = nxt;
+            }
         } else {
             let mut para: Vec<String> = Vec::new();
             let mut j = i;
@@ -1274,7 +1678,7 @@ fn parse_blocks(lines: &[String]) -> Vec<Block> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn parse_list(lines: &[String], start: usize) -> (Block, usize) {
+fn parse_list_depth(lines: &[String], start: usize, depth: usize) -> (Block, usize) {
     let n = lines.len();
     let first = trim_start_chars(&lines[start], " \t");
     let ordered = first.chars().next().is_some_and(|c| c.is_ascii_digit());
@@ -1353,7 +1757,7 @@ fn parse_list(lines: &[String], start: usize) -> (Block, usize) {
             }
             items.push(ListItem {
                 task,
-                blocks: parse_blocks(&item_lines),
+                blocks: parse_blocks_depth(&item_lines, depth),
             });
         } else {
             break;

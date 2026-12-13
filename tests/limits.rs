@@ -337,3 +337,42 @@ fn an_ordinary_document_is_unaffected() {
     let doc = r#"{"id":"n","kind":{"$type":"Markdown","text":"hello"}}"#;
     assert!(decode_node(doc).is_ok());
 }
+
+fn nested_shape_groups(n: usize) -> String {
+    format!(
+        r#"{{"id":"sg","kind":{{"$type":"Drawing","shapes":[{}{{"$type":"Circle","cx":10,"cy":10,"r":5,"style":{{}}}}{}],"style":{{}},"viewBox":{{"height":100,"minX":0,"minY":0,"width":100}}}}}}"#,
+        r#"{"$type":"Group","children":["#.repeat(n - 1),
+        r#"],"style":{}}"#.repeat(n - 1)
+    )
+}
+
+fn nested_local_bindings(n: usize) -> String {
+    format!(
+        r#"{{"id":"lb","kind":{{"$type":"Markdown","text":{{"$type":"Bound","binding":{}{{"$type":"Static","value":"ok"}}{}}}}}}}"#,
+        r#"{"$type":"Local","flushOn":{"$type":"OnBlur"},"format":"<closure>","initialFrom":"#
+            .repeat(n - 1),
+        r#","parse":"<closure>"}"#.repeat(n - 1)
+    )
+}
+
+#[test]
+fn accepts_and_refuses_shape_group_at_depth_boundary() {
+    let at_max = decode_node(&nested_shape_groups(MAX_NODE_DEPTH));
+    assert!(
+        at_max.is_ok(),
+        "Shape.Group at MAX_NODE_DEPTH must decode: {at_max:?}"
+    );
+    let over = decode_node(&nested_shape_groups(MAX_NODE_DEPTH + 1)).unwrap_err();
+    assert_eq!(over.code.as_str(), "LIMIT_EXCEEDED");
+}
+
+#[test]
+fn accepts_and_refuses_binding_chain_at_depth_boundary() {
+    let at_max = decode_node(&nested_local_bindings(MAX_NODE_DEPTH));
+    assert!(
+        at_max.is_ok(),
+        "Binding chain at MAX_NODE_DEPTH must decode: {at_max:?}"
+    );
+    let over = decode_node(&nested_local_bindings(MAX_NODE_DEPTH + 1)).unwrap_err();
+    assert_eq!(over.code.as_str(), "LIMIT_EXCEEDED");
+}

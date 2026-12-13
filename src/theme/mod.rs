@@ -14,9 +14,9 @@ pub use contrast::{
 pub use manifest::{
     DEFAULT_WEIGHT, Invariant, InvariantKind, ManifestDefect, ManifestDefectCode, ManifestMeta,
     ManifestRole, ManifestToken, MotionBudget, RoleBinding, TONES, ThemeManifest, decode, encode,
-    encode_manifest_defect, merge, of_json, project_from_css_custom_properties, project_from_dtcg,
-    project_from_fuaran_tone_vars, scan_css_blocks, to_json, tone_contrast, tone_of_string,
-    tone_rgba, validate,
+    encode_manifest_defect, merge, of_json, of_json_checked, project_from_css_custom_properties,
+    project_from_dtcg, project_from_fuaran_tone_vars, scan_css_blocks, to_json, tone_contrast,
+    tone_of_string, tone_rgba, validate,
 };
 
 // The style-observer pure tier — resolved-style FACTS in, typed `StyleFlag`s

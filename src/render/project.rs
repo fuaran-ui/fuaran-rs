@@ -49,14 +49,17 @@ use crate::wire::{
 /// point [`ClientSession::project_resolved`](crate::client::ClientSession::project_resolved)
 /// encodes.
 pub fn project_resolved(sources: &BindingSources, tree: &Node) -> Node {
-    project_node(sources, tree)
+    project_node(sources, tree, 1)
 }
 
-fn project_node(sources: &BindingSources, node: &Node) -> Node {
+fn project_node(sources: &BindingSources, node: &Node, depth: usize) -> Node {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return node.clone();
+    }
     Node {
         id: node.id.clone(),
-        kind: project_kind(sources, &node.kind),
-        state: project_state(sources, &node.state),
+        kind: project_kind(sources, &node.kind, depth),
+        state: project_state(sources, &node.state, depth),
         style: node.style,
         accessibility: node.accessibility.clone(),
         // Phase 1112 - projected like every other content slot, so the resolved
@@ -76,16 +79,17 @@ fn project_node(sources: &BindingSources, node: &Node) -> Node {
 fn project_state(
     sources: &BindingSources,
     state: &crate::wire::StateBehaviour,
+    depth: usize,
 ) -> crate::wire::StateBehaviour {
     crate::wire::StateBehaviour {
         on_loading: state
             .on_loading
             .as_ref()
-            .map(|n| Box::new(project_node(sources, n))),
+            .map(|n| Box::new(project_node(sources, n, depth + 1))),
         on_empty: state
             .on_empty
             .as_ref()
-            .map(|n| Box::new(project_node(sources, n))),
+            .map(|n| Box::new(project_node(sources, n, depth + 1))),
         on_error: state.on_error,
     }
 }
@@ -111,14 +115,18 @@ fn map_text(sources: &BindingSources, text: &TextSource) -> TextSource {
 fn project_tree_item(
     sources: &BindingSources,
     item: &crate::wire::TreeItem,
+    depth: usize,
 ) -> crate::wire::TreeItem {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return item.clone();
+    }
     crate::wire::TreeItem {
         id: item.id.clone(),
         label: map_text(sources, &item.label),
         children: item
             .children
             .iter()
-            .map(|c| project_tree_item(sources, c))
+            .map(|c| project_tree_item(sources, c, depth + 1))
             .collect(),
         icon: item.icon.clone(),
     }
@@ -149,15 +157,18 @@ fn map_opt_scalar_number(sources: &BindingSources, binding: &Option<Binding>) ->
     binding.as_ref().map(|b| map_scalar_number(sources, b))
 }
 
-fn project_children(sources: &BindingSources, nodes: &[Node]) -> Vec<Node> {
-    nodes.iter().map(|n| project_node(sources, n)).collect()
+fn project_children(sources: &BindingSources, nodes: &[Node], depth: usize) -> Vec<Node> {
+    nodes
+        .iter()
+        .map(|n| project_node(sources, n, depth + 1))
+        .collect()
 }
 
-fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
+fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> NodeKind {
     match kind {
         // ── Layout (recurse children; map headings) ──────────────────────────
         NodeKind::Box(spec) => NodeKind::Box(BoxSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             heading: map_opt_text(sources, &spec.heading),
             layout: spec.layout.clone(),
             role: spec.role,
@@ -167,11 +178,11 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             break_before: spec.break_before,
         }),
         NodeKind::SplitPanel(spec) => NodeKind::SplitPanel(SplitPanelSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             weight: spec.weight,
         }),
         NodeKind::Tabs(spec) => NodeKind::Tabs(TabsSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             orientation: spec.orientation,
             active_index: spec.active_index.clone(),
             on_select: spec.on_select,
@@ -190,22 +201,22 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
         }),
         NodeKind::Stepper(spec) => NodeKind::Stepper(StepperSpec {
             active_step: spec.active_step.clone(),
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             on_select: spec.on_select,
         }),
         NodeKind::SummaryList(spec) => NodeKind::SummaryList(SummaryListSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             heading: map_opt_text(sources, &spec.heading),
         }),
         NodeKind::Disclosure(spec) => NodeKind::Disclosure(DisclosureSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             default_open: spec.default_open,
             heading: map_text(sources, &spec.heading),
             open: spec.open.clone(),
             on_toggle: spec.on_toggle,
         }),
         NodeKind::Modal(spec) => NodeKind::Modal(ModalSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             dismissable: spec.dismissable,
             open: spec.open.clone(),
             on_dismiss: spec.on_dismiss.clone(),
@@ -214,7 +225,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             anchor: spec.anchor.clone(),
         }),
         NodeKind::ScrollArea(spec) => NodeKind::ScrollArea(ScrollAreaSpec {
-            children: project_children(sources, &spec.children),
+            children: project_children(sources, &spec.children, depth),
             orientation: spec.orientation,
             max_height: spec.max_height,
             max_width: spec.max_width,
@@ -379,7 +390,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             items: spec
                 .items
                 .iter()
-                .map(|i| project_tree_item(sources, i))
+                .map(|i| project_tree_item(sources, i, 1))
                 .collect(),
             expanded_state_key: spec.expanded_state_key.clone(),
             selection_state_key: spec.selection_state_key.clone(),
@@ -402,7 +413,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             shapes: spec
                 .shapes
                 .iter()
-                .map(|s| project_shape(sources, s))
+                .map(|s| project_shape(sources, s, 1))
                 .collect(),
             style: spec.style.clone(),
             title: map_opt_text(sources, &spec.title),
@@ -610,8 +621,8 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
         // ── Structural (recurse subtrees) ────────────────────────────────────
         NodeKind::Custom(spec) => NodeKind::Custom(spec.clone()),
         NodeKind::ErrorBoundary(spec) => NodeKind::ErrorBoundary(ErrorBoundarySpec {
-            child: Box::new(project_node(sources, &spec.child)),
-            fallback: Box::new(project_node(sources, &spec.fallback)),
+            child: Box::new(project_node(sources, &spec.child, depth + 1)),
+            fallback: Box::new(project_node(sources, &spec.fallback, depth + 1)),
         }),
         NodeKind::Switch(spec) => NodeKind::Switch(SwitchSpec {
             on: spec.on.clone(),
@@ -620,15 +631,15 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
                 .iter()
                 .map(|c| crate::wire::SwitchCase {
                     condition: c.condition.clone(),
-                    child: project_node(sources, &c.child),
+                    child: project_node(sources, &c.child, depth + 1),
                 })
                 .collect(),
-            default: Box::new(project_node(sources, &spec.default)),
+            default: Box::new(project_node(sources, &spec.default, depth + 1)),
             auto_advance_ms: spec.auto_advance_ms,
         }),
         NodeKind::FragmentDecl(spec) => NodeKind::FragmentDecl(FragmentDeclSpec {
             name: spec.name.clone(),
-            body: Box::new(project_node(sources, &spec.body)),
+            body: Box::new(project_node(sources, &spec.body, depth + 1)),
             holes: spec.holes.clone(),
             effect: spec.effect.clone(),
         }),
@@ -637,7 +648,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             args: spec
                 .args
                 .iter()
-                .map(|(k, a)| (k.clone(), project_fragment_arg(sources, a)))
+                .map(|(k, a)| (k.clone(), project_fragment_arg(sources, a, depth)))
                 .collect(),
         }),
         NodeKind::Mount(spec) => NodeKind::Mount(MountSpec {
@@ -645,7 +656,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             inputs: spec
                 .inputs
                 .iter()
-                .map(|(k, a)| (k.clone(), project_fragment_arg(sources, a)))
+                .map(|(k, a)| (k.clone(), project_fragment_arg(sources, a, depth)))
                 .collect(),
             channel: spec.channel.clone(),
             capabilities: spec.capabilities.clone(),
@@ -654,19 +665,25 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
     }
 }
 
-fn project_fragment_arg(sources: &BindingSources, arg: &FragmentArg) -> FragmentArg {
+fn project_fragment_arg(sources: &BindingSources, arg: &FragmentArg, depth: usize) -> FragmentArg {
     match arg {
         FragmentArg::Slot { tree } => FragmentArg::Slot {
-            tree: Box::new(project_node(sources, tree)),
+            tree: Box::new(project_node(sources, tree, depth + 1)),
         },
         FragmentArg::Value(v) => FragmentArg::Value(v.clone()),
     }
 }
 
-fn project_shape(sources: &BindingSources, shape: &Shape) -> Shape {
+fn project_shape(sources: &BindingSources, shape: &Shape, depth: usize) -> Shape {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return shape.clone();
+    }
     match shape {
         Shape::Group { children, style } => Shape::Group {
-            children: children.iter().map(|c| project_shape(sources, c)).collect(),
+            children: children
+                .iter()
+                .map(|c| project_shape(sources, c, depth + 1))
+                .collect(),
             style: style.clone(),
         },
         Shape::Label { x, y, text, style } => Shape::Label {

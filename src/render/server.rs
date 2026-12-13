@@ -98,6 +98,9 @@ struct Ctx<'a> {
     fragments: HashMap<String, &'a Node>,
     islands: &'a HashSet<String>,
     expanding: std::cell::RefCell<HashSet<String>>,
+    depth: std::cell::Cell<usize>,
+    expanded_nodes: std::cell::Cell<usize>,
+    skeleton_rows: std::cell::Cell<i64>,
     /// Phase 2804 — whether a lowered chart offers its data table.
     chart_table: ChartTablePolicy,
 }
@@ -187,7 +190,65 @@ fn render_children(ctx: &Ctx<'_>, nodes: &[Node]) -> String {
     nodes.iter().map(|n| render_node(ctx, n)).collect()
 }
 
+struct RenderDepthGuard<'a, 'b> {
+    ctx: &'b Ctx<'a>,
+    prev: usize,
+}
+
+impl Drop for RenderDepthGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.ctx.depth.set(self.prev);
+    }
+}
+
 fn render_node(ctx: &Ctx<'_>, node: &Node) -> String {
+    let prev_depth = ctx.depth.get();
+    let depth = prev_depth + 1;
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return text_el(
+            "div",
+            &[
+                ("id", s(node.id.clone())),
+                ("data-fuaran-node-id", s(node.id.clone())),
+                (
+                    "data-fuaran-depth-exceeded",
+                    s(crate::limits::MAX_NODE_DEPTH.to_string()),
+                ),
+                ("class", s("fuaran-depth-exceeded")),
+                ("role", s("note")),
+            ],
+            &format!(
+                "[subtree omitted: nesting exceeds the wire limit MaxDepth = {}]",
+                crate::limits::MAX_NODE_DEPTH
+            ),
+        );
+    }
+    if !ctx.expanding.borrow().is_empty() {
+        let count = ctx.expanded_nodes.get() + 1;
+        ctx.expanded_nodes.set(count);
+        if count > crate::limits::MAX_NODES {
+            return text_el(
+                "div",
+                &[
+                    ("id", s(node.id.clone())),
+                    ("data-fuaran-node-id", s(node.id.clone())),
+                    ("data-fuaran-fragment-budget", s("exceeded")),
+                    ("class", s("fuaran-depth-exceeded")),
+                    ("role", s("note")),
+                ],
+                &format!(
+                    "[subtree omitted: expanded fragment budget exceeds MaxNodes = {}]",
+                    crate::limits::MAX_NODES
+                ),
+            );
+        }
+    }
+    ctx.depth.set(depth);
+    let _depth_guard = RenderDepthGuard {
+        ctx,
+        prev: prev_depth,
+    };
+
     // Phase 1535 — conditional presence, resolved through the SCALAR path so a
     // `Transform` yielding one cell and an `Expr` both work here.
     //
@@ -639,10 +700,19 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             &render_text(ctx.sources, &spec.label),
         ),
         NodeKind::Skeleton(spec) => {
-            let rows: String = (0..spec.rows.max(0))
+            let requested = spec.rows.max(0);
+            let used = ctx.skeleton_rows.get();
+            let remaining = (crate::limits::MAX_SKELETON_ROWS - used).max(0);
+            let allowed = requested.min(remaining);
+            ctx.skeleton_rows.set(used + allowed);
+            let rows: String = (0..allowed)
                 .map(|_| el("div", &[("class", s("fuaran-skeleton-row"))], ""))
                 .collect();
-            el("div", &[("class", s("fuaran-skeleton"))], &rows)
+            let mut attrs = vec![("class", s("fuaran-skeleton"))];
+            if requested > allowed {
+                attrs.push(("data-fuaran-skeleton-truncated", s("true")));
+            }
+            el("div", &attrs, &rows)
         }
         NodeKind::Icon(spec) => {
             // Phase 821 — the standalone icon-only display kind. The glyph
@@ -2336,10 +2406,20 @@ fn draw_close(ctx: &Ctx<'_>, style: &crate::wire::DrawStyle, element: &str) -> S
 }
 
 fn render_shape(ctx: &Ctx<'_>, sh: &crate::wire::Shape) -> String {
+    render_shape_depth(ctx, sh, 1)
+}
+
+fn render_shape_depth(ctx: &Ctx<'_>, sh: &crate::wire::Shape, depth: usize) -> String {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return "<g class=\"fuaran-drawing-group fuaran-depth-exceeded\" data-fuaran-drawing-depth=\"exceeded\"/>".to_string();
+    }
     use crate::wire::Shape as S;
     match sh {
         S::Group { children, style } => {
-            let inner: String = children.iter().map(|c| render_shape(ctx, c)).collect();
+            let inner: String = children
+                .iter()
+                .map(|c| render_shape_depth(ctx, c, depth + 1))
+                .collect();
             format!(
                 "<g class=\"fuaran-drawing-group\"{}>{}{inner}</g>",
                 draw_style_attrs(style, false),
@@ -4965,6 +5045,20 @@ fn render_fragment_ref(ctx: &Ctx<'_>, parent_node_id: &str, name: &str) -> Strin
             &format!("[fuaran:fragment cycle '{name}']"),
         );
     }
+    if ctx.expanded_nodes.get() >= crate::limits::MAX_NODES {
+        return text_el(
+            "div",
+            &[
+                ("class", s("fuaran-depth-exceeded")),
+                ("data-fuaran-fragment-budget", s("exceeded")),
+                ("role", s("note")),
+            ],
+            &format!(
+                "[subtree omitted: expanded fragment budget exceeds MaxNodes = {}]",
+                crate::limits::MAX_NODES
+            ),
+        );
+    }
     let Some(body) = ctx.fragments.get(name) else {
         return text_el(
             "div",
@@ -5032,6 +5126,9 @@ pub fn render_to_html_with_chart_table(
         fragments,
         islands: &no_islands,
         expanding: std::cell::RefCell::new(HashSet::new()),
+        depth: std::cell::Cell::new(0),
+        expanded_nodes: std::cell::Cell::new(0),
+        skeleton_rows: std::cell::Cell::new(0),
         chart_table,
     };
     render_node(&ctx, tree)
@@ -5131,6 +5228,9 @@ pub fn render_with_islands_with_egress(
         fragments,
         islands: &islands,
         expanding: std::cell::RefCell::new(HashSet::new()),
+        depth: std::cell::Cell::new(0),
+        expanded_nodes: std::cell::Cell::new(0),
+        skeleton_rows: std::cell::Cell::new(0),
         chart_table: ChartTablePolicy::default(),
     };
     let static_html = render_node(&ctx, tree);

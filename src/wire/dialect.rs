@@ -2505,6 +2505,11 @@ pub(super) const DECODE_ENTER: &[(&str, &str, &str)] = &[
     ),
     ("TreeOp", "enter_op", "the §21.5 op-axis bound"),
     ("TreeItem", "enter_tree_item", "the tree item nesting bound"),
+    (
+        "Shape",
+        "enter_shape",
+        "the §21.5 shape group nesting bound",
+    ),
 ];
 
 /// `(union, hand function, reason)`: `fn(path, j) -> Option<DResult<Union>>`, tried
