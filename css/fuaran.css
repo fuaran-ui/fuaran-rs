@@ -2448,7 +2448,6 @@ body {
 /* Single shared label rule across every labelled control: Form fields (text,
    checkbox, choice, etc.), Select, Filters chips, and FileUpload. */
 .fuaran-form-label,
-.fuaran-form-field-label,
 .fuaran-select-label,
 .fuaran-filter-label,
 .fuaran-file-upload-label {
@@ -2964,12 +2963,6 @@ body {
 }
 
 .fuaran-chart-placeholder,
-.fuaran-map-placeholder {
-  font-family: monospace;
-  font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
-  white-space: pre-wrap;
-}
 
 .fuaran-map-marker-list {
   margin-top: var(--fuaran-space-sm, 8px);
