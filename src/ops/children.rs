@@ -200,6 +200,7 @@ macro_rules! held {
             | NodeKind::Progress(_)
             | NodeKind::Skeleton(_)
             | NodeKind::Icon(_)
+            | NodeKind::Divider(_)
             | NodeKind::LabelValueRow(_)
             | NodeKind::Fact(_)
             | NodeKind::Link(_)

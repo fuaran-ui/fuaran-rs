@@ -86,7 +86,7 @@ mod dialect;
 use dialect::{
     CASE_SLOTS, CATEGORIES, Check, DECODE_ALIASES, DECODE_CHECKS, DECODE_ENTER, DECODE_HOOKS,
     DECODE_OWNERS, DERIVES, ENCODE_HOOKS, ENCODE_OWNERS, ENUM_ALIASES, FIELDS, HAND_TYPES,
-    HOST_SLOTS, Hook, INLINED, KIND_PAYLOADS, NOTES, TYPE_NAMES, UNION_PRE,
+    HOST_SLOTS, Hook, INLINED, KIND_PAYLOADS, KIND_PRE, NOTES, TYPE_NAMES, UNION_PRE,
 };
 
 /// Rust keywords an IDL field or case name can collide with, and how this host
@@ -2435,9 +2435,15 @@ fn write_codec(w: &mut String, idl: &Idl) -> Result<(), String> {
                 "        NodeKind::{tag}(m_0) => case_obj_hoisted(\"{tag}\", {}(m_0)),",
                 fn_name(&rust)
             );
+            let pre = KIND_PRE.iter().find(|(n, _, _)| *n == tag).map_or_else(
+                String::new,
+                |(_, hook, _)| {
+                    format!("if let Some(r) = {hook}(path, j) {{\n        return r;\n    }}\n    ")
+                },
+            );
             let _ = writeln!(
                 kind_fns,
-                "\nfn {variant_fn}(path: &str, j: &JVal) -> DResult<NodeKind> {{\n    Ok(NodeKind::{tag}(decode_{}(path, j)?))\n}}",
+                "\nfn {variant_fn}(path: &str, j: &JVal) -> DResult<NodeKind> {{\n    {pre}Ok(NodeKind::{tag}(decode_{}(path, j)?))\n}}",
                 fn_name(&rust)
             );
         }
@@ -2672,7 +2678,7 @@ fn check_codec_dialect(idl: &Idl, e: &Emit) -> Result<(), String> {
             ));
         }
     }
-    for (owner, _, _) in DECODE_ENTER.iter().chain(UNION_PRE) {
+    for (owner, _, _) in DECODE_ENTER.iter().chain(UNION_PRE).chain(KIND_PRE) {
         if !owner_has_field(idl, owner, "") {
             return Err(format!(
                 "dialect decode entry {owner} names nothing the IDL defines; delete it"

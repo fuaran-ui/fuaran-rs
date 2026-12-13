@@ -36,13 +36,13 @@ use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::render::bindings::{try_scalar_number, try_scalar_string};
 use crate::wire::{
-    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSpec, DisclosureSpec, DrawingHandle,
-    DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField, FormSpec, FragmentArg,
-    FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec, LabelValueRowSpec, LinkSpec,
-    ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec, MountSpec, Node, NodeKind,
-    ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec, StaticRows, StaticValue,
-    StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation, TabsSpec, TextSource,
-    ToastSpec,
+    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSpec, DisclosureSpec, DividerSpec,
+    DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField, FormSpec,
+    FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec, LabelValueRowSpec,
+    LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec, MountSpec, Node,
+    NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec, StaticRows,
+    StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation, TabsSpec,
+    TextSource, ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -306,6 +306,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         // Icon carries only scalar fields — no TextSource / scalar-number slot
         // to resolve.
         NodeKind::Icon(spec) => NodeKind::Icon(spec.clone()),
+        NodeKind::Divider(spec) => NodeKind::Divider(DividerSpec {
+            label: map_opt_text(sources, &spec.label),
+            orientation: spec.orientation,
+        }),
         NodeKind::LabelValueRow(spec) => NodeKind::LabelValueRow(LabelValueRowSpec {
             label: map_text(sources, &spec.label),
             value: map_scalar_number(sources, &spec.value),

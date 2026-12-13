@@ -137,15 +137,11 @@ pub(crate) fn sanitise_class_fragment(raw: &str) -> String {
     out
 }
 
-/// The per-kind class hook for the unified `Box` container, derived from
-/// role + layout so each retired kind's `fuaran-kind-*` hook is preserved.
+/// The per-kind class hook for the unified `Box` container, derived purely
+/// from its layout mode (D78: landmark roles live in `box_role_tag_and_class`).
 fn box_kind_class(spec: &BoxSpec) -> &'static str {
-    if spec.role == BoxRole::Card {
-        "fuaran-kind-card"
-    } else if spec.role == BoxRole::Dashboard || matches!(spec.layout, BoxLayout::Auto) {
+    if matches!(spec.layout, BoxLayout::Auto) {
         "fuaran-kind-dashboard"
-    } else if spec.role == BoxRole::Separator {
-        "fuaran-kind-divider"
     } else if matches!(spec.layout, BoxLayout::Grid { .. }) {
         "fuaran-kind-grid-layout"
     } else if matches!(spec.layout, BoxLayout::Masonry { .. }) {
@@ -154,6 +150,19 @@ fn box_kind_class(spec: &BoxSpec) -> &'static str {
         "fuaran-kind-masonry"
     } else {
         "fuaran-kind-stack"
+    }
+}
+
+/// The HTML landmark element tag and class for a `BoxRole` (Phase 3159 / D78).
+pub fn box_role_tag_and_class(role: BoxRole) -> (&'static str, &'static str) {
+    match role {
+        BoxRole::Group => ("div", "fuaran-box-group"),
+        BoxRole::Section => ("section", "fuaran-box-section"),
+        BoxRole::Main => ("main", "fuaran-box-main"),
+        BoxRole::Navigation => ("nav", "fuaran-box-navigation"),
+        BoxRole::Aside => ("aside", "fuaran-box-aside"),
+        BoxRole::Header => ("header", "fuaran-box-header"),
+        BoxRole::Footer => ("footer", "fuaran-box-footer"),
     }
 }
 
@@ -178,6 +187,7 @@ pub fn kind_class(kind: &NodeKind) -> String {
         NodeKind::Progress(_) => "fuaran-kind-progress".to_string(),
         NodeKind::Skeleton(_) => "fuaran-kind-skeleton".to_string(),
         NodeKind::Icon(_) => "fuaran-kind-icon".to_string(),
+        NodeKind::Divider(_) => "fuaran-kind-divider".to_string(),
         NodeKind::LabelValueRow(_) => "fuaran-kind-label-value-row".to_string(),
         NodeKind::Fact(_) => "fuaran-kind-fact".to_string(),
         NodeKind::Link(_) => "fuaran-kind-link".to_string(),

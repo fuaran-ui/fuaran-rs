@@ -37,7 +37,8 @@
     "FUARAN195",
     "FUARAN196",
     "FUARAN197",
-    "FUARAN198"
+    "FUARAN198",
+    "FUARAN199"
   ],
   "abstentionDefault": "Not ported. This is an honest 'not yet', not a principled exclusion: the set above is whichever rules this host happened to need, and an unported rule is a gap.",
   "abstained": {

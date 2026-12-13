@@ -129,7 +129,7 @@ fn exemplar(h: &Holes) -> Node {
         "rosetta-root",
         Orientation::Vertical,
         false,
-        BoxRole::Dashboard,
+        BoxRole::Section,
         Some("Revenue snapshot"),
         vec![strip],
     )

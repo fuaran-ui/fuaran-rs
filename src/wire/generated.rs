@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "550b6a650392ba6517e09a5764e85d933b56c5c8624509c8682b9efe851910a6";
+pub const IDL_SHA256: &str = "fb79beda4146656ed42378b654f9e7d1d2635cb9f01be4a3bb619b0b29f93e51";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -23,7 +23,7 @@ pub const IDL_VERSION: u32 = 1;
 
 bare_enum!(Appearance { Auto => "Auto", Plain => "Plain", Subtle => "Subtle", Outline => "Outline", Solid => "Solid" });
 bare_enum!(BadgeVariant { Neutral => "Neutral", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
-bare_enum!(BoxRole { Dashboard => "Dashboard", Card => "Card", Group => "Group", Separator => "Separator" });
+bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Navigation => "Navigation", Aside => "Aside", Header => "Header", Footer => "Footer" });
 bare_enum!(ButtonVariant { Primary => "Primary", Secondary => "Secondary", Tertiary => "Tertiary", Destructive => "Destructive" });
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
@@ -84,6 +84,7 @@ pub const CANONICAL_NODE_KINDS: &[&str] = &[
     "Custom",
     "DataGrid",
     "Disclosure",
+    "Divider",
     "Drawing",
     "Embed",
     "ErrorBoundary",
@@ -136,6 +137,7 @@ impl NodeKind {
             NodeKind::Custom(_) => "Custom",
             NodeKind::DataGrid(_) => "DataGrid",
             NodeKind::Disclosure(_) => "Disclosure",
+            NodeKind::Divider(_) => "Divider",
             NodeKind::Drawing(_) => "Drawing",
             NodeKind::Embed(_) => "Embed",
             NodeKind::ErrorBoundary(_) => "ErrorBoundary",
@@ -186,6 +188,7 @@ impl NodeKind {
             NodeKind::Custom(_) => NodeCategory::Structural,
             NodeKind::DataGrid(_) => NodeCategory::Visualisation,
             NodeKind::Disclosure(_) => NodeCategory::Layout,
+            NodeKind::Divider(_) => NodeCategory::Display,
             NodeKind::Drawing(_) => NodeCategory::Display,
             NodeKind::Embed(_) => NodeCategory::Display,
             NodeKind::ErrorBoundary(_) => NodeCategory::Structural,
@@ -226,7 +229,7 @@ impl NodeKind {
 }
 
 /// The `WRONG_NODE_KIND` refusal hint: every kind, grouped by category.
-pub(crate) const WRONG_NODE_KIND_HINT: &str = "a Layout primitive (Box | Disclosure | Modal | ScrollArea | SplitPanel | Stepper | SummaryList | Tabs), a Display primitive (Badge | Callout | CodeBlock | Drawing | Embed | Fact | Heading | Icon | Image | LabelValueRow | Link | List | Markdown | Math | Media | Metric | Progress | Skeleton | Sparkline | Text | Toast | Tree), an Input primitive (Button | FileUpload | Filters | Form | Select), a Visualisation primitive (Chart | DataGrid | Map), or a Structural primitive (Custom | ErrorBoundary | FragmentDecl | FragmentRef | Mount | Switch)";
+pub(crate) const WRONG_NODE_KIND_HINT: &str = "a Layout primitive (Box | Disclosure | Modal | ScrollArea | SplitPanel | Stepper | SummaryList | Tabs), a Display primitive (Badge | Callout | CodeBlock | Divider | Drawing | Embed | Fact | Heading | Icon | Image | LabelValueRow | Link | List | Markdown | Math | Media | Metric | Progress | Skeleton | Sparkline | Text | Toast | Tree), an Input primitive (Button | FileUpload | Filters | Form | Select), a Visualisation primitive (Chart | DataGrid | Map), or a Structural primitive (Custom | ErrorBoundary | FragmentDecl | FragmentRef | Mount | Switch)";
 
 // ─── Discriminator sets (§3.3) ──────────────────────────────────────────────
 //
@@ -681,6 +684,12 @@ pub struct DisclosureSpec {
     pub heading: TextSource,
     pub on_toggle: Option<Closure>,
     pub open: Binding,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DividerSpec {
+    pub label: Option<TextSource>,
+    pub orientation: Orientation,
 }
 
 /// A bounded, typed vector-graphics primitive (`DisplayKind.Drawing`). Geometry
@@ -2408,6 +2417,7 @@ pub enum NodeKind {
     Custom(CustomSpec),
     DataGrid(GridSpec),
     Disclosure(DisclosureSpec),
+    Divider(DividerSpec),
     Drawing(DrawingSpec),
     Embed(EmbedSpec),
     ErrorBoundary(ErrorBoundarySpec),
@@ -2595,6 +2605,7 @@ pub enum TreeOp {
 pub(crate) mod defaults {
     use super::*;
     pub(crate) const BADGE_VARIANT: BadgeVariant = BadgeVariant::Neutral;
+    pub(crate) const BOX_ROLE: BoxRole = BoxRole::Group;
     pub(crate) const BOX_KEEP_TOGETHER: bool = false;
     pub(crate) const BOX_BREAK_BEFORE: bool = false;
     pub(crate) const BUTTON_VARIANT: ButtonVariant = ButtonVariant::Secondary;
@@ -2608,6 +2619,7 @@ pub(crate) mod defaults {
     pub(crate) const DATA_GRID_KEEP_ROWS_TOGETHER: bool = false;
     pub(crate) const DATA_GRID_REPEAT_HEADER: bool = false;
     pub(crate) const DATA_GRID_EXPORTABLE: bool = false;
+    pub(crate) const DIVIDER_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const EMBED_ASPECT_RATIO: ImageAspect = ImageAspect::Natural;
     pub(crate) const FACT_EMPHASIS: bool = false;
     pub(crate) const FACT_TONE: ToneVariant = ToneVariant::Default;
@@ -2695,7 +2707,9 @@ pub(super) mod gen_encode {
             f.push(field("heading", text_source(x)));
         }
         f.push(field("layout", box_layout(m_layout)));
-        f.push(field("role", s(m_role.as_str())));
+        if *m_role != defaults::BOX_ROLE {
+            f.push(field("role", s(m_role.as_str())));
+        }
         if *m_keep_together != defaults::BOX_KEEP_TOGETHER {
             f.push(field("keepTogether", boolean(*m_keep_together)));
         }
@@ -2899,6 +2913,18 @@ pub(super) mod gen_encode {
             f.push(field("onToggle", CLOSURE.to_string()));
         }
         f.push(field("open", binding(m_open)));
+        obj(f)
+    }
+
+    pub(in super::super) fn divider_spec(v: &DividerSpec) -> String {
+        let DividerSpec { label: m_label, orientation: m_orientation } = v;
+        let mut f: Vec<Field> = vec![];
+        if let Some(x) = m_label {
+            f.push(field("label", text_source(x)));
+        }
+        if *m_orientation != defaults::DIVIDER_ORIENTATION {
+            f.push(field("orientation", s(m_orientation.as_str())));
+        }
         obj(f)
     }
 
@@ -3419,6 +3445,7 @@ pub(super) mod gen_encode {
             NodeKind::Custom(m_0) => case_obj_hoisted("Custom", custom_spec(m_0)),
             NodeKind::DataGrid(m_0) => case_obj_hoisted("DataGrid", grid_spec(m_0)),
             NodeKind::Disclosure(m_0) => case_obj_hoisted("Disclosure", disclosure_spec(m_0)),
+            NodeKind::Divider(m_0) => case_obj_hoisted("Divider", divider_spec(m_0)),
             NodeKind::Drawing(m_0) => case_obj_hoisted("Drawing", drawing_spec(m_0)),
             NodeKind::Embed(m_0) => case_obj_hoisted("Embed", embed_spec(m_0)),
             NodeKind::ErrorBoundary(m_0) => case_obj_hoisted("ErrorBoundary", error_boundary_spec(m_0)),
@@ -4685,7 +4712,7 @@ pub(super) mod gen_decode {
         let m_children = field_req(path, fields, "children", &[], "Box.children: list of Node", |p, j| dec_list(p, j, decode_node_ast))?;
         let m_heading = field_opt(path, fields, "heading", &["title"], decode_text_source)?;
         let m_layout = field_req(path, fields, "layout", &[], "Box.layout: BoxLayout", decode_box_layout)?;
-        let m_role = field_req(path, fields, "role", &[], "Box.role: BoxRole", decode_box_role)?;
+        let m_role = field_or(path, fields, "role", &[], defaults::BOX_ROLE, decode_box_role)?;
         let m_keep_together = field_or(path, fields, "keepTogether", &[], defaults::BOX_KEEP_TOGETHER, as_bool)?;
         let m_break_before = field_or(path, fields, "breakBefore", &[], defaults::BOX_BREAK_BEFORE, as_bool)?;
         Ok(BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before })
@@ -4798,6 +4825,13 @@ pub(super) mod gen_decode {
         let m_on_toggle = field_opt(path, fields, "onToggle", &[], dec_closure)?;
         let m_open = field_req(path, fields, "open", &[], "Disclosure.open: Binding<boolean>", |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
         Ok(DisclosureSpec { children: m_children, default_open: m_default_open, heading: m_heading, on_toggle: m_on_toggle, open: m_open })
+    }
+
+    pub(in super::super) fn decode_divider_spec(path: &str, j: &JVal) -> DResult<DividerSpec> {
+        let fields = as_obj(path, j)?;
+        let m_label = field_opt(path, fields, "label", &[], decode_text_source)?;
+        let m_orientation = field_or(path, fields, "orientation", &[], defaults::DIVIDER_ORIENTATION, decode_orientation)?;
+        Ok(DividerSpec { label: m_label, orientation: m_orientation })
     }
 
     pub(in super::super) fn decode_drawing_spec(path: &str, j: &JVal) -> DResult<DrawingSpec> {
@@ -5158,6 +5192,7 @@ pub(super) mod gen_decode {
             "Custom" => kind_custom(path, j),
             "DataGrid" => kind_data_grid(path, j),
             "Disclosure" => kind_disclosure(path, j),
+            "Divider" => kind_divider(path, j),
             "Drawing" => kind_drawing(path, j),
             "Embed" => kind_embed(path, j),
             "ErrorBoundary" => kind_error_boundary(path, j),
@@ -5202,6 +5237,9 @@ pub(super) mod gen_decode {
     }
 
     fn kind_box(path: &str, j: &JVal) -> DResult<NodeKind> {
+        if let Some(r) = box_legacy_role_lowering(path, j) {
+            return r;
+        }
         Ok(NodeKind::Box(decode_box_spec(path, j)?))
     }
 
@@ -5231,6 +5269,10 @@ pub(super) mod gen_decode {
 
     fn kind_disclosure(path: &str, j: &JVal) -> DResult<NodeKind> {
         Ok(NodeKind::Disclosure(decode_disclosure_spec(path, j)?))
+    }
+
+    fn kind_divider(path: &str, j: &JVal) -> DResult<NodeKind> {
+        Ok(NodeKind::Divider(decode_divider_spec(path, j)?))
     }
 
     fn kind_drawing(path: &str, j: &JVal) -> DResult<NodeKind> {
@@ -7546,6 +7588,9 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Disclosure.heading",
     "Kind.Disclosure.onToggle",
     "Kind.Disclosure.open",
+    "Kind.Divider",
+    "Kind.Divider.label",
+    "Kind.Divider.orientation",
     "Kind.Drawing",
     "Kind.Drawing.description",
     "Kind.Drawing.handles",
@@ -7957,6 +8002,8 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Disclosure", "defaultOpen", false),
     ("Disclosure", "heading", false),
     ("Disclosure", "open", true),
+    ("Divider", "label", false),
+    ("Divider", "orientation", false),
     ("Drawing", "description", false),
     ("Drawing", "handles", false),
     ("Drawing", "manipulation", false),

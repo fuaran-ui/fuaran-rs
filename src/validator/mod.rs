@@ -50,14 +50,15 @@
 //! | `FUARAN196` | Error | `Drawing.handles[i]` has non-finite or non-positive `step` or `hitRadius` (Phase 3077) |
 //! | `FUARAN197` | Error | two or more handle axes share a `stateKey` (including `xStateKey == yStateKey`) or collide with `Drawing.manipulation` on the same drawing (Phase 3077) |
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
+//! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
 
 use std::collections::HashSet;
 
-use crate::canonical::{JVal, parse};
+use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
 use crate::wire::{
-    Action, Binding, FormFieldKind, MediaKind, Node, NodeKind, StaticValue, SwitchCondition,
-    TextSource, TreeOp, encode_node,
+    Action, Binding, BoxRole, FormFieldKind, FragmentArg, MediaKind, Node, NodeKind, StaticValue,
+    SwitchCondition, TextSource, TreeOp, encode_node,
 };
 
 /// The code of a repeated node id, one finding per occurrence after the first
@@ -74,6 +75,10 @@ pub(crate) const EMPTY_ID: &str = "FUARAN-EMPTY-ID";
 /// content only. It names the member so an author's mistaken one (a misspelt
 /// or misplaced member) does not round-trip unremarked.
 pub(crate) const KEPT_MEMBER: &str = "FUARAN175";
+
+/// The code of a duplicate or nested statically non-hidden `BoxRole::Main`
+/// landmark within a document or `Mount` scope (Phase 3159 / D78).
+pub(crate) const MAIN_LANDMARK: &str = "FUARAN199";
 
 /// Finding severity, matching the sibling validators' two-level surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,6 +510,11 @@ impl Walker {
             NodeKind::SummaryList(s) => {
                 if let Some(heading) = &s.heading {
                     self.check_text(id, heading);
+                }
+            }
+            NodeKind::Divider(s) => {
+                if let Some(label) = &s.label {
+                    self.check_text(id, label);
                 }
             }
             // No bounded-primitive / binding surface to lint (children are
@@ -1690,6 +1700,103 @@ enum Scope {
     Fragment,
 }
 
+fn is_node_statically_hidden(n: &Node) -> bool {
+    if matches!(
+        &n.visible,
+        Some(Binding::Static {
+            value: StaticValue::Ast(JVal::Bool(false)),
+        })
+    ) {
+        return true;
+    }
+    matches!(
+        n.accessibility.as_ref().and_then(|a| a.hidden.as_ref()),
+        Some(Binding::Static {
+            value: StaticValue::Ast(JVal::Bool(true)),
+        })
+    )
+}
+
+impl Walker {
+    fn check_main_landmarks(&mut self, root: &Node) {
+        let mut first_main_id: Option<String> = None;
+        self.walk_main_scope(root, &mut first_main_id, 0, None);
+    }
+
+    fn walk_main_scope(
+        &mut self,
+        n: &Node,
+        first_main_id: &mut Option<String>,
+        hidden_depth: usize,
+        active_main_id: Option<&str>,
+    ) {
+        let self_hidden = is_node_statically_hidden(n);
+        let effectively_hidden = hidden_depth > 0 || self_hidden;
+        let is_non_hidden_main =
+            !effectively_hidden && matches!(&n.kind, NodeKind::Box(bs) if bs.role == BoxRole::Main);
+        if is_non_hidden_main {
+            if let Some(ancestor_id) = active_main_id {
+                self.push(
+                    Severity::Error,
+                    MAIN_LANDMARK,
+                    &n.id,
+                    format!(
+                        "node '{}' declares BoxRole.Main which is nested inside ancestor main landmark '{ancestor_id}' — a document/mount scope may contain at most one statically non-hidden main landmark and it must not nest inside another main landmark (Phase 3159)",
+                        n.id
+                    ),
+                );
+            } else if let Some(first_id) = first_main_id.as_deref() {
+                self.push(
+                    Severity::Error,
+                    MAIN_LANDMARK,
+                    &n.id,
+                    format!(
+                        "node '{}' declares BoxRole.Main which duplicates main landmark '{first_id}' — a document/mount scope may contain at most one statically non-hidden main landmark and it must not nest inside another main landmark (Phase 3159)",
+                        n.id
+                    ),
+                );
+            } else {
+                *first_main_id = Some(n.id.clone());
+            }
+        }
+        let next_hidden = hidden_depth + usize::from(self_hidden);
+        let next_active = if is_non_hidden_main {
+            Some(n.id.as_str())
+        } else {
+            active_main_id
+        };
+        if let NodeKind::Mount(m) = &n.kind {
+            let mut slots: Vec<(&str, &Node)> = m
+                .inputs
+                .iter()
+                .filter_map(|(k, a)| match a {
+                    FragmentArg::Slot { tree } => Some((k.as_str(), &**tree)),
+                    FragmentArg::Value(_) => None,
+                })
+                .collect();
+            slots.sort_by(|(a, _), (b, _)| ordinal_cmp(a, b));
+            for (_, tree) in slots {
+                let mut nested_first: Option<String> = None;
+                self.walk_main_scope(tree, &mut nested_first, 0, None);
+            }
+            for opt_sub in [
+                n.state.on_loading.as_deref(),
+                n.state.on_empty.as_deref(),
+                n.fallback.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.walk_main_scope(opt_sub, first_main_id, next_hidden, next_active);
+            }
+            return;
+        }
+        for child in child_nodes(n) {
+            self.walk_main_scope(child, first_main_id, next_hidden, next_active);
+        }
+    }
+}
+
 fn validate_scoped(tree: &Node, options: ValidateOptions, scope: Scope) -> Vec<Finding> {
     let mut walker = Walker {
         orchestrated: options.orchestrated,
@@ -1697,6 +1804,7 @@ fn validate_scoped(tree: &Node, options: ValidateOptions, scope: Scope) -> Vec<F
         seen_ids: std::collections::HashMap::new(),
     };
     walker.walk(tree);
+    walker.check_main_landmarks(tree);
     if scope == Scope::WholeTree {
         walker.check_filter_edges(tree);
     }

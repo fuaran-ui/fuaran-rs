@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:44bd49838d075ac2
+/* fuaran-vocabulary-fingerprint: fv1:f16bfc790fd42bd9
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -369,10 +369,24 @@ body {
   flex-wrap: wrap;
 }
 
-.fuaran-layout-card {
-  background: var(--fuaran-tone-default-bg, #ffffff);
-  border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
-  border-radius: var(--fuaran-radius-lg, 8px);
+.fuaran-box-group,
+.fuaran-box-section,
+.fuaran-box-main,
+.fuaran-box-navigation,
+.fuaran-box-aside,
+.fuaran-box-header,
+.fuaran-box-footer {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.fuaran-box-group.fuaran-surface-region,
+.fuaran-box-section.fuaran-surface-region,
+.fuaran-box-main.fuaran-surface-region,
+.fuaran-box-navigation.fuaran-surface-region,
+.fuaran-box-aside.fuaran-surface-region,
+.fuaran-box-header.fuaran-surface-region,
+.fuaran-box-footer.fuaran-surface-region {
   padding: var(--fuaran-space-lg, 16px);
 }
 
@@ -4151,6 +4165,10 @@ html[data-fuaran-disconnected]::before {
 }
 
 /* ── Divider ───────────────────────────────────────── */
+.fuaran-divider {
+  box-sizing: border-box;
+}
+
 .fuaran-divider-horizontal {
   border: none;
   border-top: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
@@ -4701,7 +4719,7 @@ html[data-fuaran-disconnected]::before {
      version of the tile but a misleading one. `keepTogether`
      remains the way to say this about any OTHER container — this default covers
      only the shapes that are always atomic. */
-  .fuaran-layout-card,
+  .fuaran-surface-region,
   .fuaran-metric,
   .fuaran-fact,
   .fuaran-label-value-row,

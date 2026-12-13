@@ -44,7 +44,7 @@ let tree = Node {
         }],
         heading: None,
         layout: BoxLayout::Auto,
-        role: BoxRole::Dashboard,
+        role: BoxRole::Section,
         keep_together: false,
         break_before: false,
     }),

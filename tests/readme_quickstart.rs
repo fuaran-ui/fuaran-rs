@@ -58,7 +58,7 @@ fn quickstart() -> String {
             }],
             heading: None,
             layout: BoxLayout::Auto,
-            role: BoxRole::Dashboard,
+            role: BoxRole::Section,
             keep_together: false,
             break_before: false,
         }),
@@ -91,7 +91,7 @@ fn the_quick_start_encodes_the_tree_it_documents() {
         concat!(
             r#"{"id":"root","kind":{"$type":"Box","children":[{"id":"title","#,
             r#""kind":{"$type":"Heading","level":2,"text":"Channel performance"}}],"#,
-            r#""layout":{"$type":"Auto"},"role":"Dashboard"}}"#
+            r#""layout":{"$type":"Auto"},"role":"Section"}}"#
         ),
         "the documented quick-start no longer encodes to the canonical bytes"
     );

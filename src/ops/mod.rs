@@ -748,6 +748,12 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                         ..s.clone()
                     })
                 }),
+                ("Role", _) => patch(coerce::box_role(value), |x| {
+                    NodeKind::Box(crate::wire::BoxSpec {
+                        role: x,
+                        ..s.clone()
+                    })
+                }),
                 ("Children", _) => NotSupported,
                 _ => UnknownField,
             }
@@ -815,6 +821,21 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
             _ => UnknownField,
         },
         NodeKind::Modal(_) | NodeKind::ScrollArea(_) => UnknownField,
+        NodeKind::Divider(s) => match field {
+            "Label" => patch(coerce::text_source(value), |x| {
+                NodeKind::Divider(crate::wire::DividerSpec {
+                    label: Some(x),
+                    ..s.clone()
+                })
+            }),
+            "Orientation" => patch(coerce::orientation(value), |x| {
+                NodeKind::Divider(crate::wire::DividerSpec {
+                    orientation: x,
+                    ..s.clone()
+                })
+            }),
+            _ => UnknownField,
+        },
         NodeKind::FragmentDecl(s) => match field {
             "Name" => patch(coerce::string(value), |x| {
                 NodeKind::FragmentDecl(crate::wire::FragmentDeclSpec {

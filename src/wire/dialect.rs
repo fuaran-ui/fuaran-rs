@@ -2550,6 +2550,14 @@ pub(super) const UNION_PRE: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// `(kind, hand function, reason)`: `fn(path, j) -> Option<DResult<NodeKind>>`,
+/// tried before a `NodeKind` spec decoder (legacy §16 kind-level lowering).
+pub(super) const KIND_PRE: &[(&str, &str, &str)] = &[(
+    "Box",
+    "box_legacy_role_lowering",
+    "legacy Card / Dashboard / Separator box roles lower at node-kind decode (WIRE_FORMAT §16)",
+)];
+
 /// `(owner, IDL field, foreign spellings, reason)`: names a model writes for the
 /// field, decoded to it when the canonical name is absent and never encoded.
 pub(super) const DECODE_ALIASES: &[(&str, &str, &[&str], &str)] = &[

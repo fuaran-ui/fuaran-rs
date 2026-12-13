@@ -279,6 +279,7 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
         // expectation that pins it.
         NodeKind::Skeleton(_)
         | NodeKind::Icon(_)
+        | NodeKind::Divider(_)
         | NodeKind::Fact(_)
         | NodeKind::Image(_)
         // Phase 1076 — `Media` sits beside `Image` for the same reason: it
