@@ -4351,31 +4351,6 @@ pub(super) fn decode_text_i18n_args(
     field_or(path, fields, "args", &[], Vec::new(), decode_i18n_args)
 }
 
-/// `Fact.emphasis` — the behavioural bool, which a model also spells with the
-/// `Emphasis` style tokens.
-pub(super) fn decode_fact_emphasis(path: &str, fields: &Fields) -> DResult<bool> {
-    field_or(
-        path,
-        fields,
-        "emphasis",
-        &[],
-        defaults::FACT_EMPHASIS,
-        decode_emphasis_flag,
-    )
-}
-
-/// `LabelValueRow.emphasis` — as `Fact.emphasis`.
-pub(super) fn decode_row_emphasis(path: &str, fields: &Fields) -> DResult<bool> {
-    field_or(
-        path,
-        fields,
-        "emphasis",
-        &[],
-        defaults::LABEL_VALUE_ROW_EMPHASIS,
-        decode_emphasis_flag,
-    )
-}
-
 /// `SrcSetEntry.width` — Phase 1080: a POSITIVE integer pixel width. A `0w`
 /// candidate is not a small image but one a client can never select.
 pub(super) fn decode_src_set_width(path: &str, fields: &Fields) -> DResult<i64> {
@@ -4595,12 +4570,147 @@ fn check_affordance(path: &str, affordance: &Option<Affordance>, set: bool) -> D
     Ok(())
 }
 
-/// A `Button` is a CLICK (§31.2).
+fn decode_legacy_badge_variant(path: &str, j: &JVal) -> DResult<ToneVariant> {
+    let s = as_str(path, j)?;
+    match s {
+        "Neutral" | "Default" => Ok(ToneVariant::Subdued),
+        "Brand" => Ok(ToneVariant::Brand),
+        "Success" => Ok(ToneVariant::Success),
+        "Warning" => Ok(ToneVariant::Warning),
+        "Critical" | "Danger" => Ok(ToneVariant::Critical),
+        "Info" => Ok(ToneVariant::Info),
+        _ => Err(unknown_enum_case(
+            path,
+            s,
+            "Neutral | Brand | Success | Warning | Critical | Info",
+        )),
+    }
+}
+
+fn decode_legacy_button_variant(path: &str, j: &JVal) -> DResult<(ToneVariant, Appearance)> {
+    let s = as_str(path, j)?;
+    match s {
+        "Primary" => Ok((ToneVariant::Brand, Appearance::Solid)),
+        "Secondary" => Ok((ToneVariant::Default, Appearance::Outline)),
+        "Tertiary" => Ok((ToneVariant::Brand, Appearance::Plain)),
+        "Destructive" | "Danger" => Ok((ToneVariant::Critical, Appearance::Solid)),
+        _ => Err(unknown_enum_case(
+            path,
+            s,
+            "Primary | Secondary | Tertiary | Destructive",
+        )),
+    }
+}
+
+fn decode_legacy_heading_variant(path: &str, j: &JVal) -> DResult<StyleRole> {
+    let s = as_str(path, j)?;
+    match s {
+        "Standard" | "Default" => Ok(StyleRole::None),
+        "Eyebrow" => Ok(StyleRole::Eyebrow),
+        "Caption" => Ok(StyleRole::Caption),
+        "Lead" => Ok(StyleRole::Lede),
+        _ => Err(unknown_enum_case(
+            path,
+            s,
+            "Standard | Eyebrow | Caption | Lead",
+        )),
+    }
+}
+
+fn check_legacy_kind_style(path: &str, fields: &Fields, tag: &str) -> DResult<()> {
+    match tag {
+        "Badge" => {
+            if let Some(raw) = get(fields, "variant") {
+                decode_legacy_badge_variant(&format!("{path}.variant"), raw)?;
+            }
+        }
+        "Button" => {
+            if let Some(raw) = get(fields, "variant") {
+                decode_legacy_button_variant(&format!("{path}.variant"), raw)?;
+            }
+        }
+        "Heading" => {
+            if let Some(raw) = get(fields, "variant") {
+                decode_legacy_heading_variant(&format!("{path}.variant"), raw)?;
+            }
+        }
+        "Callout" | "Progress" | "Toast" | "Icon" => {
+            if let Some(raw) = get(fields, "tone") {
+                decode_tone_variant(&format!("{path}.tone"), raw)?;
+            }
+        }
+        "Metric" => {
+            if let Some(raw) = get(fields, "emphasis") {
+                decode_emphasis(&format!("{path}.emphasis"), raw)?;
+            }
+            if let Some(raw) = get(fields, "tone") {
+                decode_tone_variant(&format!("{path}.tone"), raw)?;
+            }
+            if let Some(raw) = get(fields, "weight") {
+                decode_style_weight(&format!("{path}.weight"), raw)?;
+            }
+        }
+        "Fact" => {
+            if let Some(raw) = get(fields, "emphasis") {
+                decode_emphasis_flag(&format!("{path}.emphasis"), raw)?;
+            }
+            if let Some(raw) = get(fields, "tone") {
+                decode_tone_variant(&format!("{path}.tone"), raw)?;
+            }
+        }
+        "LabelValueRow" => {
+            if let Some(raw) = get(fields, "emphasis") {
+                decode_emphasis_flag(&format!("{path}.emphasis"), raw)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn check_legacy_heading(path: &str, fields: &Fields, _: &HeadingSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Heading")
+}
+
+pub(super) fn check_legacy_metric(path: &str, fields: &Fields, _: &MetricSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Metric")
+}
+
+pub(super) fn check_legacy_fact(path: &str, fields: &Fields, _: &FactSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Fact")
+}
+
+pub(super) fn check_legacy_row(path: &str, fields: &Fields, _: &LabelValueRowSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "LabelValueRow")
+}
+
+pub(super) fn check_legacy_badge(path: &str, fields: &Fields, _: &BadgeSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Badge")
+}
+
+pub(super) fn check_legacy_callout(path: &str, fields: &Fields, _: &CalloutSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Callout")
+}
+
+pub(super) fn check_legacy_progress(path: &str, fields: &Fields, _: &ProgressSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Progress")
+}
+
+pub(super) fn check_legacy_toast(path: &str, fields: &Fields, _: &ToastSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Toast")
+}
+
+pub(super) fn check_legacy_icon(path: &str, fields: &Fields, _: &IconSpec) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Icon")
+}
+
+/// A `Button` is a CLICK (§31.2), and consumes/validates retired `Button.variant` (D79).
 pub(super) fn check_button_affordance(
     path: &str,
-    _fields: &Fields,
+    fields: &Fields,
     spec: &ButtonSpec,
 ) -> DResult<()> {
+    check_legacy_kind_style(path, fields, "Button")?;
     check_affordance(path, &spec.affordance, false)
 }
 
@@ -5038,8 +5148,110 @@ fn is_legacy_card_box(fields: &Fields) -> bool {
     is_box && is_card
 }
 
+fn apply_legacy_kind_style(fields: &Fields, style: &mut SemanticStyle) {
+    let Some((_, JVal::Obj(kind_fields))) = fields.iter().find(|(k, _)| k == "kind") else {
+        return;
+    };
+    let Some(JVal::Str(tag)) = kind_fields
+        .iter()
+        .find(|(k, _)| k == "$type")
+        .map(|(_, v)| v)
+    else {
+        return;
+    };
+    let find = |k: &str| kind_fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    match tag.as_str() {
+        "Badge" => {
+            if let Some(raw) = find("variant")
+                && let Ok(tone) = decode_legacy_badge_variant("", raw)
+                && style.tone == ToneVariant::Default
+            {
+                style.tone = tone;
+            }
+        }
+        "Button" => {
+            if let Some(raw) = find("variant")
+                && let Ok((tone, appearance)) = decode_legacy_button_variant("", raw)
+            {
+                if style.tone == ToneVariant::Default && tone != ToneVariant::Default {
+                    style.tone = tone;
+                }
+                if style.appearance == Appearance::Auto && appearance != Appearance::Auto {
+                    style.appearance = appearance;
+                }
+            }
+        }
+        "Heading" => {
+            if let Some(raw) = find("variant")
+                && let Ok(role) = decode_legacy_heading_variant("", raw)
+                && style.role == StyleRole::None
+                && role != StyleRole::None
+            {
+                style.role = role;
+            }
+        }
+        "Callout" | "Progress" | "Toast" | "Icon" => {
+            if let Some(raw) = find("tone")
+                && let Ok(tone) = decode_tone_variant("", raw)
+                && style.tone == ToneVariant::Default
+                && tone != ToneVariant::Default
+            {
+                style.tone = tone;
+            }
+        }
+        "Metric" => {
+            if let Some(raw) = find("tone")
+                && let Ok(tone) = decode_tone_variant("", raw)
+                && style.tone == ToneVariant::Default
+                && tone != ToneVariant::Default
+            {
+                style.tone = tone;
+            }
+            if let Some(raw) = find("weight")
+                && let Ok(weight) = decode_style_weight("", raw)
+                && style.weight == StyleWeight::Standard
+                && weight != StyleWeight::Standard
+            {
+                style.weight = weight;
+            }
+            if let Some(raw) = find("emphasis")
+                && let Ok(emphasis) = decode_emphasis("", raw)
+                && style.emphasis == Emphasis::Normal
+                && emphasis != Emphasis::Normal
+            {
+                style.emphasis = emphasis;
+            }
+        }
+        "Fact" => {
+            if let Some(raw) = find("tone")
+                && let Ok(tone) = decode_tone_variant("", raw)
+                && style.tone == ToneVariant::Default
+                && tone != ToneVariant::Default
+            {
+                style.tone = tone;
+            }
+            if let Some(raw) = find("emphasis")
+                && matches!(decode_emphasis_flag("", raw), Ok(true))
+                && style.emphasis == Emphasis::Normal
+            {
+                style.emphasis = Emphasis::Loud;
+            }
+        }
+        "LabelValueRow" => {
+            if let Some(raw) = find("emphasis")
+                && matches!(decode_emphasis_flag("", raw), Ok(true))
+                && style.emphasis == Emphasis::Normal
+            {
+                style.emphasis = Emphasis::Loud;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `Node.style` — absent is the default style; a legacy `Box(role: "Card")`
-/// inherits `SurfaceRole.Region` / `Appearance.Outline` where omitted or `Auto`.
+/// inherits `SurfaceRole.Region` / `Appearance.Outline` where omitted or `Auto`,
+/// and D79-retired per-spec visual fields lower unconditionally onto unset/default axes.
 pub(super) fn decode_node_style(path: &str, fields: &Fields) -> DResult<SemanticStyle> {
     let mut style = field_or(
         path,
@@ -5057,6 +5269,7 @@ pub(super) fn decode_node_style(path: &str, fields: &Fields) -> DResult<Semantic
             style.appearance = Appearance::Outline;
         }
     }
+    apply_legacy_kind_style(fields, &mut style);
     Ok(style)
 }
 
@@ -5603,38 +5816,12 @@ pub(crate) mod coerce {
         via(v, decode_box_role)
     }
 
-    pub fn tone(v: &JVal) -> C<ToneVariant> {
-        via(v, decode_tone_variant)
-    }
-
-    pub fn weight(v: &JVal) -> C<StyleWeight> {
-        via(v, decode_style_weight)
-    }
-
-    pub fn emphasis(v: &JVal) -> C<Emphasis> {
-        via(v, decode_emphasis)
-    }
-
     /// Phase 867 — `Metric.trendPolarity` for `UpdateProp`. Routed through the
     /// decode function, so an op naming the RESERVED `Neutral` is refused at
     /// apply time exactly as it is at decode: a tree the codec would not accept
     /// must not be reachable by mutating one it did.
     pub fn trend_polarity(v: &JVal) -> C<TrendPolarity> {
         via(v, decode_trend_polarity)
-    }
-
-    /// The behavioural `emphasis` BOOL (Fact / LabelValueRow) — cross-vocab
-    /// coerced exactly as at decode.
-    pub fn emphasis_flag(v: &JVal) -> C<bool> {
-        via(v, decode_emphasis_flag)
-    }
-
-    pub fn heading_variant(v: &JVal) -> C<HeadingVariant> {
-        via(v, decode_heading_variant)
-    }
-
-    pub fn badge_variant(v: &JVal) -> C<BadgeVariant> {
-        via(v, decode_badge_variant)
     }
 
     /// An icon rides the wire as its raw string name.

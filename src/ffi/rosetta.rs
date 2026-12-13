@@ -18,9 +18,8 @@
 
 use crate::canonical::{self, JVal};
 use crate::wire::{
-    Binding, BoxLayout, BoxRole, BoxSpec, CellFormat, Emphasis, MetricSpec, Node, NodeKind,
-    Orientation, SemanticStyle, StateBehaviour, StaticValue, StyleWeight, TextSource, ToneVariant,
-    TrendPolarity, encode_node,
+    Binding, BoxLayout, BoxRole, BoxSpec, CellFormat, MetricSpec, Node, NodeKind, Orientation,
+    SemanticStyle, StateBehaviour, StaticValue, TextSource, TrendPolarity, encode_node,
 };
 
 /// The six typed holes that parameterise the exemplar — the only data that
@@ -55,9 +54,6 @@ fn metric(id: &str, label: &str, value: f64) -> Node {
                 value: StaticValue::Ast(JVal::Num(value)),
             },
             format: CellFormat::None,
-            tone: ToneVariant::Default,
-            weight: StyleWeight::Standard,
-            emphasis: Emphasis::Normal,
             trend: None,
             trend_format: None,
             // Phase 867 — the omitted-when-default value, keeping this node's

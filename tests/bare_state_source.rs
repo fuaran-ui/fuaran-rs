@@ -23,7 +23,7 @@ fn badge_with_source(source: &str) -> String {
         concat!(
             r#"{{"id":"member-count","kind":{{"$type":"Badge","label":{{"$type":"Bound","binding":"#,
             r#"{{"$type":"Transform","pipeline":[{{"$type":"groupBy","aggs":[{{"fn":"count","name":"n","of":"team"}}],"keys":[]}}],"#,
-            r#""source":{source}}}}},"variant":"Info"}}}}"#
+            r#""source":{source}}}}}}},"style":{{"tone":"Info"}}}}"#
         ),
         source = source
     )

@@ -36,11 +36,11 @@ use crate::ops::children::{Reach, children, map_children};
 use crate::wire::{
     Action, Binding, BoxLayout, BoxSpec, CellFormat, CellKindErased, ChartSpec, ColumnErased,
     DisclosureSpec, DividerSpec, EmbedPermission, FilterSpec, FormField, FormFieldKind, FormSpec,
-    GridSpec, HeadingVariant, ImageAspect, ImageFit, ImageLoading, ImageVariant, MapSpec,
-    MathDisplay, MediaKind, ModalSpec, ModalityKind, Node, NodeKind, Orientation, ScrollAreaSpec,
-    ScrollOrientation, SelectOption, SelectSpec, SrcSetEntry, StateBehaviour, StaticRows,
-    StaticValue, SwitchCondition, TabsSpec, TextDirection, TextSource, ToneVariant, TrackKind,
-    TreeItem, TreeSpec, encode_node,
+    GridSpec, ImageAspect, ImageFit, ImageLoading, ImageVariant, MapSpec, MathDisplay, MediaKind,
+    ModalSpec, ModalityKind, Node, NodeKind, Orientation, ScrollAreaSpec, ScrollOrientation,
+    SelectOption, SelectSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue,
+    SwitchCondition, TabsSpec, TextDirection, TextSource, ToneVariant, TrackKind, TreeItem,
+    TreeSpec, encode_node,
 };
 use crate::wire::{CurveMethod, RangePair};
 
@@ -52,8 +52,9 @@ use super::bindings::{
     try_scalar_bool, try_scalar_number, try_string,
 };
 use super::class_names::{
-    box_role_tag_and_class, grid_row_interactive_class, icon_size_class, node_class_name,
-    sanitise_class_fragment, tone_var, trend_sentiment,
+    badge_variant_var, box_role_tag_and_class, button_variant_var, grid_row_interactive_class,
+    heading_variant_suffix, icon_size_class, node_class_name, sanitise_class_fragment, tone_var,
+    trend_sentiment,
 };
 use super::egress::{
     EgressClass, EgressPolicy, deny_non_local_egress, sanitize_embed_src_for_egress,
@@ -523,12 +524,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         NodeKind::ScrollArea(spec) => render_scroll_area(ctx, spec),
         // Display
         NodeKind::Heading(spec) => {
-            let variant_suffix = match spec.variant {
-                HeadingVariant::Eyebrow => " fuaran-heading-eyebrow",
-                HeadingVariant::Caption => " fuaran-heading-caption",
-                HeadingVariant::Lead => " fuaran-heading-lead",
-                HeadingVariant::Standard => "",
-            };
+            let variant_suffix = heading_variant_suffix(&node.style);
             let tag = if (1..=6).contains(&spec.level) {
                 format!("h{}", spec.level)
             } else {
@@ -678,7 +674,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                     "class",
                     s(format!(
                         "fuaran-metric fuaran-metric-{}",
-                        tone_var(spec.tone)
+                        tone_var(node.style.tone)
                     )),
                 )],
                 &parts.concat(),
@@ -694,7 +690,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 "class",
                 s(format!(
                     "fuaran-badge fuaran-badge-{}",
-                    spec.variant.as_str().to_lowercase()
+                    badge_variant_var(&node.style)
                 )),
             )],
             &render_text(ctx.sources, &spec.label),
@@ -727,7 +723,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                     s(format!(
                         "fuaran-icon fuaran-icon--{} fuaran-icon-{}",
                         icon_size_class(spec.size),
-                        tone_var(spec.tone)
+                        tone_var(node.style.tone)
                     )),
                 ),
                 ("data-icon", s(spec.icon.clone())),
@@ -777,7 +773,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                     "class",
                     s(format!(
                         "fuaran-callout fuaran-callout-{}",
-                        tone_var(spec.tone)
+                        tone_var(node.style.tone)
                     )),
                 )],
                 &format!("{heading}{body}{dismiss}"),
@@ -839,7 +835,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                     "class",
                     s(format!(
                         "fuaran-progress fuaran-progress-{}{indeterminate}",
-                        tone_var(spec.tone)
+                        tone_var(node.style.tone)
                     )),
                 )],
                 &format!("{label}{bar}{caveat}"),
@@ -848,7 +844,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         NodeKind::Fact(spec) => {
             // Server-side Fact mirrors the reference client tile (label /
             // value+icon / help), toned + emphasised via class hooks.
-            let emphasis_suffix = if spec.emphasis {
+            let emphasis_suffix = if node.style.emphasis == crate::wire::Emphasis::Loud {
                 " fuaran-fact-emphasis"
             } else {
                 ""
@@ -881,7 +877,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 "class",
                 s(format!(
                     "fuaran-fact fuaran-fact-{}{emphasis_suffix}",
-                    tone_var(spec.tone)
+                    tone_var(node.style.tone)
                 )),
             )];
             if let Some(reference) = &spec.reference {
@@ -912,7 +908,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             {
                 return render_node(ctx, loading);
             }
-            let emphasis_suffix = if spec.emphasis {
+            let emphasis_suffix = if node.style.emphasis == crate::wire::Emphasis::Loud {
                 " fuaran-label-value-row-emphasis"
             } else {
                 ""
@@ -1505,7 +1501,10 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             let mut attrs: Vec<Attr> = vec![
                 (
                     "class",
-                    s(format!("fuaran-toast fuaran-toast-{}", tone_var(spec.tone))),
+                    s(format!(
+                        "fuaran-toast fuaran-toast-{}",
+                        tone_var(node.style.tone)
+                    )),
                 ),
                 ("role", s("status")),
                 ("aria-live", s("polite")),
@@ -1587,7 +1586,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         NodeKind::Filters(specs) => render_filters(ctx, specs),
         NodeKind::Button(spec) => {
             let unwired = contains_unwired_action(&spec.on_click);
-            let variant_class = spec.variant.as_str().to_lowercase();
+            let variant_class = button_variant_var(&node.style);
             let class_name = if unwired {
                 format!("fuaran-button fuaran-button-{variant_class} fuaran-button-unwired")
             } else {

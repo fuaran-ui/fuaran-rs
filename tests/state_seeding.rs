@@ -69,7 +69,7 @@ fn metric(id: &str, key: &str, declaration: &str) -> String {
 /// have deleted the evidence that the rules hold at a text slot too.
 fn badge_bound(id: &str, key: &str) -> String {
     format!(
-        r#"{{"id":"{id}","kind":{{"$type":"Badge","label":{{"$type":"Bound","binding":{{"$type":"State","key":"{key}"}}}},"variant":"Info"}}}}"#
+        r#"{{"id":"{id}","kind":{{"$type":"Badge","label":{{"$type":"Bound","binding":{{"$type":"State","key":"{key}"}}}}}},"style":{{"tone":"Info"}}}}"#
     )
 }
 

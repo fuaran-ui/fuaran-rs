@@ -22,7 +22,7 @@ to every host:
 
 ```rust
 use fuaran_rs::wire::{encode_node, BoxLayout, BoxRole, BoxSpec, HeadingSpec,
-    HeadingVariant, Node, NodeKind, TextSource};
+    Node, NodeKind, TextSource};
 
 let tree = Node {
     id: "root".into(),
@@ -32,7 +32,6 @@ let tree = Node {
             kind: NodeKind::Heading(HeadingSpec {
                 level: 2,
                 text: TextSource::Literal("Channel performance".into()),
-                variant: HeadingVariant::Standard,
             }),
             state: Default::default(),
             style: Default::default(),

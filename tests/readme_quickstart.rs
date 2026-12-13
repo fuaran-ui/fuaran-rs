@@ -29,8 +29,7 @@
 //! fragment over values it does not construct.
 
 use fuaran_rs::wire::{
-    BoxLayout, BoxRole, BoxSpec, HeadingSpec, HeadingVariant, Node, NodeKind, TextSource,
-    encode_node,
+    BoxLayout, BoxRole, BoxSpec, HeadingSpec, Node, NodeKind, TextSource, encode_node,
 };
 
 /// The quick-start body, compiled. Everything between the two markers is the
@@ -46,7 +45,6 @@ fn quickstart() -> String {
                 kind: NodeKind::Heading(HeadingSpec {
                     level: 2,
                     text: TextSource::Literal("Channel performance".into()),
-                    variant: HeadingVariant::Standard,
                 }),
                 state: Default::default(),
                 style: Default::default(),
