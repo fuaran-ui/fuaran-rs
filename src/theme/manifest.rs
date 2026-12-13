@@ -8,8 +8,9 @@
 //! built to the same shapes; the closed role + invariant DUs are native `enum`s.
 
 use crate::canonical::{JVal, parse, render_canonical};
+use crate::limits::MAX_JSON_DEPTH;
 use crate::theme::contrast::{ContrastVerdict, Rgba, verdict};
-use crate::wire::{DecodeError, document_bytes_error, parse_failure};
+use crate::wire::{DecodeError, DecodeErrorCode, document_bytes_error, parse_failure};
 
 /// The canonical `ToneVariant` palette, as wire strings.
 pub const TONES: &[&str] = &[
@@ -223,23 +224,35 @@ fn sorted_members(fields: &[(String, JVal)]) -> Vec<(&str, &JVal)> {
 
 // ─── DTCG token-tree walk ────────────────────────────────────────────────────
 
-fn walk_tokens(prefix: &str, node: &JVal) -> Vec<ManifestToken> {
+fn walk_tokens_checked(
+    prefix: &str,
+    node: &JVal,
+    depth: usize,
+) -> Result<Vec<ManifestToken>, DecodeError> {
     let Some(fields) = as_obj(node) else {
-        return vec![];
+        return Ok(vec![]);
     };
+    if depth > MAX_JSON_DEPTH {
+        return Err(DecodeError {
+            code: DecodeErrorCode::LimitExceeded,
+            path: "$".to_string(),
+            message: format!("DTCG token tree exceeds MAX_JSON_DEPTH = {MAX_JSON_DEPTH}"),
+            expected_shape: None,
+        });
+    }
     if get(fields, "$value").is_some() {
         let role = get(fields, "$extensions")
             .and_then(as_obj)
             .and_then(|ext| get(ext, "fuaran"))
             .and_then(as_obj)
             .and_then(|f| as_str(get(f, "role")));
-        return vec![ManifestToken {
+        return Ok(vec![ManifestToken {
             name: prefix.to_string(),
             token_type: str_or(get(fields, "$type"), ""),
             value: str_or(get(fields, "$value"), ""),
             description: as_str(get(fields, "$description")),
             role,
-        }];
+        }]);
     }
     let mut out = vec![];
     for (k, v) in sorted_members(fields) {
@@ -251,9 +264,9 @@ fn walk_tokens(prefix: &str, node: &JVal) -> Vec<ManifestToken> {
         } else {
             format!("{prefix}.{k}")
         };
-        out.extend(walk_tokens(&next, v));
+        out.extend(walk_tokens_checked(&next, v, depth + 1)?);
     }
-    out
+    Ok(out)
 }
 
 // ─── roles + invariants ──────────────────────────────────────────────────────
@@ -336,9 +349,9 @@ fn as_array(v: Option<&JVal>) -> &[JVal] {
 /// Build a manifest from a parsed JSON value. Two top-level shapes are accepted:
 /// a Fuaran manifest wrapper (`{meta, tokens, roles, invariants}` — selected by a
 /// top-level `tokens` key) or a vanilla DTCG token tree (decodes to tokens only).
-pub fn of_json(root: &JVal) -> ThemeManifest {
+pub fn of_json_checked(root: &JVal) -> Result<ThemeManifest, DecodeError> {
     let Some(fields) = as_obj(root) else {
-        return ThemeManifest::default();
+        return Ok(ThemeManifest::default());
     };
     if let Some(tokens_node) = get(fields, "tokens") {
         let meta = get(fields, "meta")
@@ -353,20 +366,24 @@ pub fn of_json(root: &JVal) -> ThemeManifest {
             .iter()
             .filter_map(parse_invariant)
             .collect();
-        ThemeManifest {
+        Ok(ThemeManifest {
             meta,
-            tokens: walk_tokens("", tokens_node),
+            tokens: walk_tokens_checked("", tokens_node, 2)?,
             roles,
             invariants,
-        }
+        })
     } else {
-        ThemeManifest {
+        Ok(ThemeManifest {
             meta: ManifestMeta::default(),
-            tokens: walk_tokens("", root),
+            tokens: walk_tokens_checked("", root, 1)?,
             roles: vec![],
             invariants: vec![],
-        }
+        })
     }
+}
+
+pub fn of_json(root: &JVal) -> ThemeManifest {
+    of_json_checked(root).unwrap_or_default()
 }
 
 /// Decode a manifest from JSON, refusing by name.
@@ -384,8 +401,8 @@ pub fn try_decode(json: &str) -> Result<ThemeManifest, DecodeError> {
         return Err(e);
     }
     parse(json)
-        .map(|root| of_json(&root))
         .map_err(|e| parse_failure(&e))
+        .and_then(|root| of_json_checked(&root))
 }
 
 /// Decode a manifest from JSON; `None` wherever [`try_decode`] refuses. Kept for

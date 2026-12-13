@@ -2075,6 +2075,7 @@ fn decode_binding_at(
     slot: StaticSlot,
     default_slot: StaticSlot,
 ) -> DResult<Binding> {
+    let _guard = enter_binding(path)?;
     // Lenient AI-ingest shape coercion (§3.6): a bare JSON array (`options:
     // ["A","B"]`, the HTML-select prior) or bare SCALAR (`fraction: 0.9`)
     // where a Binding is expected is accepted as `Static` with that value —
@@ -4842,6 +4843,16 @@ pub(super) fn enter_op(path: &str) -> DResult<(crate::limits::OpGuard, kept_log:
 /// `TreeItem` — a tree item's own nesting bound.
 pub(super) fn enter_tree_item(path: &str) -> DResult<crate::limits::TreeItemGuard> {
     crate::limits::TreeItemGuard::enter().map_err(|b| limit_error(path, b))
+}
+
+/// `Binding` — a binding chain's own nesting bound (§21.5).
+pub(super) fn enter_binding(path: &str) -> DResult<crate::limits::BindingGuard> {
+    crate::limits::BindingGuard::enter().map_err(|b| limit_error(path, b))
+}
+
+/// `Shape` — a shape group's own nesting bound (§21.5).
+pub(super) fn enter_shape(path: &str) -> DResult<crate::limits::ShapeGuard> {
+    crate::limits::ShapeGuard::enter().map_err(|b| limit_error(path, b))
 }
 
 /// `DataGrid.source` — the rows feed decodes through the `Rows` payload slot

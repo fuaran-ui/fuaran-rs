@@ -94,6 +94,7 @@
     },
     "laws/transformLaws": "covered",
     "lenient-accept": "covered",
+    "limits": "covered",
     "lowers-to": "covered",
     "merge-conformance": "covered",
     "node-round-trip": "covered",

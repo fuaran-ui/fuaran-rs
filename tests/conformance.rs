@@ -1255,6 +1255,7 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("laws/propagationLaws", FamilyAnswer::Pending(LAW_UNRUN)),
     ("laws/transformLaws", FamilyAnswer::Covered),
     ("lenient-accept", FamilyAnswer::Covered),
+    ("limits", FamilyAnswer::Covered),
     ("lowers-to", FamilyAnswer::Covered),
     ("merge-conformance", FamilyAnswer::Covered),
     ("node-round-trip", FamilyAnswer::Covered),

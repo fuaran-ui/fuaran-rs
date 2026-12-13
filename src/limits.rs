@@ -143,6 +143,9 @@ pub const MAX_EXPR_NODES: usize = 512;
 /// implement.
 pub const MAX_SKELETON_ROWS: i64 = 10_000;
 
+/// Maximum nesting depth for markdown blockquotes, lists, inline links/images, and autolinks (§21.10).
+pub const MAX_MARKDOWN_DEPTH: usize = 32;
+
 /// Maximum UTF-8 **byte** length of one whole input document (§21.7).
 ///
 /// The five structural limits compose MULTIPLICATIVELY, and a document that
@@ -187,6 +190,8 @@ thread_local! {
     static NODE_COUNT: Cell<usize> = const { Cell::new(0) };
     static OP_DEPTH: Cell<usize> = const { Cell::new(0) };
     static TREE_ITEM_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static BINDING_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static SHAPE_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Reset the walk counters. Called by each public decode entry point, so a walk
@@ -197,6 +202,8 @@ pub(crate) fn reset_walk() {
     NODE_COUNT.with(|c| c.set(0));
     OP_DEPTH.with(|d| d.set(0));
     TREE_ITEM_DEPTH.with(|d| d.set(0));
+    BINDING_DEPTH.with(|d| d.set(0));
+    SHAPE_DEPTH.with(|d| d.set(0));
 }
 
 /// Why `thread_local!` rather than a threaded `&mut` parameter or a plain
@@ -305,6 +312,46 @@ impl Drop for TreeItemGuard {
     }
 }
 
+/// Nested `Binding` decoding depth guard (§21.5).
+pub(crate) struct BindingGuard;
+
+impl BindingGuard {
+    pub(crate) fn enter() -> Result<BindingGuard, LimitBreach> {
+        let depth = BINDING_DEPTH.with(|d| d.get());
+        if depth >= MAX_NODE_DEPTH {
+            return Err(LimitBreach::BindingDepth);
+        }
+        BINDING_DEPTH.with(|d| d.set(depth + 1));
+        Ok(BindingGuard)
+    }
+}
+
+impl Drop for BindingGuard {
+    fn drop(&mut self) {
+        BINDING_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// Nested `Shape::Group` decoding depth guard (§21.5).
+pub(crate) struct ShapeGuard;
+
+impl ShapeGuard {
+    pub(crate) fn enter() -> Result<ShapeGuard, LimitBreach> {
+        let depth = SHAPE_DEPTH.with(|d| d.get());
+        if depth >= MAX_NODE_DEPTH {
+            return Err(LimitBreach::ShapeDepth);
+        }
+        SHAPE_DEPTH.with(|d| d.set(depth + 1));
+        Ok(ShapeGuard)
+    }
+}
+
+impl Drop for ShapeGuard {
+    fn drop(&mut self) {
+        SHAPE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 /// Which bound was breached. Carried separately from the error type so this
 /// module takes no dependency on the wire crate's error shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +360,8 @@ pub(crate) enum LimitBreach {
     NodeCount,
     OpDepth,
     TreeItemDepth,
+    BindingDepth,
+    ShapeDepth,
 }
 
 impl LimitBreach {
@@ -332,6 +381,12 @@ impl LimitBreach {
             LimitBreach::TreeItemDepth => format!(
                 "Tree item nesting deeper than the wire limit MAX_NODE_DEPTH = {MAX_NODE_DEPTH}"
             ),
+            LimitBreach::BindingDepth => format!(
+                "binding nesting deeper than the wire limit MAX_NODE_DEPTH = {MAX_NODE_DEPTH}"
+            ),
+            LimitBreach::ShapeDepth => format!(
+                "shape group nesting deeper than the wire limit MAX_NODE_DEPTH = {MAX_NODE_DEPTH}"
+            ),
         }
     }
 
@@ -348,6 +403,12 @@ impl LimitBreach {
             }
             LimitBreach::TreeItemDepth => {
                 format!("a Tree nesting items no more than {MAX_NODE_DEPTH} levels deep")
+            }
+            LimitBreach::BindingDepth => {
+                format!("bindings nesting no more than {MAX_NODE_DEPTH} levels deep")
+            }
+            LimitBreach::ShapeDepth => {
+                format!("shapes nesting no more than {MAX_NODE_DEPTH} levels deep")
             }
         }
     }

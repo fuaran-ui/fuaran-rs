@@ -6535,6 +6535,7 @@ pub(super) mod gen_decode {
 
 
     pub(in super::super) fn decode_shape(path: &str, j: &JVal) -> DResult<Shape> {
+        let _guard = enter_shape(path)?;
         let fields = as_obj(path, j)?;
         match disc(path, fields)? {
             "Group" => decode_shape_group(path, fields),

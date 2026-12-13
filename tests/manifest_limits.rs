@@ -6,8 +6,11 @@
 //! off-by-one that refuses a conformant manifest nor one that admits a hostile
 //! one can pass.
 
+mod common;
+
+use fuaran_rs::canonical::JVal;
 use fuaran_rs::limits::{MAX_ARRAY_LENGTH, MAX_DOCUMENT_BYTES, MAX_JSON_DEPTH, MAX_STRING_LENGTH};
-use fuaran_rs::theme::manifest::{decode, try_decode};
+use fuaran_rs::theme::manifest::{decode, of_json_checked, try_decode};
 use fuaran_rs::wire::DecodeErrorCode;
 
 /// A DTCG tree `depth` objects deep with a scalar at the bottom. Only `{` and
@@ -127,4 +130,42 @@ fn document_bytes_at_the_bound_and_one_past() {
 fn malformed_manifest_text_is_invalid_json_not_a_limit() {
     let e = try_decode("{\"tokens\":").expect_err("truncated JSON decoded");
     assert_eq!(e.code, DecodeErrorCode::InvalidJson, "{e}");
+}
+
+#[test]
+fn walk_tokens_enforces_max_json_depth_on_in_memory_tree() {
+    let mut over = JVal::Obj(vec![
+        ("$type".to_string(), JVal::Str("color".to_string())),
+        ("$value".to_string(), JVal::Str("#000000".to_string())),
+    ]);
+    for _ in 0..MAX_JSON_DEPTH {
+        over = JVal::Obj(vec![("t".to_string(), over)]);
+    }
+    let err = of_json_checked(&over).expect_err("257-level in-memory DTCG tree must refuse");
+    assert_eq!(err.code, DecodeErrorCode::LimitExceeded);
+
+    let mut at_max = JVal::Obj(vec![
+        ("$type".to_string(), JVal::Str("color".to_string())),
+        ("$value".to_string(), JVal::Str("#000000".to_string())),
+    ]);
+    for _ in 0..(MAX_JSON_DEPTH - 1) {
+        at_max = JVal::Obj(vec![("t".to_string(), at_max)]);
+    }
+    assert!(of_json_checked(&at_max).is_ok());
+}
+
+#[test]
+fn theme_manifest_limits_corpus_fixtures() {
+    let corpus = common::corpus_root();
+    let read_limit = |name: &str| {
+        std::fs::read_to_string(corpus.join("limits").join(name))
+            .unwrap_or_else(|e| panic!("reading {name}: {e}"))
+    };
+    assert!(try_decode(&read_limit("theme-manifest-at-max-depth.json")).is_ok());
+    let over_manifest = try_decode(&read_limit("theme-manifest-over-max-depth.json"))
+        .expect_err("theme-manifest-over-max-depth must refuse");
+    assert_eq!(over_manifest.code, DecodeErrorCode::LimitExceeded);
+    let over_json = try_decode(&read_limit("theme-json-over-max-depth.json"))
+        .expect_err("theme-json-over-max-depth must refuse");
+    assert_eq!(over_json.code, DecodeErrorCode::LimitExceeded);
 }

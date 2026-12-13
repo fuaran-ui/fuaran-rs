@@ -92,8 +92,26 @@ pub enum Resolution<'a> {
 /// that reason.
 pub const DECODED_COMPUTED_MESSAGE: &str = "Binding.Computed has no wire projection (decoded from a '<closure>' sentinel) — use Binding.Expr / Transform / State";
 
+fn binding_depth_message() -> String {
+    format!(
+        "binding nesting deeper than the wire limit MAX_NODE_DEPTH = {}",
+        crate::limits::MAX_NODE_DEPTH
+    )
+}
+
 /// Resolve a binding against the supplied sources.
 pub fn resolve<'a>(sources: &'a BindingSources, binding: &'a Binding) -> Resolution<'a> {
+    resolve_depth(sources, binding, 1)
+}
+
+fn resolve_depth<'a>(
+    sources: &'a BindingSources,
+    binding: &'a Binding,
+    depth: usize,
+) -> Resolution<'a> {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return Resolution::Errored(binding_depth_message());
+    }
     match binding {
         Binding::Static { value } => Resolution::Resolved(Value::Static(value)),
         Binding::Query { name, .. } => match sources.query_results.get(name) {
@@ -188,12 +206,12 @@ pub fn resolve<'a>(sources: &'a BindingSources, binding: &'a Binding) -> Resolut
             Some(template) => Resolution::Resolved(Value::Text(template.clone())),
             None => Resolution::I18nUnresolved(key.clone()),
         },
-        Binding::Local { initial_from, .. } => resolve(sources, initial_from),
+        Binding::Local { initial_from, .. } => resolve_depth(sources, initial_from, depth + 1),
         Binding::Format {
             format,
             locale,
             source,
-        } => match resolve_number(sources, source) {
+        } => match resolve_number_depth(sources, source, depth + 1) {
             NumberResolution::Resolved(v) => {
                 // Phase 1533 — `Since` is the one `Format` case whose rendering
                 // is a function of the HOST instant as well as of its source, so
@@ -266,7 +284,15 @@ fn static_number(v: &StaticValue) -> Option<f64> {
 
 /// Resolve a binding expected to carry a number.
 pub fn resolve_number(sources: &BindingSources, binding: &Binding) -> NumberResolution {
-    match resolve(sources, binding) {
+    resolve_number_depth(sources, binding, 1)
+}
+
+fn resolve_number_depth(
+    sources: &BindingSources,
+    binding: &Binding,
+    depth: usize,
+) -> NumberResolution {
+    match resolve_depth(sources, binding, depth) {
         Resolution::Resolved(Value::Static(s)) => match static_number(s) {
             Some(n) => NumberResolution::Resolved(n),
             None => NumberResolution::NotResolved,
@@ -430,6 +456,19 @@ pub fn eval_transform_frame(
     pipeline: &[TransformStep],
     source: &TransformSource,
 ) -> Result<Table, String> {
+    eval_transform_frame_depth(sources, params, pipeline, source, 1)
+}
+
+fn eval_transform_frame_depth(
+    sources: &BindingSources,
+    params: &Option<Vec<TransformParam>>,
+    pipeline: &[TransformStep],
+    source: &TransformSource,
+    depth: usize,
+) -> Result<Table, String> {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return Err(binding_depth_message());
+    }
     // Phase 818 — a LIVE source resolves its preserved binding against the
     // stores and evaluates over the CURRENT data (row-major rows transpose
     // through the same 815 normalisation the decode-time snapshot used); an
@@ -438,41 +477,43 @@ pub fn eval_transform_frame(
     // error loudly, never silently.
     let live_input: Option<std::borrow::Cow<'_, DataSource>> = match source {
         TransformSource::Data(_) => None,
-        TransformSource::Live { binding, initial } => match resolve(sources, binding) {
-            Resolution::Resolved(v) => {
-                let j: JVal = match v {
-                    Value::Json(j) => j.clone(),
-                    Value::Static(StaticValue::Rows(rows)) => {
-                        JVal::Arr(rows.iter().map(|r| JVal::Obj(r.clone())).collect())
-                    }
-                    Value::Static(StaticValue::Ast(j)) => j.clone(),
-                    _ => {
-                        return Err(
+        TransformSource::Live { binding, initial } => {
+            match resolve_depth(sources, binding, depth + 1) {
+                Resolution::Resolved(v) => {
+                    let j: JVal = match v {
+                        Value::Json(j) => j.clone(),
+                        Value::Static(StaticValue::Rows(rows)) => {
+                            JVal::Arr(rows.iter().map(|r| JVal::Obj(r.clone())).collect())
+                        }
+                        Value::Static(StaticValue::Ast(j)) => j.clone(),
+                        _ => {
+                            return Err(
                             "Transform live source resolved to a value that cannot be read as data — expected rows (an array of row objects) or canonical columnar data"
                                 .to_string(),
                         );
+                        }
+                    };
+                    match crate::wire::live_data_source(&j) {
+                        Ok(ds) => Some(std::borrow::Cow::Owned(ds)),
+                        Err(e) => return Err(format!("Transform live source: {e}")),
                     }
-                };
-                match crate::wire::live_data_source(&j) {
-                    Ok(ds) => Some(std::borrow::Cow::Owned(ds)),
-                    Err(e) => return Err(format!("Transform live source: {e}")),
+                }
+                Resolution::NotResolved => Some(std::borrow::Cow::Borrowed(initial)),
+                Resolution::I18nUnresolved(key) => {
+                    return Err(format!(
+                        "Transform live source is an unresolved i18n key '{key}'"
+                    ));
+                }
+                // Phase 1667 — an ERROR is not the unwritten store the arm above
+                // falls back for: falling back to `initial` there is right because
+                // the decode-time snapshot IS the answer until the store is written,
+                // whereas here there is no answer at all and evaluating over the
+                // snapshot would render a table the document did not ask for.
+                Resolution::Errored(msg) => {
+                    return Err(format!("Transform live source: {msg}"));
                 }
             }
-            Resolution::NotResolved => Some(std::borrow::Cow::Borrowed(initial)),
-            Resolution::I18nUnresolved(key) => {
-                return Err(format!(
-                    "Transform live source is an unresolved i18n key '{key}'"
-                ));
-            }
-            // Phase 1667 — an ERROR is not the unwritten store the arm above
-            // falls back for: falling back to `initial` there is right because
-            // the decode-time snapshot IS the answer until the store is written,
-            // whereas here there is no answer at all and evaluating over the
-            // snapshot would render a table the document did not ask for.
-            Resolution::Errored(msg) => {
-                return Err(format!("Transform live source: {msg}"));
-            }
-        },
+        }
     };
     let data_source: &DataSource = match (&live_input, source) {
         (Some(ds), _) => ds,
@@ -484,7 +525,7 @@ pub fn eval_transform_frame(
     let mut list_env = transform::ListEnv::new();
     let mut unbound: BTreeSet<String> = BTreeSet::new();
     for p in params {
-        match resolve(sources, &p.from) {
+        match resolve_depth(sources, &p.from, depth + 1) {
             Resolution::Resolved(value) => match value_to_cell(&value) {
                 Some(cell) => {
                     env.insert(p.name.clone(), cell);
@@ -662,7 +703,18 @@ fn resolve_scalar_transform<T>(
     pipeline: &[TransformStep],
     source: &TransformSource,
 ) -> ScalarOutcome<T> {
-    let table = match eval_transform_frame(sources, params, pipeline, source) {
+    resolve_scalar_transform_depth(coerce, sources, params, pipeline, source, 1)
+}
+
+fn resolve_scalar_transform_depth<T>(
+    coerce: impl Fn(&Cell) -> Result<T, String>,
+    sources: &BindingSources,
+    params: &Option<Vec<TransformParam>>,
+    pipeline: &[TransformStep],
+    source: &TransformSource,
+    depth: usize,
+) -> ScalarOutcome<T> {
+    let table = match eval_transform_frame_depth(sources, params, pipeline, source, depth) {
         Ok(t) => t,
         Err(e) => return ScalarOutcome::Errored(e),
     };
@@ -702,25 +754,45 @@ fn resolve_scalar_transform<T>(
 /// interprets its 1×1 result; every other binding resolves exactly as
 /// [`resolve_number`], so non-Transform slots are unaffected.
 pub fn resolve_scalar_number(sources: &BindingSources, binding: &Binding) -> NumberResolution {
+    resolve_scalar_number_depth(sources, binding, 1)
+}
+
+fn resolve_scalar_number_depth(
+    sources: &BindingSources,
+    binding: &Binding,
+    depth: usize,
+) -> NumberResolution {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return NumberResolution::Errored(binding_depth_message());
+    }
     match binding {
         Binding::Transform {
             params,
             pipeline,
             source,
-        } => match resolve_scalar_transform(cell_to_float, sources, params, pipeline, source) {
+        } => match resolve_scalar_transform_depth(
+            cell_to_float,
+            sources,
+            params,
+            pipeline,
+            source,
+            depth,
+        ) {
             ScalarOutcome::Resolved(n) => NumberResolution::Resolved(n),
             ScalarOutcome::NotResolved => NumberResolution::NotResolved,
             ScalarOutcome::Errored(msg) => NumberResolution::Errored(msg),
         },
-        Binding::Expr { expr, params } => match eval_binding_expr(sources, expr, params) {
-            Ok(None) => NumberResolution::NotResolved,
-            Ok(Some(cell)) => match cell_to_float(&cell) {
-                Ok(n) => NumberResolution::Resolved(n),
+        Binding::Expr { expr, params } => {
+            match eval_binding_expr_depth(sources, expr, params, depth) {
+                Ok(None) => NumberResolution::NotResolved,
+                Ok(Some(cell)) => match cell_to_float(&cell) {
+                    Ok(n) => NumberResolution::Resolved(n),
+                    Err(e) => NumberResolution::Errored(e),
+                },
                 Err(e) => NumberResolution::Errored(e),
-            },
-            Err(e) => NumberResolution::Errored(e),
-        },
-        _ => resolve_number(sources, binding),
+            }
+        }
+        _ => resolve_number_depth(sources, binding, depth),
     }
 }
 
@@ -741,15 +813,19 @@ pub fn resolve_scalar_number(sources: &BindingSources, binding: &Binding) -> Num
 /// `State` rule, where an unwritten key yields the slot's default) binds a NULL
 /// cell, and null propagates by the algebra's own rules. Collapsing them would
 /// put an error surface on an untouched form.
-fn eval_binding_expr(
+fn eval_binding_expr_depth(
     sources: &BindingSources,
     expr: &ColExpr,
     params: &Option<Vec<TransformParam>>,
+    depth: usize,
 ) -> Result<Option<Cell>, String> {
+    if depth > crate::limits::MAX_NODE_DEPTH {
+        return Err(binding_depth_message());
+    }
     let mut env = transform::EvalEnv::new();
     let mut list_env = transform::ListEnv::new();
     for p in params.as_deref().unwrap_or(&[]) {
-        match resolve(sources, &p.from) {
+        match resolve_depth(sources, &p.from, depth + 1) {
             Resolution::Resolved(value) => match value_to_cell(&value) {
                 Some(cell) => {
                     env.insert(p.name.clone(), cell);
@@ -825,7 +901,7 @@ pub fn try_scalar_string(sources: &BindingSources, binding: &Binding) -> Option<
         },
         // Phase 1534 — the same seam, the same `?? ''` behaviour: a null or
         // errored expression yields an empty text slot.
-        Binding::Expr { expr, params } => match eval_binding_expr(sources, expr, params) {
+        Binding::Expr { expr, params } => match eval_binding_expr_depth(sources, expr, params, 1) {
             Ok(Some(cell)) => cell_to_text(&cell).ok(),
             Ok(None) | Err(_) => None,
         },
@@ -863,7 +939,7 @@ pub fn try_scalar_bool(sources: &BindingSources, binding: &Binding) -> Option<bo
             ScalarOutcome::Resolved(b) => Some(b),
             ScalarOutcome::NotResolved | ScalarOutcome::Errored(_) => None,
         },
-        Binding::Expr { expr, params } => match eval_binding_expr(sources, expr, params) {
+        Binding::Expr { expr, params } => match eval_binding_expr_depth(sources, expr, params, 1) {
             Ok(Some(cell)) => cell_to_bool(&cell).ok(),
             Ok(None) | Err(_) => None,
         },
