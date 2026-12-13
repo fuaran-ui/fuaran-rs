@@ -201,8 +201,8 @@ fn the_generator_reacts_to_each_vocabulary_move() {
         ),
         (
             "a new enum case",
-            "\"Neutral\",",
-            "\"Neutral\", \"Probe\",",
+            "\"Brand\",",
+            "\"Brand\", \"Probe\",",
             "Probe => \"Probe\"",
         ),
         (
@@ -1580,10 +1580,7 @@ fn removing_a_kind_removes_exactly_its_tokens() {
     let removed = removed_by(&idl, |doc| {
         rows_mut(doc, "kinds").retain(|k| str_field(k, "tag").as_deref() != Some("Badge"));
     });
-    assert_eq!(
-        removed,
-        ["Kind.Badge", "Kind.Badge.label", "Kind.Badge.variant"]
-    );
+    assert_eq!(removed, ["Kind.Badge", "Kind.Badge.label"]);
 }
 
 #[test]

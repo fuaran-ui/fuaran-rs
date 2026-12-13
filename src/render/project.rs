@@ -234,7 +234,6 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         NodeKind::Heading(spec) => NodeKind::Heading(HeadingSpec {
             level: spec.level,
             text: map_text(sources, &spec.text),
-            variant: spec.variant,
         }),
         NodeKind::Markdown(spec) => NodeKind::Markdown(MarkdownSpec {
             citations: spec
@@ -252,20 +251,15 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             label: map_text(sources, &spec.label),
             value: map_scalar_number(sources, &spec.value),
             format: spec.format.clone(),
-            tone: spec.tone,
-            weight: spec.weight,
-            emphasis: spec.emphasis,
             trend: map_opt_scalar_number(sources, &spec.trend),
             trend_format: spec.trend_format.clone(),
-            // Phase 867 — carried through UNRESOLVED, like `format` and `tone`.
+            // Phase 867 — carried through UNRESOLVED, like `format`.
             // The projection resolves BINDINGS to literals; a polarity is a
             // static declaration about what the number means, not a value to
             // resolve, and the consuming surface still owes the composition
             // rule (§3.6.1). Projecting it away would hand a native surface a
             // trend it could only read one way.
             trend_polarity: spec.trend_polarity,
-            // fuaran#2472 — each comparison's label and value resolve like the
-            // trend's; its format and polarity are declarations, carried as-is.
             comparisons: spec
                 .comparisons
                 .iter()
@@ -284,21 +278,18 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         }),
         NodeKind::Badge(spec) => NodeKind::Badge(crate::wire::BadgeSpec {
             label: map_text(sources, &spec.label),
-            variant: spec.variant,
         }),
         // Sparkline.source is a float-sequence (collection) slot — left as-is.
         NodeKind::Sparkline(spec) => NodeKind::Sparkline(spec.clone()),
         NodeKind::Callout(spec) => NodeKind::Callout(CalloutSpec {
             body: map_text(sources, &spec.body),
             dismissable: spec.dismissable,
-            tone: spec.tone,
             heading: map_opt_text(sources, &spec.heading),
             icon: spec.icon.clone(),
         }),
         NodeKind::Progress(spec) => NodeKind::Progress(ProgressSpec {
             fraction: spec.fraction.clone(),
             indeterminate: spec.indeterminate,
-            tone: spec.tone,
             label: map_opt_text(sources, &spec.label),
             caveat: map_opt_text(sources, &spec.caveat),
         }),
@@ -314,15 +305,12 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             label: map_text(sources, &spec.label),
             value: map_scalar_number(sources, &spec.value),
             format: spec.format.clone(),
-            emphasis: spec.emphasis,
             help: map_opt_text(sources, &spec.help),
         }),
         NodeKind::Fact(spec) => NodeKind::Fact(FactSpec {
             label: map_text(sources, &spec.label),
             // Fact.value is a TextSource — a Bound(Transform) resolves here too.
             value: map_text(sources, &spec.value),
-            emphasis: spec.emphasis,
-            tone: spec.tone,
             help: map_opt_text(sources, &spec.help),
             icon: spec.icon.clone(),
             reference: spec.reference.clone(),
@@ -406,7 +394,6 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         }),
         NodeKind::Toast(spec) => NodeKind::Toast(ToastSpec {
             message: map_text(sources, &spec.message),
-            tone: spec.tone,
             open: spec.open.clone(),
             dismissable: spec.dismissable,
         }),
@@ -476,7 +463,6 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         NodeKind::Button(spec) => NodeKind::Button(crate::wire::ButtonSpec {
             label: map_text(sources, &spec.label),
             on_click: spec.on_click.clone(),
-            variant: spec.variant,
             icon: spec.icon.clone(),
             disabled: spec.disabled.clone(),
             affordance: spec.affordance.clone(),

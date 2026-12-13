@@ -832,24 +832,17 @@ and carries no trend is legal and says nothing (§3.6.1 clause 4)."#,
     (
         "IconSpec",
         r#"Phase 821 — the standalone icon-only display kind. `size`
-omitted-when-`Medium`, `tone` omitted-when-`Default`, `label`
-omitted-when-decorative (`None` ⇒ `aria-hidden`)."#,
+omitted-when-`Medium`, `label` omitted-when-decorative (`None` ⇒ `aria-hidden`)."#,
     ),
     (
         "LabelValueRowSpec.value",
         r#"0.2.0 rename law — scalar displayed value ⇒ `value` (see [`MetricSpec`])."#,
     ),
     (
-        "LabelValueRowSpec.emphasis",
-        r#"The behavioural bool (not the `Emphasis` style DU). 0.2.2 — omitted on
-the wire when `false`, aligning with `Fact`'s identical flag."#,
-    ),
-    (
         "FactSpec",
         r#"The labeled TEXT fact — `Metric`'s complementary type. `value` is a
 [`TextSource`] (the same vocabulary the labels use, so `Bound` / `I18n`
-values ride through); `emphasis` is the behavioural bool (omit-when-false),
-`tone` omit-when-default; `help` / `icon` optional; `reference` the Fact a
+values ride through); `help` / `icon` optional; `reference` the Fact a
 figure cites, opaque to the language (WIRE_FORMAT 3.6.31)."#,
     ),
     (
@@ -2044,20 +2037,6 @@ pub(super) const DECODE_HOOKS: &[(&str, &str, &str, Hook, &str)] = &[
         "optional in the IDL and a plain record here: absent is the default style",
     ),
     (
-        "Fact",
-        "emphasis",
-        "decode_fact_emphasis",
-        Hook::Policy,
-        "the behavioural bool, which a model also spells with the Emphasis style tokens",
-    ),
-    (
-        "LabelValueRow",
-        "emphasis",
-        "decode_row_emphasis",
-        Hook::Policy,
-        "the behavioural bool, which a model also spells with the Emphasis style tokens",
-    ),
-    (
         "SrcSetEntry",
         "width",
         "decode_src_set_width",
@@ -2357,7 +2336,61 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "Button",
         "check_button_affordance",
         Check::Post,
-        "a click names no slot (§31.2)",
+        "a click names no slot (§31.2) and validates/consumes D79 retired Button.variant",
+    ),
+    (
+        "Heading",
+        "check_legacy_heading",
+        Check::Post,
+        "validates/consumes D79 retired Heading.variant for §16 lowering onto Node.style",
+    ),
+    (
+        "Metric",
+        "check_legacy_metric",
+        Check::Post,
+        "validates/consumes D79 retired Metric.{tone,weight,emphasis} for §16 lowering onto Node.style",
+    ),
+    (
+        "Fact",
+        "check_legacy_fact",
+        Check::Post,
+        "validates/consumes D79 retired Fact.{tone,emphasis} for §16 lowering onto Node.style",
+    ),
+    (
+        "LabelValueRow",
+        "check_legacy_row",
+        Check::Post,
+        "validates/consumes D79 retired LabelValueRow.emphasis for §16 lowering onto Node.style",
+    ),
+    (
+        "Badge",
+        "check_legacy_badge",
+        Check::Post,
+        "validates/consumes D79 retired Badge.variant for §16 lowering onto Node.style",
+    ),
+    (
+        "Callout",
+        "check_legacy_callout",
+        Check::Post,
+        "validates/consumes D79 retired Callout.tone for §16 lowering onto Node.style",
+    ),
+    (
+        "Progress",
+        "check_legacy_progress",
+        Check::Post,
+        "validates/consumes D79 retired Progress.tone for §16 lowering onto Node.style",
+    ),
+    (
+        "Toast",
+        "check_legacy_toast",
+        Check::Post,
+        "validates/consumes D79 retired Toast.tone for §16 lowering onto Node.style",
+    ),
+    (
+        "Icon",
+        "check_legacy_icon",
+        Check::Post,
+        "validates/consumes D79 retired Icon.tone for §16 lowering onto Node.style",
     ),
     (
         "Select",
@@ -2683,21 +2716,6 @@ pub(super) const ENUM_ALIASES: &[EnumAliases] = &[
             ("column", "Vertical"),
         ],
         "the CSS flex-direction prior: a row lays out horizontally, a column vertically",
-    ),
-    (
-        "BadgeVariant",
-        &[("Default", "Neutral"), ("Danger", "Critical")],
-        "`Default` is the universal no-special-variant prior; `Danger` the Bootstrap prior for Critical",
-    ),
-    (
-        "ButtonVariant",
-        &[("Danger", "Destructive")],
-        "Bootstrap's `Danger` names the same concept as Destructive",
-    ),
-    (
-        "HeadingVariant",
-        &[("Default", "Standard")],
-        "`Default` is the identity case's prior",
     ),
     (
         "ToneVariant",

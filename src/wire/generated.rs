@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "fb79beda4146656ed42378b654f9e7d1d2635cb9f01be4a3bb619b0b29f93e51";
+pub const IDL_SHA256: &str = "16288ea403574787bcd005a35aa0072b3f7a18424b31cb27f95111d483a54199";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -22,9 +22,7 @@ pub const IDL_VERSION: u32 = 1;
 // ─── Bare-string enums (§3.5) ───────────────────────────────────────────────
 
 bare_enum!(Appearance { Auto => "Auto", Plain => "Plain", Subtle => "Subtle", Outline => "Outline", Solid => "Solid" });
-bare_enum!(BadgeVariant { Neutral => "Neutral", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
 bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Navigation => "Navigation", Aside => "Aside", Header => "Header", Footer => "Footer" });
-bare_enum!(ButtonVariant { Primary => "Primary", Secondary => "Secondary", Tertiary => "Tertiary", Destructive => "Destructive" });
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
 bare_enum!(ChartDataLabels { Off => "Off", Ends => "Ends" });
@@ -43,7 +41,6 @@ bare_enum!(Emphasis { Quiet => "Quiet", Normal => "Normal", Loud => "Loud" });
 bare_enum!(FileReadEncoding { Text => "Text", Base64 => "Base64", DataUrl => "DataUrl" });
 bare_enum!(FontVoice { Default => "Default", Display => "Display", Structural => "Structural" });
 bare_enum!(HashStrictness { StrictReplay => "StrictReplay", AdvisoryWarning => "AdvisoryWarning", Enforced => "Enforced" });
-bare_enum!(HeadingVariant { Standard => "Standard", Eyebrow => "Eyebrow", Caption => "Caption", Lead => "Lead" });
 bare_enum!(HostEffect { Pure => "Pure", ReadsHost => "ReadsHost", WritesHost => "WritesHost" });
 bare_enum!(IconSize { Small => "Small", Medium => "Medium", Large => "Large" });
 bare_enum!(ImageAspect { Natural => "Natural", Square => "Square", FourThree => "FourThree", ThreeTwo => "ThreeTwo", SixteenNine => "SixteenNine" });
@@ -467,7 +464,6 @@ pub(crate) const TREE_OP_TAGS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadgeSpec {
     pub label: TextSource,
-    pub variant: BadgeVariant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -495,7 +491,6 @@ pub struct BoxSpec {
 pub struct ButtonSpec {
     pub label: TextSource,
     pub on_click: Action,
-    pub variant: ButtonVariant,
     pub icon: Option<String>,
     pub disabled: Option<Binding>,
     pub affordance: Option<Affordance>,
@@ -505,7 +500,6 @@ pub struct ButtonSpec {
 pub struct CalloutSpec {
     pub body: TextSource,
     pub dismissable: bool,
-    pub tone: ToneVariant,
     pub heading: Option<TextSource>,
     pub icon: Option<String>,
 }
@@ -732,16 +726,13 @@ pub struct ErrorBoundarySpec {
 
 /// The labeled TEXT fact — `Metric`'s complementary type. `value` is a
 /// [`TextSource`] (the same vocabulary the labels use, so `Bound` / `I18n`
-/// values ride through); `emphasis` is the behavioural bool (omit-when-false),
-/// `tone` omit-when-default; `help` / `icon` optional; `reference` the Fact a
+/// values ride through); `help` / `icon` optional; `reference` the Fact a
 /// figure cites, opaque to the language (WIRE_FORMAT 3.6.31).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactSpec {
-    pub emphasis: bool,
     pub help: Option<TextSource>,
     pub icon: Option<String>,
     pub label: TextSource,
-    pub tone: ToneVariant,
     pub value: TextSource,
     pub reference: Option<String>,
 }
@@ -833,17 +824,14 @@ pub struct FragmentRefSpec {
 pub struct HeadingSpec {
     pub level: i64,
     pub text: TextSource,
-    pub variant: HeadingVariant,
 }
 
 /// Phase 821 — the standalone icon-only display kind. `size`
-/// omitted-when-`Medium`, `tone` omitted-when-`Default`, `label`
-/// omitted-when-decorative (`None` ⇒ `aria-hidden`).
+/// omitted-when-`Medium`, `label` omitted-when-decorative (`None` ⇒ `aria-hidden`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconSpec {
     pub icon: String,
     pub size: IconSize,
-    pub tone: ToneVariant,
     pub label: Option<String>,
 }
 
@@ -879,9 +867,6 @@ pub struct ImageSpec {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabelValueRowSpec {
-    /// The behavioural bool (not the `Emphasis` style DU). 0.2.2 — omitted on
-    /// the wire when `false`, aligning with `Fact`'s identical flag.
-    pub emphasis: bool,
     pub format: CellFormat,
     pub label: TextSource,
     /// 0.2.0 rename law — scalar displayed value ⇒ `value` (see [`MetricSpec`]).
@@ -966,9 +951,6 @@ pub struct MetricSpec {
     /// `Metric.source` spelling is a hard decode error, not an alias.
     pub value: Binding,
     pub format: CellFormat,
-    pub tone: ToneVariant,
-    pub weight: StyleWeight,
-    pub emphasis: Emphasis,
     pub trend: Option<Binding>,
     pub trend_format: Option<CellFormat>,
     /// Phase 867 — which way this quantity IMPROVES (§3.6.1). Omitted-when-
@@ -1016,7 +998,6 @@ pub struct MountSpec {
 pub struct ProgressSpec {
     pub fraction: Binding,
     pub indeterminate: bool,
-    pub tone: ToneVariant,
     pub label: Option<TextSource>,
     pub caveat: Option<TextSource>,
 }
@@ -1121,7 +1102,6 @@ pub struct ToastSpec {
     pub dismissable: bool,
     pub message: TextSource,
     pub open: Binding,
-    pub tone: ToneVariant,
 }
 
 /// Phase 1120 - recursive disclosure with tree semantics (WIRE_FORMAT.md
@@ -2604,13 +2584,10 @@ pub enum TreeOp {
 /// that are an empty list or a record stay as the codec's structural checks.
 pub(crate) mod defaults {
     use super::*;
-    pub(crate) const BADGE_VARIANT: BadgeVariant = BadgeVariant::Neutral;
     pub(crate) const BOX_ROLE: BoxRole = BoxRole::Group;
     pub(crate) const BOX_KEEP_TOGETHER: bool = false;
     pub(crate) const BOX_BREAK_BEFORE: bool = false;
-    pub(crate) const BUTTON_VARIANT: ButtonVariant = ButtonVariant::Secondary;
     pub(crate) const CALLOUT_DISMISSABLE: bool = false;
-    pub(crate) const CALLOUT_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const CHART_STACKED: bool = false;
     pub(crate) const CODE_BLOCK_COPYABLE: bool = true;
     pub(crate) const CODE_BLOCK_LINE_NUMBERS: bool = false;
@@ -2621,38 +2598,28 @@ pub(crate) mod defaults {
     pub(crate) const DATA_GRID_EXPORTABLE: bool = false;
     pub(crate) const DIVIDER_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const EMBED_ASPECT_RATIO: ImageAspect = ImageAspect::Natural;
-    pub(crate) const FACT_EMPHASIS: bool = false;
-    pub(crate) const FACT_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const FILE_UPLOAD_MULTIPLE: bool = false;
     pub(crate) const FILE_UPLOAD_ACCEPT_PASTE: bool = false;
     pub(crate) const FILE_UPLOAD_DROP_TARGET: bool = false;
-    pub(crate) const HEADING_VARIANT: HeadingVariant = HeadingVariant::Standard;
     pub(crate) const ICON_SIZE: IconSize = IconSize::Medium;
-    pub(crate) const ICON_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const IMAGE_VARIANT: ImageVariant = ImageVariant::Default;
     pub(crate) const IMAGE_FIT: ImageFit = ImageFit::Natural;
     pub(crate) const IMAGE_ASPECT_RATIO: ImageAspect = ImageAspect::Natural;
     pub(crate) const IMAGE_LOADING: ImageLoading = ImageLoading::Eager;
     pub(crate) const IMAGE_EXPANDABLE: bool = false;
-    pub(crate) const LABEL_VALUE_ROW_EMPHASIS: bool = false;
     pub(crate) const LABEL_VALUE_ROW_FORMAT: CellFormat = CellFormat::None;
     pub(crate) const LINK_DOWNLOAD: bool = false;
     pub(crate) const LIST_ORDERED: bool = false;
     pub(crate) const MEDIA_CONTROLS: bool = true;
     pub(crate) const MEDIA_LOOP: bool = false;
     pub(crate) const METRIC_FORMAT: CellFormat = CellFormat::None;
-    pub(crate) const METRIC_TONE: ToneVariant = ToneVariant::Default;
-    pub(crate) const METRIC_WEIGHT: StyleWeight = StyleWeight::Standard;
-    pub(crate) const METRIC_EMPHASIS: Emphasis = Emphasis::Normal;
     pub(crate) const METRIC_TREND_POLARITY: TrendPolarity = TrendPolarity::HigherIsBetter;
     pub(crate) const MODAL_DISMISSABLE: bool = true;
     pub(crate) const MODAL_MODALITY: ModalityKind = ModalityKind::Modal;
     pub(crate) const PROGRESS_INDETERMINATE: bool = false;
-    pub(crate) const PROGRESS_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const SELECT_MULTIPLE: bool = false;
     pub(crate) const TABS_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const TOAST_DISMISSABLE: bool = true;
-    pub(crate) const TOAST_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const AFFORDANCE_CLEARABLE: bool = false;
     pub(crate) const AFFORDANCE_NEVER_CONTROLLABLE: bool = false;
     pub(crate) const COLUMN_ERASED_FORMAT: CellFormat = CellFormat::None;
@@ -2692,12 +2659,8 @@ pub(super) mod gen_encode {
     use super::super::encode::*;
 
     pub(in super::super) fn badge_spec(v: &BadgeSpec) -> String {
-        let BadgeSpec { label: m_label, variant: m_variant } = v;
-        let mut f: Vec<Field> = vec![field("label", text_source(m_label))];
-        if *m_variant != defaults::BADGE_VARIANT {
-            f.push(field("variant", s(m_variant.as_str())));
-        }
-        obj(f)
+        let BadgeSpec { label: m_label } = v;
+        obj(vec![field("label", text_source(m_label))])
     }
 
     pub(in super::super) fn box_spec(v: &BoxSpec) -> String {
@@ -2720,11 +2683,8 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn button_spec(v: &ButtonSpec) -> String {
-        let ButtonSpec { label: m_label, on_click: m_on_click, variant: m_variant, icon: m_icon, disabled: m_disabled, affordance: m_affordance } = v;
+        let ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance } = v;
         let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("onClick", action(m_on_click))];
-        if *m_variant != defaults::BUTTON_VARIANT {
-            f.push(field("variant", s(m_variant.as_str())));
-        }
         if let Some(x) = m_icon {
             f.push(field("icon", s(x)));
         }
@@ -2738,13 +2698,10 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn callout_spec(v: &CalloutSpec) -> String {
-        let CalloutSpec { body: m_body, dismissable: m_dismissable, tone: m_tone, heading: m_heading, icon: m_icon } = v;
+        let CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon } = v;
         let mut f: Vec<Field> = vec![field("body", text_source(m_body))];
         if *m_dismissable != defaults::CALLOUT_DISMISSABLE {
             f.push(field("dismissable", boolean(*m_dismissable)));
-        }
-        if *m_tone != defaults::CALLOUT_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
         }
         if let Some(x) = m_heading {
             f.push(field("heading", text_source(x)));
@@ -2969,11 +2926,8 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn fact_spec(v: &FactSpec) -> String {
-        let FactSpec { emphasis: m_emphasis, help: m_help, icon: m_icon, label: m_label, tone: m_tone, value: m_value, reference: m_reference } = v;
+        let FactSpec { help: m_help, icon: m_icon, label: m_label, value: m_value, reference: m_reference } = v;
         let mut f: Vec<Field> = vec![];
-        if *m_emphasis != defaults::FACT_EMPHASIS {
-            f.push(field("emphasis", boolean(*m_emphasis)));
-        }
         if let Some(x) = m_help {
             f.push(field("help", text_source(x)));
         }
@@ -2981,9 +2935,6 @@ pub(super) mod gen_encode {
             f.push(field("icon", s(x)));
         }
         f.push(field("label", text_source(m_label)));
-        if *m_tone != defaults::FACT_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
-        }
         f.push(field("value", text_source(m_value)));
         if let Some(x) = m_reference {
             f.push(field("reference", s(x)));
@@ -3055,22 +3006,15 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn heading_spec(v: &HeadingSpec) -> String {
-        let HeadingSpec { level: m_level, text: m_text, variant: m_variant } = v;
-        let mut f: Vec<Field> = vec![field("level", int(*m_level)), field("text", text_source(m_text))];
-        if *m_variant != defaults::HEADING_VARIANT {
-            f.push(field("variant", s(m_variant.as_str())));
-        }
-        obj(f)
+        let HeadingSpec { level: m_level, text: m_text } = v;
+        obj(vec![field("level", int(*m_level)), field("text", text_source(m_text))])
     }
 
     pub(in super::super) fn icon_spec(v: &IconSpec) -> String {
-        let IconSpec { icon: m_icon, size: m_size, tone: m_tone, label: m_label } = v;
+        let IconSpec { icon: m_icon, size: m_size, label: m_label } = v;
         let mut f: Vec<Field> = vec![field("icon", s(m_icon))];
         if *m_size != defaults::ICON_SIZE {
             f.push(field("size", s(m_size.as_str())));
-        }
-        if *m_tone != defaults::ICON_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
         }
         if let Some(x) = m_label {
             f.push(field("label", s(x)));
@@ -3106,11 +3050,8 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn label_value_row_spec(v: &LabelValueRowSpec) -> String {
-        let LabelValueRowSpec { emphasis: m_emphasis, format: m_format, label: m_label, value: m_value, help: m_help } = v;
+        let LabelValueRowSpec { format: m_format, label: m_label, value: m_value, help: m_help } = v;
         let mut f: Vec<Field> = vec![];
-        if *m_emphasis != defaults::LABEL_VALUE_ROW_EMPHASIS {
-            f.push(field("emphasis", boolean(*m_emphasis)));
-        }
         if *m_format != defaults::LABEL_VALUE_ROW_FORMAT {
             f.push(field("format", cell_format(m_format)));
         }
@@ -3195,19 +3136,10 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn metric_spec(v: &MetricSpec) -> String {
-        let MetricSpec { label: m_label, value: m_value, format: m_format, tone: m_tone, weight: m_weight, emphasis: m_emphasis, trend: m_trend, trend_format: m_trend_format, trend_polarity: m_trend_polarity, comparisons: m_comparisons, icon: m_icon, subtext: m_subtext } = v;
+        let MetricSpec { label: m_label, value: m_value, format: m_format, trend: m_trend, trend_format: m_trend_format, trend_polarity: m_trend_polarity, comparisons: m_comparisons, icon: m_icon, subtext: m_subtext } = v;
         let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("value", binding(m_value))];
         if *m_format != defaults::METRIC_FORMAT {
             f.push(field("format", cell_format(m_format)));
-        }
-        if *m_tone != defaults::METRIC_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
-        }
-        if *m_weight != defaults::METRIC_WEIGHT {
-            f.push(field("weight", s(m_weight.as_str())));
-        }
-        if *m_emphasis != defaults::METRIC_EMPHASIS {
-            f.push(field("emphasis", s(m_emphasis.as_str())));
         }
         if let Some(x) = m_trend {
             f.push(field("trend", binding(x)));
@@ -3266,13 +3198,10 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn progress_spec(v: &ProgressSpec) -> String {
-        let ProgressSpec { fraction: m_fraction, indeterminate: m_indeterminate, tone: m_tone, label: m_label, caveat: m_caveat } = v;
+        let ProgressSpec { fraction: m_fraction, indeterminate: m_indeterminate, label: m_label, caveat: m_caveat } = v;
         let mut f: Vec<Field> = vec![field("fraction", binding(m_fraction))];
         if *m_indeterminate != defaults::PROGRESS_INDETERMINATE {
             f.push(field("indeterminate", boolean(*m_indeterminate)));
-        }
-        if *m_tone != defaults::PROGRESS_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
         }
         if let Some(x) = m_label {
             f.push(field("label", text_source(x)));
@@ -3405,16 +3334,13 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn toast_spec(v: &ToastSpec) -> String {
-        let ToastSpec { dismissable: m_dismissable, message: m_message, open: m_open, tone: m_tone } = v;
+        let ToastSpec { dismissable: m_dismissable, message: m_message, open: m_open } = v;
         let mut f: Vec<Field> = vec![];
         if *m_dismissable != defaults::TOAST_DISMISSABLE {
             f.push(field("dismissable", boolean(*m_dismissable)));
         }
         f.push(field("message", text_source(m_message)));
         f.push(field("open", binding(m_open)));
-        if *m_tone != defaults::TOAST_TONE {
-            f.push(field("tone", s(m_tone.as_str())));
-        }
         obj(f)
     }
 
@@ -4703,8 +4629,9 @@ pub(super) mod gen_decode {
     pub(in super::super) fn decode_badge_spec(path: &str, j: &JVal) -> DResult<BadgeSpec> {
         let fields = as_obj(path, j)?;
         let m_label = field_req(path, fields, "label", &[], "Badge.label: TextSource", decode_text_source)?;
-        let m_variant = field_or(path, fields, "variant", &[], defaults::BADGE_VARIANT, decode_badge_variant)?;
-        Ok(BadgeSpec { label: m_label, variant: m_variant })
+        let v = BadgeSpec { label: m_label };
+        check_legacy_badge(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_box_spec(path: &str, j: &JVal) -> DResult<BoxSpec> {
@@ -4722,12 +4649,11 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_label = field_req(path, fields, "label", &[], "Button.label: TextSource", decode_text_source)?;
         let m_on_click = field_req(path, fields, "onClick", &[], "Button.onClick: Action", decode_action)?;
-        let m_variant = field_or(path, fields, "variant", &[], defaults::BUTTON_VARIANT, decode_button_variant)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
         host_only(fields, "tooltip");
         let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
         let m_affordance = field_opt(path, fields, "affordance", &[], decode_affordance)?;
-        let v = ButtonSpec { label: m_label, on_click: m_on_click, variant: m_variant, icon: m_icon, disabled: m_disabled, affordance: m_affordance };
+        let v = ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance };
         check_button_affordance(path, fields, &v)?;
         Ok(v)
     }
@@ -4736,10 +4662,11 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_body = field_req(path, fields, "body", &[], "Callout.body: TextSource", decode_text_source)?;
         let m_dismissable = field_or(path, fields, "dismissable", &[], defaults::CALLOUT_DISMISSABLE, as_bool)?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::CALLOUT_TONE, decode_tone_variant)?;
         let m_heading = field_opt(path, fields, "heading", &["title"], decode_text_source)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
-        Ok(CalloutSpec { body: m_body, dismissable: m_dismissable, tone: m_tone, heading: m_heading, icon: m_icon })
+        let v = CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon };
+        check_legacy_callout(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_chart_spec(path: &str, j: &JVal) -> DResult<ChartSpec> {
@@ -4867,14 +4794,14 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_fact_spec(path: &str, j: &JVal) -> DResult<FactSpec> {
         let fields = as_obj(path, j)?;
-        let m_emphasis = decode_fact_emphasis(path, fields)?;
         let m_help = field_opt(path, fields, "help", &[], decode_text_source)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
         let m_label = field_req(path, fields, "label", &[], "Fact.label: TextSource", decode_text_source)?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::FACT_TONE, decode_tone_variant)?;
         let m_value = field_req(path, fields, "value", &[], "Fact.value: TextSource", decode_text_source)?;
         let m_reference = field_opt(path, fields, "reference", &[], dec_string)?;
-        Ok(FactSpec { emphasis: m_emphasis, help: m_help, icon: m_icon, label: m_label, tone: m_tone, value: m_value, reference: m_reference })
+        let v = FactSpec { help: m_help, icon: m_icon, label: m_label, value: m_value, reference: m_reference };
+        check_legacy_fact(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_file_upload_spec(path: &str, j: &JVal) -> DResult<FileUploadSpec> {
@@ -4924,17 +4851,19 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_level = field_req(path, fields, "level", &[], "Heading.level: integer", as_int)?;
         let m_text = field_req(path, fields, "text", &[], "Heading.text: TextSource", decode_text_source)?;
-        let m_variant = field_or(path, fields, "variant", &[], defaults::HEADING_VARIANT, decode_heading_variant)?;
-        Ok(HeadingSpec { level: m_level, text: m_text, variant: m_variant })
+        let v = HeadingSpec { level: m_level, text: m_text };
+        check_legacy_heading(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_icon_spec(path: &str, j: &JVal) -> DResult<IconSpec> {
         let fields = as_obj(path, j)?;
         let m_icon = field_req(path, fields, "icon", &[], "Icon.icon: string", dec_string)?;
         let m_size = field_or(path, fields, "size", &[], defaults::ICON_SIZE, decode_icon_size)?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::ICON_TONE, decode_tone_variant)?;
         let m_label = field_opt(path, fields, "label", &[], dec_string)?;
-        Ok(IconSpec { icon: m_icon, size: m_size, tone: m_tone, label: m_label })
+        let v = IconSpec { icon: m_icon, size: m_size, label: m_label };
+        check_legacy_icon(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_image_spec(path: &str, j: &JVal) -> DResult<ImageSpec> {
@@ -4953,12 +4882,13 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_label_value_row_spec(path: &str, j: &JVal) -> DResult<LabelValueRowSpec> {
         let fields = as_obj(path, j)?;
-        let m_emphasis = decode_row_emphasis(path, fields)?;
         let m_format = field_or(path, fields, "format", &[], defaults::LABEL_VALUE_ROW_FORMAT, decode_cell_format)?;
         let m_label = field_req(path, fields, "label", &[], "LabelValueRow.label: TextSource", decode_text_source)?;
         let m_value = field_req(path, fields, "value", &["data"], "LabelValueRow.value: Binding<number>", |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_help = field_opt(path, fields, "help", &[], decode_text_source)?;
-        Ok(LabelValueRowSpec { emphasis: m_emphasis, format: m_format, label: m_label, value: m_value, help: m_help })
+        let v = LabelValueRowSpec { format: m_format, label: m_label, value: m_value, help: m_help };
+        check_legacy_row(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_link_spec(path: &str, j: &JVal) -> DResult<LinkSpec> {
@@ -5022,16 +4952,15 @@ pub(super) mod gen_decode {
         let m_label = field_req(path, fields, "label", &[], "Metric.label: TextSource", decode_text_source)?;
         let m_value = field_req(path, fields, "value", &["data"], "Metric.value: Binding<number>", |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_format = field_or(path, fields, "format", &[], defaults::METRIC_FORMAT, decode_cell_format)?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::METRIC_TONE, decode_tone_variant)?;
-        let m_weight = field_or(path, fields, "weight", &[], defaults::METRIC_WEIGHT, decode_style_weight)?;
-        let m_emphasis = field_or(path, fields, "emphasis", &[], defaults::METRIC_EMPHASIS, decode_emphasis)?;
         let m_trend = field_opt(path, fields, "trend", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_trend_format = field_opt(path, fields, "trendFormat", &[], decode_cell_format)?;
         let m_trend_polarity = field_or(path, fields, "trendPolarity", &[], defaults::METRIC_TREND_POLARITY, decode_trend_polarity)?;
         let m_comparisons = field_or(path, fields, "comparisons", &[], Vec::new(), |p, j| dec_list(p, j, decode_metric_comparison))?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
         let m_subtext = field_opt(path, fields, "subtext", &[], decode_text_source)?;
-        Ok(MetricSpec { label: m_label, value: m_value, format: m_format, tone: m_tone, weight: m_weight, emphasis: m_emphasis, trend: m_trend, trend_format: m_trend_format, trend_polarity: m_trend_polarity, comparisons: m_comparisons, icon: m_icon, subtext: m_subtext })
+        let v = MetricSpec { label: m_label, value: m_value, format: m_format, trend: m_trend, trend_format: m_trend_format, trend_polarity: m_trend_polarity, comparisons: m_comparisons, icon: m_icon, subtext: m_subtext };
+        check_legacy_metric(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_modal_spec(path: &str, j: &JVal) -> DResult<ModalSpec> {
@@ -5060,10 +4989,11 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_fraction = field_req(path, fields, "fraction", &[], "Progress.fraction: Binding<number>", |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_indeterminate = field_or(path, fields, "indeterminate", &[], defaults::PROGRESS_INDETERMINATE, as_bool)?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::PROGRESS_TONE, decode_tone_variant)?;
         let m_label = field_opt(path, fields, "label", &[], decode_text_source)?;
         let m_caveat = field_opt(path, fields, "caveat", &[], decode_text_source)?;
-        Ok(ProgressSpec { fraction: m_fraction, indeterminate: m_indeterminate, tone: m_tone, label: m_label, caveat: m_caveat })
+        let v = ProgressSpec { fraction: m_fraction, indeterminate: m_indeterminate, label: m_label, caveat: m_caveat };
+        check_legacy_progress(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_scroll_area_spec(path: &str, j: &JVal) -> DResult<ScrollAreaSpec> {
@@ -5165,8 +5095,9 @@ pub(super) mod gen_decode {
         let m_dismissable = field_or(path, fields, "dismissable", &[], defaults::TOAST_DISMISSABLE, as_bool)?;
         let m_message = field_req(path, fields, "message", &[], "Toast.message: TextSource", decode_text_source)?;
         let m_open = field_req(path, fields, "open", &[], "Toast.open: Binding<boolean>", |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
-        let m_tone = field_or(path, fields, "tone", &[], defaults::TOAST_TONE, decode_tone_variant)?;
-        Ok(ToastSpec { dismissable: m_dismissable, message: m_message, open: m_open, tone: m_tone })
+        let v = ToastSpec { dismissable: m_dismissable, message: m_message, open: m_open };
+        check_legacy_toast(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_tree_spec(path: &str, j: &JVal) -> DResult<TreeSpec> {
@@ -6861,14 +6792,6 @@ pub(super) mod gen_decode {
         decode_enum(path, j, "Appearance", Appearance::from_wire, Appearance::WIRE_NAMES, &[])
     }
 
-    pub(in super::super) fn decode_badge_variant(path: &str, j: &JVal) -> DResult<BadgeVariant> {
-        decode_enum(path, j, "BadgeVariant", BadgeVariant::from_wire, BadgeVariant::WIRE_NAMES, &[("Default", BadgeVariant::Neutral), ("Danger", BadgeVariant::Critical)])
-    }
-
-    pub(in super::super) fn decode_button_variant(path: &str, j: &JVal) -> DResult<ButtonVariant> {
-        decode_enum(path, j, "ButtonVariant", ButtonVariant::from_wire, ButtonVariant::WIRE_NAMES, &[("Danger", ButtonVariant::Destructive)])
-    }
-
     pub(in super::super) fn decode_capture_source(path: &str, j: &JVal) -> DResult<CaptureSource> {
         decode_enum(path, j, "CaptureSource", CaptureSource::from_wire, CaptureSource::WIRE_NAMES, &[])
     }
@@ -6923,10 +6846,6 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_font_voice(path: &str, j: &JVal) -> DResult<FontVoice> {
         decode_enum(path, j, "FontVoice", FontVoice::from_wire, FontVoice::WIRE_NAMES, &[])
-    }
-
-    pub(in super::super) fn decode_heading_variant(path: &str, j: &JVal) -> DResult<HeadingVariant> {
-        decode_enum(path, j, "HeadingVariant", HeadingVariant::from_wire, HeadingVariant::WIRE_NAMES, &[("Default", HeadingVariant::Standard)])
     }
 
     pub(in super::super) fn decode_icon_size(path: &str, j: &JVal) -> DResult<IconSize> {
@@ -7505,7 +7424,6 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "InvokeArg.value",
     "Kind.Badge",
     "Kind.Badge.label",
-    "Kind.Badge.variant",
     "Kind.Box",
     "Kind.Box.breakBefore",
     "Kind.Box.children",
@@ -7519,13 +7437,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Button.icon",
     "Kind.Button.label",
     "Kind.Button.onClick",
-    "Kind.Button.variant",
     "Kind.Callout",
     "Kind.Callout.body",
     "Kind.Callout.dismissable",
     "Kind.Callout.heading",
     "Kind.Callout.icon",
-    "Kind.Callout.tone",
     "Kind.Chart",
     "Kind.Chart.annotations",
     "Kind.Chart.dataLabels",
@@ -7608,12 +7524,10 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.ErrorBoundary.child",
     "Kind.ErrorBoundary.fallback",
     "Kind.Fact",
-    "Kind.Fact.emphasis",
     "Kind.Fact.help",
     "Kind.Fact.icon",
     "Kind.Fact.label",
     "Kind.Fact.reference",
-    "Kind.Fact.tone",
     "Kind.Fact.value",
     "Kind.FileUpload",
     "Kind.FileUpload.accept",
@@ -7645,12 +7559,10 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Heading",
     "Kind.Heading.level",
     "Kind.Heading.text",
-    "Kind.Heading.variant",
     "Kind.Icon",
     "Kind.Icon.icon",
     "Kind.Icon.label",
     "Kind.Icon.size",
-    "Kind.Icon.tone",
     "Kind.Image",
     "Kind.Image.alt",
     "Kind.Image.aspectRatio",
@@ -7662,7 +7574,6 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Image.srcSet",
     "Kind.Image.variant",
     "Kind.LabelValueRow",
-    "Kind.LabelValueRow.emphasis",
     "Kind.LabelValueRow.format",
     "Kind.LabelValueRow.help",
     "Kind.LabelValueRow.label",
@@ -7699,17 +7610,14 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Media.transcript",
     "Kind.Metric",
     "Kind.Metric.comparisons",
-    "Kind.Metric.emphasis",
     "Kind.Metric.format",
     "Kind.Metric.icon",
     "Kind.Metric.label",
     "Kind.Metric.subtext",
-    "Kind.Metric.tone",
     "Kind.Metric.trend",
     "Kind.Metric.trendFormat",
     "Kind.Metric.trendPolarity",
     "Kind.Metric.value",
-    "Kind.Metric.weight",
     "Kind.Modal",
     "Kind.Modal.anchor",
     "Kind.Modal.children",
@@ -7729,7 +7637,6 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Progress.fraction",
     "Kind.Progress.indeterminate",
     "Kind.Progress.label",
-    "Kind.Progress.tone",
     "Kind.ScrollArea",
     "Kind.ScrollArea.children",
     "Kind.ScrollArea.maxHeight",
@@ -7782,7 +7689,6 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Toast.dismissable",
     "Kind.Toast.message",
     "Kind.Toast.open",
-    "Kind.Toast.tone",
     "Kind.Tree",
     "Kind.Tree.expandedStateKey",
     "Kind.Tree.items",
@@ -7933,7 +7839,6 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
 /// `ReplaceBinding` at that slot.
 pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Badge", "label", false),
-    ("Badge", "variant", false),
     ("Box", "heading", false),
     ("Box", "layout", false),
     ("Box", "role", false),
@@ -7941,13 +7846,11 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Box", "breakBefore", false),
     ("Button", "label", false),
     ("Button", "onClick", false),
-    ("Button", "variant", false),
     ("Button", "icon", false),
     ("Button", "disabled", true),
     ("Button", "affordance", false),
     ("Callout", "body", false),
     ("Callout", "dismissable", false),
-    ("Callout", "tone", false),
     ("Callout", "heading", false),
     ("Callout", "icon", false),
     ("Chart", "kind", false),
@@ -8015,11 +7918,9 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Embed", "permissions", false),
     ("Embed", "src", true),
     ("Embed", "title", false),
-    ("Fact", "emphasis", false),
     ("Fact", "help", false),
     ("Fact", "icon", false),
     ("Fact", "label", false),
-    ("Fact", "tone", false),
     ("Fact", "value", false),
     ("Fact", "reference", false),
     ("FileUpload", "accept", false),
@@ -8043,10 +7944,8 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("FragmentRef", "name", false),
     ("Heading", "level", false),
     ("Heading", "text", false),
-    ("Heading", "variant", false),
     ("Icon", "icon", false),
     ("Icon", "size", false),
-    ("Icon", "tone", false),
     ("Icon", "label", false),
     ("Image", "alt", false),
     ("Image", "src", true),
@@ -8057,7 +7956,6 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Image", "srcSet", false),
     ("Image", "expandable", false),
     ("Image", "caption", false),
-    ("LabelValueRow", "emphasis", false),
     ("LabelValueRow", "format", false),
     ("LabelValueRow", "label", false),
     ("LabelValueRow", "value", true),
@@ -8088,9 +7986,6 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Metric", "label", false),
     ("Metric", "value", true),
     ("Metric", "format", false),
-    ("Metric", "tone", false),
-    ("Metric", "weight", false),
-    ("Metric", "emphasis", false),
     ("Metric", "trend", true),
     ("Metric", "trendFormat", false),
     ("Metric", "trendPolarity", false),
@@ -8108,7 +8003,6 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Mount", "scopeId", false),
     ("Progress", "fraction", true),
     ("Progress", "indeterminate", false),
-    ("Progress", "tone", false),
     ("Progress", "label", false),
     ("Progress", "caveat", false),
     ("ScrollArea", "orientation", false),
@@ -8140,7 +8034,6 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Toast", "dismissable", false),
     ("Toast", "message", false),
     ("Toast", "open", true),
-    ("Toast", "tone", false),
     ("Tree", "expandedStateKey", false),
     ("Tree", "items", false),
     ("Tree", "selectionStateKey", false),

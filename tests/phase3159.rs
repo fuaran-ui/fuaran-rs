@@ -195,3 +195,136 @@ fn fuaran199_enforces_single_non_hidden_main_per_mount_scope() {
     assert_eq!(nested_199.len(), 1);
     assert_eq!(nested_199[0].node_id, "inner");
 }
+
+#[test]
+fn d79_retired_spec_fields_lower_unconditionally_onto_node_style_and_render() {
+    let cases = [
+        (
+            r#"{"id":"b1","kind":{"$type":"Badge","label":"Beta","variant":"Neutral"}}"#,
+            r#"{"id":"b1","kind":{"$type":"Badge","label":"Beta"},"style":{"tone":"Subdued"}}"#,
+            "fuaran-badge-neutral",
+        ),
+        (
+            r#"{"id":"b2","kind":{"$type":"Badge","label":"Beta","variant":"Default"}}"#,
+            r#"{"id":"b2","kind":{"$type":"Badge","label":"Beta"},"style":{"tone":"Subdued"}}"#,
+            "fuaran-badge-neutral",
+        ),
+        (
+            r#"{"id":"b3","kind":{"$type":"Badge","label":"Beta","variant":"Danger"}}"#,
+            r#"{"id":"b3","kind":{"$type":"Badge","label":"Beta"},"style":{"tone":"Critical"}}"#,
+            "fuaran-badge-critical",
+        ),
+        (
+            r#"{"id":"btn1","kind":{"$type":"Button","label":"Save","onClick":{"$type":"Dispatch"},"variant":"Primary"}}"#,
+            r#"{"id":"btn1","kind":{"$type":"Button","label":"Save","onClick":{"$type":"Dispatch"}},"style":{"appearance":"Solid","tone":"Brand"}}"#,
+            "fuaran-button-primary",
+        ),
+        (
+            r#"{"id":"btn2","kind":{"$type":"Button","label":"Del","onClick":{"$type":"Dispatch"},"variant":"Danger"}}"#,
+            r#"{"id":"btn2","kind":{"$type":"Button","label":"Del","onClick":{"$type":"Dispatch"}},"style":{"appearance":"Solid","tone":"Critical"}}"#,
+            "fuaran-button-destructive",
+        ),
+        (
+            r#"{"id":"btn3","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Dispatch"},"variant":"Tertiary"}}"#,
+            r#"{"id":"btn3","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Dispatch"}},"style":{"appearance":"Plain","tone":"Brand"}}"#,
+            "fuaran-button-tertiary",
+        ),
+        (
+            r#"{"id":"btn4","kind":{"$type":"Button","label":"Cancel","onClick":{"$type":"Dispatch"},"variant":"Secondary"}}"#,
+            r#"{"id":"btn4","kind":{"$type":"Button","label":"Cancel","onClick":{"$type":"Dispatch"}},"style":{"appearance":"Outline"}}"#,
+            "fuaran-button-secondary",
+        ),
+        (
+            r#"{"id":"h1","kind":{"$type":"Heading","level":2,"text":"Kicker","variant":"Eyebrow"}}"#,
+            r#"{"id":"h1","kind":{"$type":"Heading","level":2,"text":"Kicker"},"style":{"role":"Eyebrow"}}"#,
+            "fuaran-heading-eyebrow",
+        ),
+        (
+            r#"{"id":"h2","kind":{"$type":"Heading","level":2,"text":"Sub","variant":"Caption"}}"#,
+            r#"{"id":"h2","kind":{"$type":"Heading","level":2,"text":"Sub"},"style":{"role":"Caption"}}"#,
+            "fuaran-heading-caption",
+        ),
+        (
+            r#"{"id":"h3","kind":{"$type":"Heading","level":2,"text":"Intro","variant":"Lead"}}"#,
+            r#"{"id":"h3","kind":{"$type":"Heading","level":2,"text":"Intro"},"style":{"role":"Lede"}}"#,
+            "fuaran-heading-lead",
+        ),
+        (
+            r#"{"id":"h4","kind":{"$type":"Heading","level":2,"text":"Std","variant":"Default"}}"#,
+            r#"{"id":"h4","kind":{"$type":"Heading","level":2,"text":"Std"}}"#,
+            "fuaran-heading\"",
+        ),
+        (
+            r#"{"id":"m1","kind":{"$type":"Metric","emphasis":"Loud","label":"Rev","tone":"Brand","value":{"$type":"Static","value":1},"weight":"Spacious"}}"#,
+            r#"{"id":"m1","kind":{"$type":"Metric","label":"Rev","value":{"$type":"Static","value":1}},"style":{"emphasis":"Loud","tone":"Brand","weight":"Spacious"}}"#,
+            "fuaran-metric-brand",
+        ),
+        (
+            r#"{"id":"f1","kind":{"$type":"Fact","emphasis":true,"label":"K","tone":"Warning","value":"V"}}"#,
+            r#"{"id":"f1","kind":{"$type":"Fact","label":"K","value":"V"},"style":{"emphasis":"Loud","tone":"Warning"}}"#,
+            "fuaran-fact-warning fuaran-fact-emphasis",
+        ),
+        (
+            r#"{"id":"l1","kind":{"$type":"LabelValueRow","emphasis":true,"label":"K","value":{"$type":"Static","value":1}}}"#,
+            r#"{"id":"l1","kind":{"$type":"LabelValueRow","label":"K","value":{"$type":"Static","value":1}},"style":{"emphasis":"Loud"}}"#,
+            "fuaran-label-value-row-emphasis",
+        ),
+        (
+            r#"{"id":"c1","kind":{"$type":"Callout","body":"B","tone":"Critical"}}"#,
+            r#"{"id":"c1","kind":{"$type":"Callout","body":"B"},"style":{"tone":"Critical"}}"#,
+            "fuaran-callout-critical",
+        ),
+        (
+            r#"{"id":"t1","kind":{"$type":"Toast","message":"M","open":true,"tone":"Success"}}"#,
+            r#"{"id":"t1","kind":{"$type":"Toast","message":"M","open":{"$type":"Static","value":true}},"style":{"tone":"Success"}}"#,
+            "fuaran-toast-success",
+        ),
+        (
+            r#"{"id":"p1","kind":{"$type":"Progress","fraction":{"$type":"Static","value":0.5},"tone":"Info"}}"#,
+            r#"{"id":"p1","kind":{"$type":"Progress","fraction":{"$type":"Static","value":0.5}},"style":{"tone":"Info"}}"#,
+            "fuaran-progress-info",
+        ),
+        (
+            r#"{"id":"i1","kind":{"$type":"Icon","icon":"star","tone":"Brand"}}"#,
+            r#"{"id":"i1","kind":{"$type":"Icon","icon":"star"},"style":{"tone":"Brand"}}"#,
+            "fuaran-icon-brand",
+        ),
+        (
+            r#"{"id":"mix","kind":{"$type":"Badge","label":"X","variant":"Danger"},"style":{"tone":"Success"}}"#,
+            r#"{"id":"mix","kind":{"$type":"Badge","label":"X"},"style":{"tone":"Success"}}"#,
+            "fuaran-badge-success",
+        ),
+        (
+            r#"{"id":"mix-btn","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Dispatch"},"variant":"Primary"},"style":{"tone":"Warning"}}"#,
+            r#"{"id":"mix-btn","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Dispatch"}},"style":{"appearance":"Solid","tone":"Warning"}}"#,
+            "fuaran-button-primary",
+        ),
+    ];
+
+    for (raw, want_wire, want_html) in cases {
+        let node = decode_node(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert!(
+            node.kept_members.is_empty(),
+            "{raw} leaked keptMembers: {:?}",
+            node.kept_members
+        );
+        assert_eq!(encode_node(&node), want_wire, "{raw}");
+        let html = render_to_html(&node, &BindingSources::default());
+        assert!(
+            html.contains(want_html),
+            "{raw} expected {want_html:?} in {html}"
+        );
+    }
+
+    let bad_btn = decode_node(
+        r#"{"id":"bad","kind":{"$type":"Button","label":"X","onClick":{"$type":"Dispatch"},"variant":"Bogus"}}"#,
+    )
+    .expect_err("invalid legacy Button.variant must refuse");
+    assert_eq!(bad_btn.path, "$.kind.variant");
+
+    let bad_fact = decode_node(
+        r#"{"id":"bad","kind":{"$type":"Fact","emphasis":42,"label":"K","value":"V"}}"#,
+    )
+    .expect_err("invalid legacy Fact.emphasis must refuse");
+    assert_eq!(bad_fact.path, "$.kind.emphasis");
+}

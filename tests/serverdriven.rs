@@ -199,7 +199,7 @@ use fuaran_rs::serverdriven::emitter::{
 #[rustfmt::skip]
 const PANEL: Image<'static> = Image {
     revision: "panel@1.1",
-    root: "{\"id\":\"emitter-panel\",\"kind\":{\"$type\":\"Box\",\"children\":[{\"id\":\"panel-title\",\"kind\":{\"$type\":\"Heading\",\"level\":2,\"text\":\"Cold room 3\"}},{\"id\":\"panel-temp\",\"kind\":{\"$type\":\"Metric\",\"label\":\"Temperature\",\"value\":{\"$type\":\"Static\",\"value\":4}}},{\"id\":\"panel-status\",\"kind\":{\"$type\":\"Badge\",\"label\":\"Cooling\",\"variant\":\"Success\"}},{\"id\":\"panel-defrost\",\"kind\":{\"$type\":\"Button\",\"label\":\"Start defrost\",\"onClick\":{\"$type\":\"Dispatch\"}}},{\"id\":\"panel-schedule\",\"kind\":{\"$type\":\"Form\",\"fields\":[{\"id\":\"minutes\",\"kind\":{\"$type\":\"Number\",\"value\":{\"$type\":\"Static\",\"value\":45}},\"label\":\"Minutes\",\"required\":true},{\"id\":\"start\",\"kind\":{\"$type\":\"DateTime\",\"value\":{\"$type\":\"Static\",\"value\":\"06:00\"},\"variant\":\"Time\"},\"label\":\"Start at\"}],\"onSubmit\":{\"$type\":\"Dispatch\"},\"submitLabel\":\"Schedule\"}}],\"layout\":{\"$type\":\"Flex\",\"direction\":\"Vertical\"}}}",
+    root: "{\"id\":\"emitter-panel\",\"kind\":{\"$type\":\"Box\",\"children\":[{\"id\":\"panel-title\",\"kind\":{\"$type\":\"Heading\",\"level\":2,\"text\":\"Cold room 3\"}},{\"id\":\"panel-temp\",\"kind\":{\"$type\":\"Metric\",\"label\":\"Temperature\",\"value\":{\"$type\":\"Static\",\"value\":4}}},{\"id\":\"panel-status\",\"kind\":{\"$type\":\"Badge\",\"label\":\"Cooling\"},\"style\":{\"tone\":\"Success\"}},{\"id\":\"panel-defrost\",\"kind\":{\"$type\":\"Button\",\"label\":\"Start defrost\",\"onClick\":{\"$type\":\"Dispatch\"}}},{\"id\":\"panel-schedule\",\"kind\":{\"$type\":\"Form\",\"fields\":[{\"id\":\"minutes\",\"kind\":{\"$type\":\"Number\",\"value\":{\"$type\":\"Static\",\"value\":45}},\"label\":\"Minutes\",\"required\":true},{\"id\":\"start\",\"kind\":{\"$type\":\"DateTime\",\"value\":{\"$type\":\"Static\",\"value\":\"06:00\"},\"variant\":\"Time\"},\"label\":\"Start at\"}],\"onSubmit\":{\"$type\":\"Dispatch\"},\"submitLabel\":\"Schedule\"}}],\"layout\":{\"$type\":\"Flex\",\"direction\":\"Vertical\"}}}",
     nodes: &[
         "emitter-panel",
         "panel-title",
@@ -210,7 +210,7 @@ const PANEL: Image<'static> = Image {
         "panel-alarm",
     ],
     fragments: &[
-        Fragment { parent: "emitter-panel", id: "panel-alarm", node: "{\"id\":\"panel-alarm\",\"kind\":{\"$type\":\"Callout\",\"body\":\"Door open\",\"tone\":\"Critical\"}}" },
+        Fragment { parent: "emitter-panel", id: "panel-alarm", node: "{\"id\":\"panel-alarm\",\"kind\":{\"$type\":\"Callout\",\"body\":\"Door open\"},\"style\":{\"tone\":\"Critical\"}}" },
     ],
     readings: &[
         Write { target: "panel-temp", field: "Value", kind: ValueKind::Int },

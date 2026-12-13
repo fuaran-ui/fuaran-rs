@@ -20,6 +20,34 @@ pub fn tone_var(tone: ToneVariant) -> &'static str {
     }
 }
 
+/// D79: Badge variant CSS suffix derived from `Node.style.tone`.
+pub fn badge_variant_var(style: &SemanticStyle) -> &'static str {
+    match style.tone {
+        ToneVariant::Default | ToneVariant::Subdued => "neutral",
+        other => tone_var(other),
+    }
+}
+
+/// D79: Button variant CSS suffix derived from `(Node.style.appearance, Node.style.tone)`.
+pub fn button_variant_var(style: &SemanticStyle) -> &'static str {
+    match (style.appearance, style.tone) {
+        (Appearance::Solid, ToneVariant::Critical) => "destructive",
+        (Appearance::Solid, _) => "primary",
+        (Appearance::Plain, _) => "tertiary",
+        _ => "secondary",
+    }
+}
+
+/// D79: Heading variant CSS suffix derived from `Node.style.role`.
+pub fn heading_variant_suffix(style: &SemanticStyle) -> &'static str {
+    match style.role {
+        StyleRole::Eyebrow => " fuaran-heading-eyebrow",
+        StyleRole::Caption => " fuaran-heading-caption",
+        StyleRole::Lede => " fuaran-heading-lead",
+        StyleRole::None | StyleRole::Data => "",
+    }
+}
+
 /// Phase 821 — map an `IconSize` to the `fuaran-icon--<size>` modifier-class
 /// fragment for the standalone `Icon` display kind. Parity-locked to the
 /// reference renderers' shared size-class map.

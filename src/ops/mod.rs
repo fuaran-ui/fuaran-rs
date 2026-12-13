@@ -325,24 +325,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
-            "Tone" => patch(coerce::tone(value), |x| {
-                NodeKind::Metric(crate::wire::MetricSpec {
-                    tone: x,
-                    ..s.clone()
-                })
-            }),
-            "Weight" => patch(coerce::weight(value), |x| {
-                NodeKind::Metric(crate::wire::MetricSpec {
-                    weight: x,
-                    ..s.clone()
-                })
-            }),
-            "Emphasis" => patch(coerce::emphasis(value), |x| {
-                NodeKind::Metric(crate::wire::MetricSpec {
-                    emphasis: x,
-                    ..s.clone()
-                })
-            }),
             "Trend" => patch(coerce::binding(value), |x| {
                 NodeKind::Metric(crate::wire::MetricSpec {
                     trend: Some(x),
@@ -397,12 +379,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
-            "Variant" => patch(coerce::heading_variant(value), |x| {
-                NodeKind::Heading(crate::wire::HeadingSpec {
-                    variant: x,
-                    ..s.clone()
-                })
-            }),
             _ => UnknownField,
         },
         NodeKind::Markdown(s) => match field {
@@ -420,18 +396,9 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
             }),
             _ => UnknownField,
         },
-        NodeKind::Badge(s) => match field {
+        NodeKind::Badge(_s) => match field {
             "Label" => patch(coerce::text_source(value), |x| {
-                NodeKind::Badge(crate::wire::BadgeSpec {
-                    label: x,
-                    ..s.clone()
-                })
-            }),
-            "Variant" => patch(coerce::badge_variant(value), |x| {
-                NodeKind::Badge(crate::wire::BadgeSpec {
-                    variant: x,
-                    ..s.clone()
-                })
+                NodeKind::Badge(crate::wire::BadgeSpec { label: x })
             }),
             _ => UnknownField,
         },
@@ -461,12 +428,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
-            "Tone" => patch(coerce::tone(value), |x| {
-                NodeKind::Icon(crate::wire::IconSpec {
-                    tone: x,
-                    ..s.clone()
-                })
-            }),
             "Label" => patch(coerce::string(value), |x| {
                 NodeKind::Icon(crate::wire::IconSpec {
                     label: Some(x),
@@ -476,12 +437,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
             _ => UnknownField,
         },
         NodeKind::Callout(s) => match field {
-            "Tone" => patch(coerce::tone(value), |x| {
-                NodeKind::Callout(crate::wire::CalloutSpec {
-                    tone: x,
-                    ..s.clone()
-                })
-            }),
             "Body" => patch(coerce::text_source(value), |x| {
                 NodeKind::Callout(crate::wire::CalloutSpec {
                     body: x,
@@ -521,12 +476,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
-            "Tone" => patch(coerce::tone(value), |x| {
-                NodeKind::Progress(crate::wire::ProgressSpec {
-                    tone: x,
-                    ..s.clone()
-                })
-            }),
             "Label" => patch(coerce::text_source(value), |x| {
                 NodeKind::Progress(crate::wire::ProgressSpec {
                     label: Some(x),
@@ -560,12 +509,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
-            "Emphasis" => patch(coerce::boolean(value), |x| {
-                NodeKind::LabelValueRow(crate::wire::LabelValueRowSpec {
-                    emphasis: x,
-                    ..s.clone()
-                })
-            }),
             "Help" => patch(coerce::text_source(value), |x| {
                 NodeKind::LabelValueRow(crate::wire::LabelValueRowSpec {
                     help: Some(x),
@@ -584,18 +527,6 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
             "Value" => patch(coerce::text_source(value), |x| {
                 NodeKind::Fact(crate::wire::FactSpec {
                     value: x,
-                    ..s.clone()
-                })
-            }),
-            "Tone" => patch(coerce::tone(value), |x| {
-                NodeKind::Fact(crate::wire::FactSpec {
-                    tone: x,
-                    ..s.clone()
-                })
-            }),
-            "Emphasis" => patch(coerce::emphasis_flag(value), |x| {
-                NodeKind::Fact(crate::wire::FactSpec {
-                    emphasis: x,
                     ..s.clone()
                 })
             }),
