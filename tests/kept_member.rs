@@ -930,9 +930,7 @@ fn filters(name: &str, kind: &str) -> String {
 }
 
 fn boxed(layout: &str) -> String {
-    format!(
-        r#"{{"id":"n","kind":{{"$type":"Box","children":[],"layout":{layout},"role":"Group"}}}}"#
-    )
+    format!(r#"{{"id":"n","kind":{{"$type":"Box","children":[],"layout":{layout}}}}}"#)
 }
 
 /// A bare `Grid` with no column spec is canonicalised to `Auto`, the same object

@@ -115,31 +115,33 @@ fn link_protected_email_emits_no_plaintext_address() {
 }
 
 #[test]
-fn box_corners_render_their_retired_kind_hooks() {
+fn box_corners_render_their_layout_and_landmark_hooks() {
     let card = render(
         r#"{"id":"c","kind":{"$type":"Box","children":[],"heading":{"$type":"Literal","text":"Totals"},"layout":{"$type":"Flex","direction":"Vertical","wrap":false},"role":"Card"}}"#,
     );
-    assert!(card.contains("fuaran-kind-card"));
-    assert!(card.contains("<section class=\"fuaran-layout-card\">"));
+    assert!(card.contains("fuaran-kind-stack"));
+    assert!(card.contains("<section class=\"fuaran-box-section\">"));
     assert!(card.contains("fuaran-card-heading"));
 
     let dash = render(
         r#"{"id":"d","kind":{"$type":"Box","children":[],"layout":{"$type":"Auto"},"role":"Dashboard"}}"#,
     );
     assert!(dash.contains("fuaran-kind-dashboard"));
-    assert!(dash.contains("fuaran-layout-dashboard"));
+    assert!(dash.contains("<section class=\"fuaran-box-section fuaran-layout-dashboard\">"));
 
     let grid = render(
         r#"{"id":"g","kind":{"$type":"Box","children":[],"layout":{"$type":"Grid","cols":3},"role":"Group"}}"#,
     );
     assert!(grid.contains("fuaran-kind-grid-layout"));
+    assert!(grid.contains("<div class=\"fuaran-box-group fuaran-layout-grid\""));
     assert!(grid.contains("grid-template-columns:repeat(3, 1fr)"));
 
     let sep = render(
         r#"{"id":"s","kind":{"$type":"Box","children":[],"layout":{"$type":"Flex","direction":"Vertical","wrap":false},"role":"Separator"}}"#,
     );
     assert!(sep.contains("fuaran-kind-divider"));
-    assert!(sep.contains("<hr class=\"fuaran-layout-separator\" />"));
+    assert!(sep.contains("fuaran-divider-vertical"));
+    assert!(sep.contains("role=\"separator\""));
 }
 
 #[test]

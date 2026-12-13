@@ -144,6 +144,7 @@ pub fn legitimate_events(kind: &NodeKind) -> &'static [&'static str] {
         | NodeKind::Progress(_)
         | NodeKind::Skeleton(_)
         | NodeKind::Icon(_)
+        | NodeKind::Divider(_)
         | NodeKind::LabelValueRow(_)
         | NodeKind::Fact(_)
         | NodeKind::Link(_)

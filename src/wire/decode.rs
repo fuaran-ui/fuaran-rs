@@ -3391,9 +3391,103 @@ pub(super) fn is_canonical_iso_day(text: &str) -> bool {
 }
 
 pub(super) fn decode_box_role(path: &str, j: &JVal) -> DResult<BoxRole> {
-    let s = as_str(path, j)?;
-    BoxRole::from_wire(s)
-        .ok_or_else(|| unknown_enum_case(path, s, "Group | Card | Dashboard | Separator"))
+    decode_enum_unwrapped(path, j, BoxRole::from_wire, BoxRole::WIRE_NAMES)
+}
+
+fn decode_box_fields(path: &str, fields: &Fields, role: BoxRole) -> DResult<BoxSpec> {
+    let m_children = field_req(
+        path,
+        fields,
+        "children",
+        &[],
+        "Box.children: list of Node",
+        |p, j| dec_list(p, j, decode_node_ast),
+    )?;
+    let m_heading = field_opt(path, fields, "heading", &["title"], decode_text_source)?;
+    let m_layout = field_req(
+        path,
+        fields,
+        "layout",
+        &[],
+        "Box.layout: BoxLayout",
+        decode_box_layout,
+    )?;
+    let m_keep_together = field_or(
+        path,
+        fields,
+        "keepTogether",
+        &[],
+        defaults::BOX_KEEP_TOGETHER,
+        as_bool,
+    )?;
+    let m_break_before = field_or(
+        path,
+        fields,
+        "breakBefore",
+        &[],
+        defaults::BOX_BREAK_BEFORE,
+        as_bool,
+    )?;
+    Ok(BoxSpec {
+        children: m_children,
+        heading: m_heading,
+        layout: m_layout,
+        role,
+        keep_together: m_keep_together,
+        break_before: m_break_before,
+    })
+}
+
+/// Unconditional §16 lenient lowering for retired `BoxRole` cases (`Card`,
+/// `Dashboard`, `Separator`) at node-kind decode (D78). Direct `BoxRole` slots
+/// (`UpdateProp` / `decode_box_role`) remain strictly the seven canonical roles.
+pub(super) fn box_legacy_role_lowering(path: &str, j: &JVal) -> Option<DResult<NodeKind>> {
+    let JVal::Obj(fields) = j else {
+        return None;
+    };
+    let legacy_role = match fields.iter().find(|(k, _)| k == "role") {
+        Some((_, JVal::Str(s))) if matches!(s.as_str(), "Card" | "Dashboard" | "Separator") => {
+            s.as_str()
+        }
+        _ => return None,
+    };
+    kept_log::entered(fields);
+    let _ = get(fields, "role");
+    let box_spec = match decode_box_fields(path, fields, BoxRole::Section) {
+        Ok(b) => b,
+        Err(e) => return Some(Err(e)),
+    };
+    match legacy_role {
+        "Separator" => {
+            if !box_spec.children.is_empty() {
+                return Some(Err(wrong_type(
+                    &format!("{path}.children"),
+                    "empty children list when lowering legacy BoxRole.Separator to NodeKind.Divider",
+                )));
+            }
+            let orientation = match box_spec.layout {
+                BoxLayout::Flex {
+                    direction: Orientation::Vertical,
+                    ..
+                } => Orientation::Vertical,
+                _ => Orientation::Horizontal,
+            };
+            Some(Ok(NodeKind::Divider(DividerSpec {
+                label: box_spec.heading,
+                orientation,
+            })))
+        }
+        "Dashboard" => Some(Ok(NodeKind::Box(BoxSpec {
+            layout: BoxLayout::Auto,
+            role: BoxRole::Section,
+            ..box_spec
+        }))),
+        "Card" => Some(Ok(NodeKind::Box(BoxSpec {
+            role: BoxRole::Section,
+            ..box_spec
+        }))),
+        _ => None,
+    }
 }
 
 /// A `FragmentArg` map entry: `SlotArg` carries a subtree; any other
@@ -4931,16 +5025,39 @@ pub(super) fn decode_node_state(path: &str, fields: &Fields) -> DResult<StateBeh
     )
 }
 
-/// `Node.style` — absent is the default style.
+fn is_legacy_card_box(fields: &Fields) -> bool {
+    let Some((_, JVal::Obj(kind_fields))) = fields.iter().find(|(k, _)| k == "kind") else {
+        return false;
+    };
+    let is_box = kind_fields
+        .iter()
+        .any(|(k, v)| k == "$type" && matches!(v, JVal::Str(t) if t == "Box"));
+    let is_card = kind_fields
+        .iter()
+        .any(|(k, v)| k == "role" && matches!(v, JVal::Str(r) if r == "Card"));
+    is_box && is_card
+}
+
+/// `Node.style` — absent is the default style; a legacy `Box(role: "Card")`
+/// inherits `SurfaceRole.Region` / `Appearance.Outline` where omitted or `Auto`.
 pub(super) fn decode_node_style(path: &str, fields: &Fields) -> DResult<SemanticStyle> {
-    field_or(
+    let mut style = field_or(
         path,
         fields,
         "style",
         &[],
         SemanticStyle::default(),
         decode_semantic_style,
-    )
+    )?;
+    if is_legacy_card_box(fields) {
+        if style.surface == SurfaceRole::Auto {
+            style.surface = SurfaceRole::Region;
+        }
+        if style.appearance == Appearance::Auto {
+            style.appearance = Appearance::Outline;
+        }
+    }
+    Ok(style)
 }
 
 // ─── Public surface ──────────────────────────────────────────────────────────
@@ -5480,6 +5597,10 @@ pub(crate) mod coerce {
 
     pub fn orientation(v: &JVal) -> C<Orientation> {
         via(v, decode_orientation)
+    }
+
+    pub fn box_role(v: &JVal) -> C<BoxRole> {
+        via(v, decode_box_role)
     }
 
     pub fn tone(v: &JVal) -> C<ToneVariant> {

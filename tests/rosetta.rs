@@ -20,8 +20,8 @@ const REFERENCE_WIRE: &str = concat!(
     r#""kind":{"$type":"Metric","label":"Revenue","value":{"$type":"Static","value":42.5}}},"#,
     r#"{"id":"rosetta-m-c","kind":{"$type":"Metric","label":"Churn %","value":"#,
     r#"{"$type":"Static","value":12.4}}}],"layout":{"$type":"Flex","direction":"Horizontal","#,
-    r#""wrap":true},"role":"Group"}}],"heading":"Revenue snapshot","layout":"#,
-    r#"{"$type":"Flex","direction":"Vertical"},"role":"Dashboard"}}"#
+    r#""wrap":true}}}],"heading":"Revenue snapshot","layout":"#,
+    r#"{"$type":"Flex","direction":"Vertical"},"role":"Section"}}"#
 );
 
 #[test]
