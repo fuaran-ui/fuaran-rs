@@ -278,18 +278,22 @@ fn slotted(writes: &[String], read_slots: &[&str], target: &str, touched: IdSet)
 /// The `style.<field>` slots a `PatchStyle` delta sets, by wire member name.
 fn style_fields(delta: &StyleDelta) -> Vec<String> {
     let StyleDelta {
+        appearance,
         direction,
         emphasis,
         role,
+        surface,
         tone,
         voice,
         weight,
     } = delta;
     // Ordinal order of the wire names, which is also their declaration order.
     [
+        ("appearance", appearance.is_some()),
         ("direction", direction.is_some()),
         ("emphasis", emphasis.is_some()),
         ("role", role.is_some()),
+        ("surface", surface.is_some()),
         ("tone", tone.is_some()),
         ("voice", voice.is_some()),
         ("weight", weight.is_some()),

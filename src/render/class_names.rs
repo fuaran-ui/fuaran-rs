@@ -3,8 +3,8 @@
 //! class-name change is a cross-host change, never a local edit.
 
 use crate::wire::{
-    BoxLayout, BoxRole, BoxSpec, Emphasis, FontVoice, IconSize, NodeKind, SemanticStyle, StyleRole,
-    StyleWeight, TextDirection, ToneVariant, TrendPolarity,
+    Appearance, BoxLayout, BoxRole, BoxSpec, Emphasis, FontVoice, IconSize, NodeKind,
+    SemanticStyle, StyleRole, StyleWeight, SurfaceRole, TextDirection, ToneVariant, TrendPolarity,
 };
 
 /// Map a `ToneVariant` to its CSS-variable name root.
@@ -67,6 +67,29 @@ pub fn font_voice_var(voice: FontVoice) -> Option<&'static str> {
     }
 }
 
+/// `fuaran-appearance-{suffix}` class suffix; `Auto` emits nothing.
+pub fn appearance_var(appearance: Appearance) -> Option<&'static str> {
+    match appearance {
+        Appearance::Auto => None,
+        Appearance::Plain => Some("plain"),
+        Appearance::Subtle => Some("subtle"),
+        Appearance::Outline => Some("outline"),
+        Appearance::Solid => Some("solid"),
+    }
+}
+
+/// `fuaran-surface-{suffix}` class suffix; `Auto` emits nothing.
+pub fn surface_role_var(surface: SurfaceRole) -> Option<&'static str> {
+    match surface {
+        SurfaceRole::Auto => None,
+        SurfaceRole::Canvas => Some("canvas"),
+        SurfaceRole::Region => Some("region"),
+        SurfaceRole::Sunken => Some("sunken"),
+        SurfaceRole::Chrome => Some("chrome"),
+        SurfaceRole::Overlay => Some("overlay"),
+    }
+}
+
 /// The semantic-style className fragment attached to every rendered element.
 pub fn style_class_name(style: &SemanticStyle) -> String {
     let mut out = format!(
@@ -82,6 +105,14 @@ pub fn style_class_name(style: &SemanticStyle) -> String {
     if let Some(voice) = font_voice_var(style.voice) {
         out.push_str(" fuaran-voice-");
         out.push_str(voice);
+    }
+    if let Some(appearance) = appearance_var(style.appearance) {
+        out.push_str(" fuaran-appearance-");
+        out.push_str(appearance);
+    }
+    if let Some(surface) = surface_role_var(style.surface) {
+        out.push_str(" fuaran-surface-");
+        out.push_str(surface);
     }
     out
 }

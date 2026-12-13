@@ -161,6 +161,13 @@ name = "fuaran-ui"
 # a kept member is in every hash and digest over the encoding; `ops::apply` and
 # `diff::diff` follow the object-local rule; the diff takes the `EditNode` floor
 # for a change confined to a kind's kept members.
+# Phase 3158 rides it, BREAKING in surface (the class the draft already
+# carries): `SemanticStyle` and `StyleDelta` widen from six to eight fields with
+# `appearance: Appearance` and `surface: SurfaceRole` (`Auto` default, omitted on
+# wire in `SemanticStyle`, explicit `Auto` preserved in `StyleDelta`), so struct
+# literals without `..Default::default()` no longer compile. Renderer
+# `style_class_name` emits `fuaran-appearance-*` / `fuaran-surface-*` before
+# `fuaran-dir-*`, and `css/fuaran.css` syncs to `fv1:44bd49838d075ac2`.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

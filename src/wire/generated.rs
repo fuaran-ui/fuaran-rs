@@ -14,13 +14,14 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "980d545575d68dbcb2a7677ee9a188ce92c3c7481ac8bbbfc39317bf123363f5";
+pub const IDL_SHA256: &str = "550b6a650392ba6517e09a5764e85d933b56c5c8624509c8682b9efe851910a6";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
 
 // ─── Bare-string enums (§3.5) ───────────────────────────────────────────────
 
+bare_enum!(Appearance { Auto => "Auto", Plain => "Plain", Subtle => "Subtle", Outline => "Outline", Solid => "Solid" });
 bare_enum!(BadgeVariant { Neutral => "Neutral", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
 bare_enum!(BoxRole { Dashboard => "Dashboard", Card => "Card", Group => "Group", Separator => "Separator" });
 bare_enum!(ButtonVariant { Primary => "Primary", Secondary => "Secondary", Tertiary => "Tertiary", Destructive => "Destructive" });
@@ -60,6 +61,7 @@ bare_enum!(ScrollOrientation { Vertical => "Vertical", Horizontal => "Horizontal
 bare_enum!(SortDirection { Asc => "asc", Desc => "desc" });
 bare_enum!(StyleRole { None => "None", Eyebrow => "Eyebrow", Data => "Data", Lede => "Lede", Caption => "Caption" });
 bare_enum!(StyleWeight { Compact => "Compact", Standard => "Standard", Spacious => "Spacious" });
+bare_enum!(SurfaceRole { Auto => "Auto", Canvas => "Canvas", Region => "Region", Sunken => "Sunken", Chrome => "Chrome", Overlay => "Overlay" });
 bare_enum!(TextAnchor { Start => "Start", Middle => "Middle", End => "End" });
 bare_enum!(TextDirection { Auto => "auto", Ltr => "ltr", Rtl => "rtl" });
 bare_enum!(TextFormat { Email => "email", Url => "url", Tel => "tel" });
@@ -1421,6 +1423,8 @@ pub struct SelectOptionGroup {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SemanticStyle {
+    /// Phase 3158 — visual surface chrome density, omitted on the wire at its default (`Auto`).
+    pub appearance: Appearance,
     /// Phase 1472 - the DECLARED text direction, omitted at `Auto`. A node
     /// declaring one is a bidi ISOLATION boundary: the host emits `dir` on the
     /// node's own element so a run of the opposite direction cannot reorder the
@@ -1429,6 +1433,8 @@ pub struct SemanticStyle {
     pub emphasis: Emphasis,
     /// Phase 147 — omitted on the wire at its default (`None`).
     pub role: StyleRole,
+    /// Phase 3158 — semantic surface-elevation / role context, omitted on the wire at its default (`Auto`).
+    pub surface: SurfaceRole,
     pub tone: ToneVariant,
     /// Phase 147 — omitted on the wire at its default (`Default`).
     pub voice: FontVoice,
@@ -1468,16 +1474,18 @@ pub struct StaticRows {
     pub sortable: Option<bool>,
 }
 
-/// Phase 2291 — the payload of `PatchStyle`, the field-level style edit: the six
+/// Phase 2291 — the payload of `PatchStyle`, the field-level style edit: the eight
 /// `SemanticStyle` fields, each optional. `Some` SETS the field (a default value
 /// included — it is spelled explicitly on the wire); `None` leaves the field as
 /// it is. This is the difference from `UpdateStyle`, whose whole-record write
 /// reads an absent member as the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StyleDelta {
+    pub appearance: Option<Appearance>,
     pub direction: Option<TextDirection>,
     pub emphasis: Option<Emphasis>,
     pub role: Option<StyleRole>,
+    pub surface: Option<SurfaceRole>,
     pub tone: Option<ToneVariant>,
     pub voice: Option<FontVoice>,
     pub weight: Option<StyleWeight>,
@@ -2641,9 +2649,11 @@ pub(crate) mod defaults {
     pub(crate) const FORM_FIELD_REQUIRED: bool = false;
     pub(crate) const METRIC_COMPARISON_FORMAT: CellFormat = CellFormat::None;
     pub(crate) const METRIC_COMPARISON_POLARITY: TrendPolarity = TrendPolarity::HigherIsBetter;
+    pub(crate) const SEMANTIC_STYLE_APPEARANCE: Appearance = Appearance::Auto;
     pub(crate) const SEMANTIC_STYLE_DIRECTION: TextDirection = TextDirection::Auto;
     pub(crate) const SEMANTIC_STYLE_EMPHASIS: Emphasis = Emphasis::Normal;
     pub(crate) const SEMANTIC_STYLE_ROLE: StyleRole = StyleRole::None;
+    pub(crate) const SEMANTIC_STYLE_SURFACE: SurfaceRole = SurfaceRole::Auto;
     pub(crate) const SEMANTIC_STYLE_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const SEMANTIC_STYLE_VOICE: FontVoice = FontVoice::Default;
     pub(crate) const SEMANTIC_STYLE_WEIGHT: StyleWeight = StyleWeight::Standard;
@@ -3773,8 +3783,11 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn semantic_style(v: &SemanticStyle) -> String {
-        let SemanticStyle { direction: m_direction, emphasis: m_emphasis, role: m_role, tone: m_tone, voice: m_voice, weight: m_weight } = v;
+        let SemanticStyle { appearance: m_appearance, direction: m_direction, emphasis: m_emphasis, role: m_role, surface: m_surface, tone: m_tone, voice: m_voice, weight: m_weight } = v;
         let mut f: Vec<Field> = vec![];
+        if *m_appearance != defaults::SEMANTIC_STYLE_APPEARANCE {
+            f.push(field("appearance", s(m_appearance.as_str())));
+        }
         if *m_direction != defaults::SEMANTIC_STYLE_DIRECTION {
             f.push(field("direction", s(m_direction.as_str())));
         }
@@ -3783,6 +3796,9 @@ pub(super) mod gen_encode {
         }
         if *m_role != defaults::SEMANTIC_STYLE_ROLE {
             f.push(field("role", s(m_role.as_str())));
+        }
+        if *m_surface != defaults::SEMANTIC_STYLE_SURFACE {
+            f.push(field("surface", s(m_surface.as_str())));
         }
         if *m_tone != defaults::SEMANTIC_STYLE_TONE {
             f.push(field("tone", s(m_tone.as_str())));
@@ -3834,8 +3850,11 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn style_delta(v: &StyleDelta) -> String {
-        let StyleDelta { direction: m_direction, emphasis: m_emphasis, role: m_role, tone: m_tone, voice: m_voice, weight: m_weight } = v;
+        let StyleDelta { appearance: m_appearance, direction: m_direction, emphasis: m_emphasis, role: m_role, surface: m_surface, tone: m_tone, voice: m_voice, weight: m_weight } = v;
         let mut f: Vec<Field> = vec![];
+        if let Some(x) = m_appearance {
+            f.push(field("appearance", s(x.as_str())));
+        }
         if let Some(x) = m_direction {
             f.push(field("direction", s(x.as_str())));
         }
@@ -3844,6 +3863,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_role {
             f.push(field("role", s(x.as_str())));
+        }
+        if let Some(x) = m_surface {
+            f.push(field("surface", s(x.as_str())));
         }
         if let Some(x) = m_tone {
             f.push(field("tone", s(x.as_str())));
@@ -5607,13 +5629,15 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_semantic_style(path: &str, j: &JVal) -> DResult<SemanticStyle> {
         let fields = as_obj(path, j)?;
+        let m_appearance = field_or(path, fields, "appearance", &[], defaults::SEMANTIC_STYLE_APPEARANCE, decode_appearance)?;
         let m_direction = field_or(path, fields, "direction", &[], defaults::SEMANTIC_STYLE_DIRECTION, decode_text_direction)?;
         let m_emphasis = field_or(path, fields, "emphasis", &[], defaults::SEMANTIC_STYLE_EMPHASIS, decode_emphasis)?;
         let m_role = field_or(path, fields, "role", &[], defaults::SEMANTIC_STYLE_ROLE, decode_style_role)?;
+        let m_surface = field_or(path, fields, "surface", &[], defaults::SEMANTIC_STYLE_SURFACE, decode_surface_role)?;
         let m_tone = field_or(path, fields, "tone", &[], defaults::SEMANTIC_STYLE_TONE, decode_tone_variant)?;
         let m_voice = field_or(path, fields, "voice", &[], defaults::SEMANTIC_STYLE_VOICE, decode_font_voice)?;
         let m_weight = field_or(path, fields, "weight", &[], defaults::SEMANTIC_STYLE_WEIGHT, decode_style_weight)?;
-        Ok(SemanticStyle { direction: m_direction, emphasis: m_emphasis, role: m_role, tone: m_tone, voice: m_voice, weight: m_weight })
+        Ok(SemanticStyle { appearance: m_appearance, direction: m_direction, emphasis: m_emphasis, role: m_role, surface: m_surface, tone: m_tone, voice: m_voice, weight: m_weight })
     }
 
     pub(in super::super) fn decode_src_set_entry(path: &str, j: &JVal) -> DResult<SrcSetEntry> {
@@ -5645,13 +5669,15 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_style_delta(path: &str, j: &JVal) -> DResult<StyleDelta> {
         let fields = as_obj(path, j)?;
+        let m_appearance = field_opt(path, fields, "appearance", &[], decode_appearance)?;
         let m_direction = field_opt(path, fields, "direction", &[], decode_text_direction)?;
         let m_emphasis = field_opt(path, fields, "emphasis", &[], decode_emphasis)?;
         let m_role = field_opt(path, fields, "role", &[], decode_style_role)?;
+        let m_surface = field_opt(path, fields, "surface", &[], decode_surface_role)?;
         let m_tone = field_opt(path, fields, "tone", &[], decode_tone_variant)?;
         let m_voice = field_opt(path, fields, "voice", &[], decode_font_voice)?;
         let m_weight = field_opt(path, fields, "weight", &[], decode_style_weight)?;
-        let v = StyleDelta { direction: m_direction, emphasis: m_emphasis, role: m_role, tone: m_tone, voice: m_voice, weight: m_weight };
+        let v = StyleDelta { appearance: m_appearance, direction: m_direction, emphasis: m_emphasis, role: m_role, surface: m_surface, tone: m_tone, voice: m_voice, weight: m_weight };
         check_style_delta(path, fields, &v)?;
         Ok(v)
     }
@@ -6789,6 +6815,10 @@ pub(super) mod gen_decode {
     }
 
 
+    pub(in super::super) fn decode_appearance(path: &str, j: &JVal) -> DResult<Appearance> {
+        decode_enum(path, j, "Appearance", Appearance::from_wire, Appearance::WIRE_NAMES, &[])
+    }
+
     pub(in super::super) fn decode_badge_variant(path: &str, j: &JVal) -> DResult<BadgeVariant> {
         decode_enum(path, j, "BadgeVariant", BadgeVariant::from_wire, BadgeVariant::WIRE_NAMES, &[("Default", BadgeVariant::Neutral), ("Danger", BadgeVariant::Critical)])
     }
@@ -6919,6 +6949,10 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_style_weight(path: &str, j: &JVal) -> DResult<StyleWeight> {
         decode_enum(path, j, "StyleWeight", StyleWeight::from_wire, StyleWeight::WIRE_NAMES, &[])
+    }
+
+    pub(in super::super) fn decode_surface_role(path: &str, j: &JVal) -> DResult<SurfaceRole> {
+        decode_enum(path, j, "SurfaceRole", SurfaceRole::from_wire, SurfaceRole::WIRE_NAMES, &[])
     }
 
     pub(in super::super) fn decode_text_anchor(path: &str, j: &JVal) -> DResult<TextAnchor> {
@@ -7745,9 +7779,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "SelectOption.value",
     "SelectOptionGroup.label",
     "SelectOptionGroup.values",
+    "SemanticStyle.appearance",
     "SemanticStyle.direction",
     "SemanticStyle.emphasis",
     "SemanticStyle.role",
+    "SemanticStyle.surface",
     "SemanticStyle.tone",
     "SemanticStyle.voice",
     "SemanticStyle.weight",
@@ -7802,9 +7838,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "StaticRows.headers",
     "StaticRows.rows",
     "StaticRows.sortable",
+    "StyleDelta.appearance",
     "StyleDelta.direction",
     "StyleDelta.emphasis",
     "StyleDelta.role",
+    "StyleDelta.surface",
     "StyleDelta.tone",
     "StyleDelta.voice",
     "StyleDelta.weight",
