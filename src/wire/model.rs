@@ -348,6 +348,8 @@ impl Default for SemanticStyle {
             role: StyleRole::None,
             voice: FontVoice::Default,
             direction: TextDirection::Auto,
+            appearance: Appearance::Auto,
+            surface: SurfaceRole::Auto,
         }
     }
 }
@@ -368,9 +370,11 @@ impl StyleDelta {
     /// style's value, every other field is carried through unchanged.
     pub fn apply_to(&self, style: SemanticStyle) -> SemanticStyle {
         SemanticStyle {
+            appearance: self.appearance.unwrap_or(style.appearance),
             direction: self.direction.unwrap_or(style.direction),
             emphasis: self.emphasis.unwrap_or(style.emphasis),
             role: self.role.unwrap_or(style.role),
+            surface: self.surface.unwrap_or(style.surface),
             tone: self.tone.unwrap_or(style.tone),
             voice: self.voice.unwrap_or(style.voice),
             weight: self.weight.unwrap_or(style.weight),

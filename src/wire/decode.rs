@@ -4735,7 +4735,7 @@ pub(super) fn check_style_delta(path: &str, _fields: &Fields, delta: &StyleDelta
     if delta.is_empty() {
         return Err(wrong_type(
             path,
-            "StyleDelta naming at least one field (direction | emphasis | role | tone | voice | weight)",
+            "StyleDelta naming at least one field (appearance | direction | emphasis | role | surface | tone | voice | weight)",
         ));
     }
     Ok(())

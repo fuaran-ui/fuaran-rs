@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:aad124aea4f2ff95
+/* fuaran-vocabulary-fingerprint: fv1:44bd49838d075ac2
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -829,6 +829,160 @@ body {
 
 .fuaran-voice-structural {
   line-height: var(--fuaran-line-height-normal, 1.5);
+}
+
+/* ── orthogonal visual appearance & surface role ──────────────────────── */
+/* `Appearance` (`.fuaran-appearance-{plain|subtle|outline|solid}`) and
+   `SurfaceRole` (`.fuaran-surface-{canvas|region|sunken|chrome|overlay}`) are
+   appended to node wrappers only when non-`Auto`, leaving default trees
+   byte-identical. Surface scopes bind local `--fuaran-surface-*` properties
+   against `:root` theme tokens with fallback values so `:root` stays unchanged. */
+.fuaran-surface-canvas {
+  --fuaran-surface-bg: var(--fuaran-tone-default-bg, #ffffff);
+  --fuaran-surface-ink: var(--fuaran-tone-default-fg, #1f2937);
+  --fuaran-surface-control-border: var(--fuaran-tone-default-border, #e5e7eb);
+  background: var(--fuaran-surface-bg, #ffffff);
+  color: var(--fuaran-surface-ink, #1f2937);
+}
+
+.fuaran-surface-region {
+  --fuaran-surface-bg: var(--fuaran-tone-default-bg, #ffffff);
+  --fuaran-surface-ink: var(--fuaran-tone-default-fg, #1f2937);
+  --fuaran-surface-control-border: var(--fuaran-tone-default-border, #e5e7eb);
+  background: var(--fuaran-surface-bg, #ffffff);
+  color: var(--fuaran-surface-ink, #1f2937);
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-surface-control-border, #e5e7eb);
+  border-radius: var(--fuaran-radius-lg, 8px);
+}
+
+.fuaran-surface-sunken {
+  --fuaran-surface-bg: var(--fuaran-tone-subdued-bg, #f3f4f6);
+  --fuaran-surface-ink: var(--fuaran-tone-default-fg, #1f2937);
+  --fuaran-surface-control-border: var(--fuaran-tone-default-border, #e5e7eb);
+  background: var(--fuaran-surface-bg, #f3f4f6);
+  color: var(--fuaran-surface-ink, #1f2937);
+  border-radius: var(--fuaran-radius-md, 6px);
+}
+
+.fuaran-surface-chrome {
+  --fuaran-surface-bg: var(--fuaran-tone-subdued-bg, #f3f4f6);
+  --fuaran-surface-ink: var(--fuaran-tone-default-fg, #1f2937);
+  --fuaran-surface-control-border: var(--fuaran-tone-subdued-border, #d1d5db);
+  background: var(--fuaran-surface-bg, #f3f4f6);
+  color: var(--fuaran-surface-ink, #1f2937);
+}
+
+.fuaran-surface-overlay {
+  --fuaran-surface-bg: var(--fuaran-tone-default-bg, #ffffff);
+  --fuaran-surface-ink: var(--fuaran-tone-default-fg, #1f2937);
+  --fuaran-surface-control-border: var(--fuaran-tone-default-border, #e5e7eb);
+  background: var(--fuaran-surface-bg, #ffffff);
+  color: var(--fuaran-surface-ink, #1f2937);
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-surface-control-border, #e5e7eb);
+  border-radius: var(--fuaran-radius-lg, 8px);
+}
+
+.fuaran-appearance-plain {
+  background: transparent;
+  border-color: transparent;
+}
+
+.fuaran-appearance-subtle {
+  background: var(--fuaran-tone-subdued-bg, #f3f4f6);
+  color: var(--fuaran-tone-default-fg, #1f2937);
+  border-color: transparent;
+  border-radius: var(--fuaran-radius-md, 6px);
+}
+
+.fuaran-appearance-subtle.fuaran-tone-brand {
+  background: var(--fuaran-tone-brand-bg, #eff6ff);
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-appearance-subtle.fuaran-tone-success {
+  background: var(--fuaran-tone-success-bg, #ecfdf5);
+  color: var(--fuaran-tone-success-fg, #047857);
+}
+
+.fuaran-appearance-subtle.fuaran-tone-warning {
+  background: var(--fuaran-tone-warning-bg, #fffbeb);
+  color: var(--fuaran-tone-warning-fg, #b45309);
+}
+
+.fuaran-appearance-subtle.fuaran-tone-critical {
+  background: var(--fuaran-tone-critical-bg, #fef2f2);
+  color: var(--fuaran-tone-critical-fg, #b91c1c);
+}
+
+.fuaran-appearance-subtle.fuaran-tone-info {
+  background: var(--fuaran-tone-info-bg, #eff6ff);
+  color: var(--fuaran-tone-info-fg, #1e40af);
+}
+
+.fuaran-appearance-outline {
+  background: transparent;
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
+  border-radius: var(--fuaran-radius-md, 6px);
+}
+
+.fuaran-appearance-outline.fuaran-tone-subdued {
+  border-color: var(--fuaran-tone-subdued-border, #d1d5db);
+}
+
+.fuaran-appearance-outline.fuaran-tone-brand {
+  border-color: var(--fuaran-tone-brand-border, #93c5fd);
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-appearance-outline.fuaran-tone-success {
+  border-color: var(--fuaran-tone-success-border, #6ee7b7);
+  color: var(--fuaran-tone-success-fg, #047857);
+}
+
+.fuaran-appearance-outline.fuaran-tone-warning {
+  border-color: var(--fuaran-tone-warning-border, #fcd34d);
+  color: var(--fuaran-tone-warning-fg, #b45309);
+}
+
+.fuaran-appearance-outline.fuaran-tone-critical {
+  border-color: var(--fuaran-tone-critical-border, #fca5a5);
+  color: var(--fuaran-tone-critical-fg, #b91c1c);
+}
+
+.fuaran-appearance-outline.fuaran-tone-info {
+  border-color: var(--fuaran-tone-info-border, #93c5fd);
+  color: var(--fuaran-tone-info-fg, #1e40af);
+}
+
+.fuaran-appearance-solid {
+  background: var(--fuaran-tone-brand-fg, #1d4ed8);
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-brand-fg, #1d4ed8);
+  border-radius: var(--fuaran-radius-md, 6px);
+}
+
+.fuaran-appearance-solid.fuaran-tone-critical {
+  background: var(--fuaran-tone-critical-fg, #b91c1c);
+  color: var(--fuaran-tone-critical-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-critical-fg, #b91c1c);
+}
+
+.fuaran-appearance-solid.fuaran-tone-success {
+  background: var(--fuaran-tone-success-fg, #047857);
+  color: var(--fuaran-tone-success-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-success-fg, #047857);
+}
+
+.fuaran-appearance-solid.fuaran-tone-warning {
+  background: var(--fuaran-tone-warning-fg, #b45309);
+  color: var(--fuaran-tone-warning-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-warning-fg, #b45309);
+}
+
+.fuaran-appearance-solid.fuaran-tone-info {
+  background: var(--fuaran-tone-info-fg, #1e40af);
+  color: var(--fuaran-tone-info-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-info-fg, #1e40af);
 }
 
 /* ── declared text direction ─────────────────────────── */
@@ -1931,6 +2085,111 @@ body {
 
 .fuaran-button-unwired {
   outline: var(--fuaran-border-width, 1px) dashed var(--fuaran-tone-warning-border, #fcd34d);
+}
+
+/* Orthogonal button appearances: style the inner <button> when an
+   explicit `Appearance` is declared on the wrapper, taking precedence over the
+   legacy `.fuaran-button-{primary|secondary|tertiary|destructive}` class. */
+.fuaran-kind-button.fuaran-appearance-plain > .fuaran-button {
+  background: transparent;
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+  border-color: transparent;
+}
+
+.fuaran-kind-button.fuaran-appearance-plain > .fuaran-button:hover {
+  background: var(--fuaran-tone-brand-hover-bg, #dbeafe);
+}
+
+.fuaran-kind-button.fuaran-appearance-subtle > .fuaran-button {
+  background: var(--fuaran-tone-subdued-bg, #f3f4f6);
+  color: var(--fuaran-tone-default-fg, #1f2937);
+  border-color: transparent;
+}
+
+.fuaran-kind-button.fuaran-appearance-subtle.fuaran-tone-brand > .fuaran-button {
+  background: var(--fuaran-tone-brand-bg, #eff6ff);
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-kind-button.fuaran-appearance-outline > .fuaran-button {
+  background: transparent;
+  color: var(--fuaran-tone-default-fg, #1f2937);
+  border-color: var(--fuaran-tone-default-border, #e5e7eb);
+}
+
+.fuaran-kind-button.fuaran-appearance-outline.fuaran-tone-brand > .fuaran-button {
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+  border-color: var(--fuaran-tone-brand-border, #93c5fd);
+}
+
+.fuaran-kind-button.fuaran-appearance-solid > .fuaran-button {
+  background: var(--fuaran-tone-brand-fg, #1d4ed8);
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-kind-button.fuaran-appearance-solid.fuaran-tone-critical > .fuaran-button {
+  background: var(--fuaran-tone-critical-fg, #b91c1c);
+  color: var(--fuaran-tone-critical-on-solid, #ffffff);
+  border-color: var(--fuaran-tone-critical-fg, #b91c1c);
+}
+
+/* Link-style inline button (`Button` + `Appearance.Plain`
+   + `StyleWeight.Compact`): visually inline underlined link treatment while
+   retaining native `<button>` semantics, ARIA forwarding, and click dispatch. */
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact {
+  display: inline-block;
+  margin-bottom: 0;
+  vertical-align: baseline;
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact > .fuaran-button {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: var(--fuaran-radius-sm, 4px);
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  color: var(--fuaran-tone-brand-fg, #1d4ed8);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact.fuaran-tone-subdued > .fuaran-button {
+  color: var(--fuaran-tone-subdued-fg, #6b7280);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact.fuaran-tone-critical > .fuaran-button {
+  color: var(--fuaran-tone-critical-fg, #b91c1c);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact > .fuaran-button:hover {
+  background: transparent;
+  color: var(--fuaran-tone-brand-hover-fg, #1e40af);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact.fuaran-tone-critical > .fuaran-button:hover {
+  background: transparent;
+  color: var(--fuaran-tone-critical-hover-fg, #991b1b);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact > .fuaran-button:active {
+  background: transparent;
+  color: var(--fuaran-tone-brand-active-fg, #1e3a8a);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact > .fuaran-button:focus-visible {
+  outline: var(--fuaran-focus-ring-width, 2px) var(--fuaran-focus-ring-style, solid)
+    var(--fuaran-focus-ring-color, #93c5fd);
+  outline-offset: var(--fuaran-focus-ring-offset, 2px);
+}
+
+.fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact > .fuaran-button:disabled {
+  background: transparent;
+  color: var(--fuaran-tone-default-disabled-fg, #6b7280);
+  text-decoration: none;
+  cursor: not-allowed;
 }
 
 .fuaran-select {

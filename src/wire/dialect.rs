@@ -1664,8 +1664,16 @@ node's own element so a run of the opposite direction cannot reorder the
 text around it."#,
     ),
     (
+        "SemanticStyle.appearance",
+        r#"Phase 3158 — visual surface chrome density, omitted on the wire at its default (`Auto`)."#,
+    ),
+    (
+        "SemanticStyle.surface",
+        r#"Phase 3158 — semantic surface-elevation / role context, omitted on the wire at its default (`Auto`)."#,
+    ),
+    (
         "StyleDelta",
-        r#"Phase 2291 — the payload of `PatchStyle`, the field-level style edit: the six
+        r#"Phase 2291 — the payload of `PatchStyle`, the field-level style edit: the eight
 `SemanticStyle` fields, each optional. `Some` SETS the field (a default value
 included — it is spelled explicitly on the wire); `None` leaves the field as
 it is. This is the difference from `UpdateStyle`, whose whole-record write

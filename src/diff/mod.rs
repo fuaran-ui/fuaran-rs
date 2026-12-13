@@ -69,16 +69,20 @@ fn style_edit(target: &str, before: &SemanticStyle, after: &SemanticStyle) -> Op
         (before != after).then_some(after)
     }
     let delta = StyleDelta {
+        appearance: moved(before.appearance, after.appearance),
         direction: moved(before.direction, after.direction),
         emphasis: moved(before.emphasis, after.emphasis),
         role: moved(before.role, after.role),
+        surface: moved(before.surface, after.surface),
         tone: moved(before.tone, after.tone),
         voice: moved(before.voice, after.voice),
         weight: moved(before.weight, after.weight),
     };
-    let total = delta.direction.is_some()
+    let total = delta.appearance.is_some()
+        && delta.direction.is_some()
         && delta.emphasis.is_some()
         && delta.role.is_some()
+        && delta.surface.is_some()
         && delta.tone.is_some()
         && delta.voice.is_some()
         && delta.weight.is_some();

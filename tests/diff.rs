@@ -131,13 +131,13 @@ fn a_style_only_change_is_one_style_edit() {
         (
             styled_card(
                 "",
-                r#"{"direction":"ltr","emphasis":"Loud","role":"Data","tone":"Success","voice":"Display","weight":"Spacious"}"#,
+                r#"{"appearance":"Subtle","direction":"ltr","emphasis":"Loud","role":"Data","surface":"Sunken","tone":"Success","voice":"Display","weight":"Spacious"}"#,
             ),
             styled_card(
                 "",
-                r#"{"direction":"rtl","emphasis":"Quiet","role":"Caption","tone":"Info","voice":"Structural","weight":"Compact"}"#,
+                r#"{"appearance":"Outline","direction":"rtl","emphasis":"Quiet","role":"Caption","surface":"Region","tone":"Info","voice":"Structural","weight":"Compact"}"#,
             ),
-            r#"{"$type":"UpdateStyle","style":{"direction":"rtl","emphasis":"Quiet","role":"Caption","tone":"Info","voice":"Structural","weight":"Compact"},"target":"m"}"#,
+            r#"{"$type":"UpdateStyle","style":{"appearance":"Outline","direction":"rtl","emphasis":"Quiet","role":"Caption","surface":"Region","tone":"Info","voice":"Structural","weight":"Compact"},"target":"m"}"#,
         ),
         (
             styled_card("", r#"{"emphasis":"Loud","tone":"Warning"}"#),

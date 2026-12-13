@@ -2419,3 +2419,24 @@ fn a_cited_cell_stamps_the_td_with_the_label_first() {
         "a citation adds the attribute and the span and nothing else"
     );
 }
+
+// Phase 3158 — orthogonal `Appearance` and `SurfaceRole` class emission.
+#[test]
+fn appearance_and_surface_role_classes_emit_before_dir_and_omit_when_auto() {
+    let html = render(
+        r#"{"id":"m","kind":{"$type":"Markdown","text":{"$type":"Literal","text":"x"}},"style":{"appearance":"Outline","direction":"ltr","surface":"Region"}}"#,
+    );
+    assert!(
+        html.contains(
+            "fuaran-node fuaran-tone-default fuaran-weight-standard fuaran-emphasis-normal fuaran-appearance-outline fuaran-surface-region fuaran-dir-ltr"
+        ),
+        "{html}"
+    );
+    let btn = render(
+        r#"{"id":"b","kind":{"$type":"Button","label":"View methodology","onClick":{"$type":"Navigate","url":"/methodology"}},"style":{"appearance":"Plain","weight":"Compact"}}"#,
+    );
+    assert!(btn.contains("fuaran-kind-button"), "{btn}");
+    assert!(btn.contains("fuaran-weight-compact"), "{btn}");
+    assert!(btn.contains("fuaran-appearance-plain"), "{btn}");
+    assert!(btn.contains("<button"), "{btn}");
+}
