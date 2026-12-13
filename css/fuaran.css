@@ -353,6 +353,15 @@ body {
   flex-direction: row;
 }
 
+/* A layout row whose direct children are all inline/control leaves (badges,
+   text, buttons, links, icons, headings) aligns them on the text baseline so a
+   badge or running text does not sit above a button's padded label. Any block
+   child (cards, metrics, nested stacks, forms, tables) disqualifies the rule so
+   a row of blocks of unequal height keeps its stretch/top alignment. */
+.fuaran-stack-horizontal:has(> :is(.fuaran-kind-badge, .fuaran-kind-text, .fuaran-kind-button, .fuaran-kind-link, .fuaran-kind-icon, .fuaran-kind-heading)):not(:has(> :not(.fuaran-kind-badge, .fuaran-kind-text, .fuaran-kind-button, .fuaran-kind-link, .fuaran-kind-icon, .fuaran-kind-heading))) {
+  align-items: baseline;
+}
+
 /* Feliz-parity additive: `StackSpec.Wrap = true`
    adds this class so a horizontal stack wraps its children at narrow
    viewports instead of overflowing. CSS-only — stacks that do not wrap are unaffected. */
@@ -1419,6 +1428,7 @@ body {
   font-weight: var(--fuaran-font-weight-medium, 500);
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
   color: var(--fuaran-tone-subdued-fg, #6b7280);
+  overflow-wrap: normal;
 }
 
 /* `BadgeVariant.Neutral` maps to the subdued tone (see
@@ -1788,6 +1798,7 @@ body {
   cursor: pointer;
   font-weight: var(--fuaran-font-weight-medium, 500);
   font-size: var(--fuaran-text-base, 14px);
+  overflow-wrap: normal;
 }
 
 /* Icon-contract hook — leads the button label; inherits the button's text
@@ -1926,11 +1937,6 @@ body {
   display: inline-flex;
   flex-direction: column;
   gap: var(--fuaran-space-xs, 4px);
-}
-
-.fuaran-select-label {
-  font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
 }
 
 /* `.fuaran-form-field-control` / `.fuaran-form-field-label` are the server
@@ -2439,11 +2445,16 @@ body {
   gap: var(--fuaran-space-xs, 4px);
 }
 
+/* Single shared label rule across every labelled control: Form fields (text,
+   checkbox, choice, etc.), Select, Filters chips, and FileUpload. */
 .fuaran-form-label,
-.fuaran-form-field-label {
+.fuaran-form-field-label,
+.fuaran-select-label,
+.fuaran-filter-label,
+.fuaran-file-upload-label {
   font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
   font-weight: var(--fuaran-font-weight-medium, 500);
+  color: var(--fuaran-tone-subdued-fg, #6b7280);
 }
 
 .fuaran-form-help {
@@ -2488,11 +2499,6 @@ body {
   display: inline-flex;
   flex-direction: column;
   gap: var(--fuaran-space-xs, 4px);
-}
-
-.fuaran-filter-label {
-  font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
 }
 
 .fuaran-filter-range {
@@ -2597,6 +2603,7 @@ body {
 .fuaran-grid,
 .fuaran-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   background: var(--fuaran-tone-default-bg, #ffffff);
   border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
@@ -2638,6 +2645,13 @@ body {
 .fuaran-table-cell {
   padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
   border-top: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+
+.fuaran-grid-cell > .fuaran-node,
+.fuaran-table-cell > .fuaran-node {
+  margin-bottom: 0;
 }
 
 .fuaran-grid-row:hover,
@@ -2795,11 +2809,11 @@ body {
    gains one slim leading column. `cursor: grab` telegraphs the pointer
    affordance; arrow keys on the focused handle are the keyboard one. */
 .fuaran-grid-reorder-header {
-  width: 1%;
+  width: 2.25rem;
 }
 
 .fuaran-grid-reorder-cell {
-  width: 1%;
+  width: 2.25rem;
   text-align: center;
   vertical-align: middle;
 }
@@ -2900,6 +2914,7 @@ body {
   border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
   background: var(--fuaran-tone-default-bg, #ffffff);
   cursor: pointer;
+  overflow-wrap: normal;
 }
 
 .fuaran-grid-cell-button:hover {
@@ -2918,6 +2933,7 @@ body {
   padding: 1px 6px;
   border-radius: var(--fuaran-radius-lg, 8px);
   font-size: 11px;
+  overflow-wrap: normal;
 }
 
 .fuaran-grid-cell-progress {
