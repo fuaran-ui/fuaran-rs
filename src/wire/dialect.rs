@@ -2500,6 +2500,18 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         Check::Post,
         "handles ceiling, unique handle ids and state keys across handles, and no cross-slot stateKey collision with manipulation (Phase 3077)",
     ),
+    (
+        "Embed",
+        "check_embed_spec",
+        Check::Post,
+        "exactly one of src or srcDoc, and MaxStringLength on srcDoc (Phase 3179 / D80)",
+    ),
+    (
+        "Box",
+        "check_box_spec",
+        Check::Post,
+        "themeScope keys match ^--fuaran-[a-z0-9-]+$ and values are non-whitespace safe CSS custom property values (Phase 3179 / D80)",
+    ),
 ];
 
 /// `(owner, host-only IDL field, encode hook, decode hook, reason)`: a `hostOnly`

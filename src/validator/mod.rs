@@ -51,11 +51,18 @@
 //! | `FUARAN197` | Error | two or more handle axes share a `stateKey` (including `xStateKey == yStateKey`) or collide with `Drawing.manipulation` on the same drawing (Phase 3077) |
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
 //! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
+//! | `FUARAN200` | Error | `Embed` violates `src XOR srcDoc` (both set or both absent) (Phase 3179 / D80) |
+//! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
+//! | `FUARAN202` | Error | `Embed.srcDoc` contains unsafe active HTML (`<script`, `on*=`, `javascript:`/`vbscript:`) (Phase 3179 / D80) |
+//! | `FUARAN203` | Error | `Box.themeScope` key does not match `^--fuaran-[a-z0-9-]+$` or value fails CSS custom-property safety (Phase 3179 / D80) |
 
 use std::collections::HashSet;
 
 use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
+use crate::render::sanitize::{
+    find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
+};
 use crate::wire::{
     Action, Binding, BoxRole, FormFieldKind, FragmentArg, MediaKind, Node, NodeKind, StaticValue,
     SwitchCondition, TextSource, TreeOp, encode_node,
@@ -506,6 +513,34 @@ impl Walker {
                 if let Some(heading) = &s.heading {
                     self.check_text(id, heading);
                 }
+                if let Some(scope) = &s.theme_scope {
+                    let mut entries: Vec<(&str, &str)> = scope
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    entries.sort_by(|(a, _), (b, _)| ordinal_cmp(a, b));
+                    for (key, value) in entries {
+                        if !is_fuaran_custom_property_name(key) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN203",
+                                id,
+                                format!(
+                                    "Box '{id}' themeScope key '{key}' must match '^--fuaran-[a-z0-9-]+$' — container theme overrides are restricted to Fuaran custom properties (Phase 3179)."
+                                ),
+                            );
+                        } else if !is_safe_theme_scope_value(value) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN203",
+                                id,
+                                format!(
+                                    "Box '{id}' themeScope value for '{key}' is empty or contains unsafe CSS syntax (Phase 3179)."
+                                ),
+                            );
+                        }
+                    }
+                }
             }
             NodeKind::SummaryList(s) => {
                 if let Some(heading) = &s.heading {
@@ -526,8 +561,50 @@ impl Walker {
             // this host has not ported, and it is covered by the declared
             // abstention default in `validator-coverage.json` rather than
             // silently by this arm.
-            NodeKind::Embed(_)
-            | NodeKind::Tree(_)
+            NodeKind::Embed(s) => {
+                match (&s.src, &s.src_doc) {
+                    (Some(_), Some(_)) => self.push(
+                        Severity::Error,
+                        "FUARAN200",
+                        id,
+                        format!(
+                            "Embed '{id}' sets both src and srcDoc — specify exactly one of src (external URL binding) or srcDoc (sandboxed inline HTML) (Phase 3179)."
+                        ),
+                    ),
+                    (None, None) => self.push(
+                        Severity::Error,
+                        "FUARAN200",
+                        id,
+                        format!(
+                            "Embed '{id}' omits both src and srcDoc — specify exactly one of src (external URL binding) or srcDoc (sandboxed inline HTML) (Phase 3179)."
+                        ),
+                    ),
+                    _ => {}
+                }
+                if let Some(doc) = &s.src_doc {
+                    if !s.permissions.is_empty() {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN201",
+                            id,
+                            format!(
+                                "Embed '{id}' declares permissions alongside inline srcDoc — inline document embeds are unconditionally locked down to sandbox=\"\" with no allow grants (Phase 3179)."
+                            ),
+                        );
+                    }
+                    if let Some(reason) = find_src_doc_unsafe_reason(doc) {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN202",
+                            id,
+                            format!(
+                                "Embed '{id}' inline srcDoc contains unsafe active HTML ({reason}) (Phase 3179)."
+                            ),
+                        );
+                    }
+                }
+            }
+            NodeKind::Tree(_)
             | NodeKind::SplitPanel(_)
             | NodeKind::ScrollArea(_)
             | NodeKind::Skeleton(_)

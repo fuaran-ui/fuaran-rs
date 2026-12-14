@@ -3428,14 +3428,20 @@ fn decode_box_fields(path: &str, fields: &Fields, role: BoxRole) -> DResult<BoxS
         defaults::BOX_BREAK_BEFORE,
         as_bool,
     )?;
-    Ok(BoxSpec {
+    let m_theme_scope = field_opt(path, fields, "themeScope", &[], |p, j| {
+        dec_map(p, j, dec_string)
+    })?;
+    let spec = BoxSpec {
         children: m_children,
         heading: m_heading,
         layout: m_layout,
         role,
         keep_together: m_keep_together,
         break_before: m_break_before,
-    })
+        theme_scope: m_theme_scope,
+    };
+    check_box_spec(path, fields, &spec)?;
+    Ok(spec)
 }
 
 /// Unconditional §16 lenient lowering for retired `BoxRole` cases (`Card`,
@@ -4941,6 +4947,83 @@ pub(super) fn check_style_delta(path: &str, _fields: &Fields, delta: &StyleDelta
             path,
             "StyleDelta naming at least one field (appearance | direction | emphasis | role | surface | tone | voice | weight)",
         ));
+    }
+    Ok(())
+}
+
+/// `Embed` — exactly one of `src` (external `Binding<string>`) or `srcDoc`
+/// (sandboxed inline HTML string), enforcing `MAX_STRING_LENGTH` on `srcDoc` (D80).
+pub(super) fn check_embed_spec(path: &str, _fields: &Fields, spec: &EmbedSpec) -> DResult<()> {
+    match (&spec.src, &spec.src_doc) {
+        (Some(_), Some(_)) => Err(wrong_type(
+            &format!("{path}.srcDoc"),
+            "absent srcDoc when src is set (Embed takes exactly one of src or srcDoc)",
+        )),
+        (None, None) => Err(missing_field(
+            path,
+            "src",
+            "Binding<string> 'src' or inline HTML string 'srcDoc'",
+        )),
+        (None, Some(doc)) => {
+            if doc.chars().count() > crate::limits::MAX_STRING_LENGTH {
+                return Err(make_error(
+                    DecodeErrorCode::LimitExceeded,
+                    format!("{path}.srcDoc"),
+                    format!(
+                        "Embed.srcDoc exceeds MAX_STRING_LENGTH ({} code points)",
+                        crate::limits::MAX_STRING_LENGTH
+                    ),
+                    Some(format!(
+                        "strings of no more than {} code points",
+                        crate::limits::MAX_STRING_LENGTH
+                    )),
+                ));
+            }
+            Ok(())
+        }
+        (Some(_), None) => Ok(()),
+    }
+}
+
+/// `Box` — `themeScope` keys must match `^--fuaran-[a-z0-9-]+$` and values must
+/// be non-whitespace safe CSS custom property values (Phase 3179 / D80).
+pub(super) fn check_box_spec(path: &str, _fields: &Fields, spec: &BoxSpec) -> DResult<()> {
+    let Some(entries) = spec.theme_scope.as_ref() else {
+        return Ok(());
+    };
+    let mut sorted: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    sorted.sort_by(|(a, _), (b, _)| crate::canonical::ordinal_cmp(a, b));
+    for (k, v) in sorted {
+        let entry_path = format!("{path}.themeScope.{k}");
+        if !crate::render::sanitize::is_fuaran_custom_property_name(k) {
+            return Err(wrong_type(
+                &entry_path,
+                "themeScope property name matching '^--fuaran-[a-z0-9-]+$'",
+            ));
+        }
+        if v.chars().count() > crate::limits::MAX_STRING_LENGTH {
+            return Err(make_error(
+                DecodeErrorCode::LimitExceeded,
+                entry_path,
+                format!(
+                    "themeScope value for '{k}' exceeds MAX_STRING_LENGTH ({} code points)",
+                    crate::limits::MAX_STRING_LENGTH
+                ),
+                Some(format!(
+                    "strings of no more than {} code points",
+                    crate::limits::MAX_STRING_LENGTH
+                )),
+            ));
+        }
+        if !crate::render::sanitize::is_safe_theme_scope_value(v) {
+            return Err(wrong_type(
+                &entry_path,
+                "non-empty safe CSS custom property value",
+            ));
+        }
     }
     Ok(())
 }

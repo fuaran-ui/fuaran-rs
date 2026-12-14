@@ -1090,8 +1090,13 @@ fn read_static(
     else {
         return Err("the node has no kind object".to_string());
     };
-    // `Switch.On` is written either as `on` or as the compact `stateKey`.
-    kind_members.retain(|(k, _)| *k != member && !(member == "on" && k == "stateKey"));
+    // `Switch.On` is written either as `on` or as the compact `stateKey`;
+    // `Embed.Src` clears any active inline `srcDoc` sibling.
+    kind_members.retain(|(k, _)| {
+        *k != member
+            && !(member == "on" && k == "stateKey")
+            && !(matches!(node.kind, NodeKind::Embed(_)) && member == "src" && k == "srcDoc")
+    });
     kind_members.push((member.clone(), wire_binding));
     let written = crate::canonical::render_canonical(&JVal::Obj(node_members));
     match crate::wire::decode_node(&written) {
@@ -1157,7 +1162,12 @@ fn write_reached(member: &str, value: &JVal, node: &Node) -> UpdateOutcome {
     else {
         return UpdateOutcome::TypeMismatch("the node has no kind object".to_string());
     };
-    kind_members.retain(|(k, _)| k != member);
+    kind_members.retain(|(k, _)| {
+        k != member
+            && !(matches!(node.kind, NodeKind::Embed(_))
+                && !matches!(value, JVal::Null)
+                && ((member == "srcDoc" && k == "src") || (member == "src" && k == "srcDoc")))
+    });
     if !matches!(value, JVal::Null) {
         kind_members.push((member.to_string(), value.clone()));
     }
@@ -1263,7 +1273,8 @@ fn replace_binding(slot: &str, b: &Binding, kind: &NodeKind) -> Option<NodeKind>
             ..s.clone()
         })),
         (NodeKind::Embed(s), "Src") => Some(NodeKind::Embed(crate::wire::EmbedSpec {
-            src: b.clone(),
+            src: Some(b.clone()),
+            src_doc: None,
             ..s.clone()
         })),
         (NodeKind::Image(s), "Src") => Some(NodeKind::Image(crate::wire::ImageSpec {

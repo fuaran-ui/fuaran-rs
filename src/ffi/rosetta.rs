@@ -95,6 +95,7 @@ fn flex_box(
             role,
             keep_together: false,
             break_before: false,
+            theme_scope: None,
         }),
         state: empty_state(),
         style: SemanticStyle::default(),

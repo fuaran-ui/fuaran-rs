@@ -218,13 +218,24 @@ fn index_of_element_open(s: &[char], open_tag: &str) -> Option<usize> {
 }
 
 /// Strip dangerous element blocks, tag-interior `on*=` handlers, and dangerous
-/// protocols from a chunk of HTML. Approximate by design — the render path
-/// constrains the input to the deterministic markdown renderer's output, so
-/// the substring sweep is defence in depth, not the primary gate.
+/// protocols from a chunk of HTML, running to a fixed point so nested tags
+/// like `<scr<script></script>ipt>` never leave an active tag behind.
 pub fn sanitize_markdown_html(html: &str) -> String {
     if html.is_empty() {
         return String::new();
     }
+    let mut cur = html.to_string();
+    for _ in 0..64 {
+        let next = sanitize_markdown_html_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+fn sanitize_markdown_html_once(html: &str) -> String {
     let mut result: Vec<char> = html.chars().collect();
 
     // Remove balanced dangerous element blocks; iterate for nested / siblings.
@@ -323,13 +334,29 @@ fn strip_event_handlers(input: Vec<char>) -> Vec<char> {
             } else if c0 == '>' {
                 inside_tag = false;
             } else if inside_tag
-                && (c0 == ' ' || c0 == '\t' || c0 == '\n')
+                && (c0 == ' '
+                    || c0 == '\t'
+                    || c0 == '\n'
+                    || c0 == '\r'
+                    || c0 == '\x0c'
+                    || c0 == '/')
                 && s[i + 1].eq_ignore_ascii_case(&'o')
                 && s[i + 2].eq_ignore_ascii_case(&'n')
                 && s[i + 3].is_ascii_alphabetic()
             {
-                found = Some(i);
-                break;
+                if c0 == '/' {
+                    let eq = index_of_any(&s, &['='], i + 1);
+                    let next_space = index_of_any(&s, &[' ', '\t', '\n', '\r', '\x0c', '>'], i + 1);
+                    let has_eq = matches!((eq, next_space), (Some(e), Some(sp)) if e < sp)
+                        || (eq.is_some() && next_space.is_none());
+                    if has_eq {
+                        found = Some(i);
+                        break;
+                    }
+                } else {
+                    found = Some(i);
+                    break;
+                }
             }
         }
         let Some(found) = found else {
@@ -772,6 +799,136 @@ pub fn sanitize_link_anchor(
         Some(tokens.join(" "))
     };
     (safe_target, safe_rel)
+}
+
+/// Strict CSS value guard for `<style>` bodies and CSS custom properties
+/// (`is_safe_css_value` without `<` or `>`).
+pub fn is_safe_style_content_value(value: &str) -> bool {
+    is_safe_css_value(value) && !value.contains('<') && !value.contains('>')
+}
+
+/// Container `Box.themeScope` key grammar: `^--fuaran-[a-z0-9-]+$`.
+pub fn is_fuaran_custom_property_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("--fuaran-") else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Container `Box.themeScope` value grammar: non-whitespace and passes
+/// [`is_safe_style_content_value`].
+pub fn is_safe_theme_scope_value(value: &str) -> bool {
+    !value.trim().is_empty() && is_safe_style_content_value(value)
+}
+
+/// Inspect `Embed.srcDoc` HTML for unsafe active constructs (`<script`,
+/// tag-interior `on*=`, or tag-interior `javascript:` / `vbscript:` URIs).
+pub fn find_src_doc_unsafe_reason(html: &str) -> Option<&'static str> {
+    let chars: Vec<char> = html.chars().collect();
+    if let Some(i) = index_of_ci(&chars, "<script", 0) {
+        let after = chars.get(i + 7);
+        if after.is_none_or(|c| c.is_whitespace() || *c == '/' || *c == '>') {
+            return Some("inline HTML must not contain <script> elements");
+        }
+    }
+    let mut from = 0usize;
+    while from < chars.len() {
+        let Some(open) = index_of_any(&chars, &['<'], from) else {
+            break;
+        };
+        let end = index_of_any(&chars, &['>'], open).unwrap_or(chars.len());
+        let tag_slice = &chars[open..end];
+        if tag_has_event_handler(tag_slice) {
+            return Some("inline HTML must not contain inline on* event-handler attributes");
+        }
+        if tag_has_script_protocol(tag_slice) {
+            return Some("inline HTML must not contain javascript:/vbscript: protocol URIs");
+        }
+        from = end + 1;
+    }
+    None
+}
+
+fn tag_has_event_handler(tag: &[char]) -> bool {
+    for i in 0..tag.len() {
+        let starts_boundary = tag[i].is_whitespace() || tag[i] == '/';
+        let start = if i == 0 && !starts_boundary {
+            0
+        } else if starts_boundary {
+            i + 1
+        } else {
+            continue;
+        };
+        if start + 3 < tag.len()
+            && tag[start].eq_ignore_ascii_case(&'o')
+            && tag[start + 1].eq_ignore_ascii_case(&'n')
+            && tag[start + 2].is_ascii_alphabetic()
+        {
+            let mut k = start + 3;
+            while k < tag.len() && tag[k].is_ascii_alphabetic() {
+                k += 1;
+            }
+            while k < tag.len() && tag[k].is_whitespace() {
+                k += 1;
+            }
+            if k < tag.len() && tag[k] == '=' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn tag_has_script_protocol(tag: &[char]) -> bool {
+    for proto in ["javascript", "vbscript"] {
+        let len = proto.len();
+        let mut from = 0usize;
+        while let Some(i) = index_of_ci(tag, proto, from) {
+            let mut k = i + len;
+            while k < tag.len() && tag[k].is_whitespace() {
+                k += 1;
+            }
+            if k < tag.len() && tag[k] == ':' {
+                return true;
+            }
+            from = i + 1;
+        }
+    }
+    false
+}
+
+/// Apply the fixed-point scrub to `Embed.srcDoc` before emitting `srcdoc="..."`.
+pub fn sanitize_embed_src_doc(html: &str) -> String {
+    sanitize_markdown_html(html)
+}
+
+/// Sort and validate `Box.themeScope` declarations for defence-in-depth rendering.
+/// Returns `(joined_declarations, any_refused)`.
+pub fn sanitize_theme_scope(entries: Option<&[(String, String)]>) -> (String, bool) {
+    let Some(entries) = entries else {
+        return (String::new(), false);
+    };
+    if entries.is_empty() {
+        return (String::new(), false);
+    }
+    let mut sorted: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    sorted.sort_by(|(a, _), (b, _)| crate::canonical::ordinal_cmp(a, b));
+    let mut decls = Vec::with_capacity(sorted.len());
+    let mut refused = false;
+    for (k, v) in sorted {
+        if !is_fuaran_custom_property_name(k) || !is_safe_theme_scope_value(v) {
+            refused = true;
+            continue;
+        }
+        decls.push(format!("{k}:{v}"));
+    }
+    (decls.join(";"), refused)
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ let tree = Node {
         role: BoxRole::Section,
         keep_together: false,
         break_before: false,
+        theme_scope: None,
     }),
     state: Default::default(),
     style: Default::default(),

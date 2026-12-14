@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "16288ea403574787bcd005a35aa0072b3f7a18424b31cb27f95111d483a54199";
+pub const IDL_SHA256: &str = "9f5d67695ae073aaafd4907f905d9ebaeca29a11d056058602e21c4ab982efec";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -485,6 +485,7 @@ pub struct BoxSpec {
     /// deliberately no break-AFTER member anywhere: a break after this container
     /// is a break before the next one.
     pub break_before: bool,
+    pub theme_scope: Option<Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -714,7 +715,8 @@ pub struct DrawingSpec {
 pub struct EmbedSpec {
     pub aspect_ratio: ImageAspect,
     pub permissions: Vec<EmbedPermission>,
-    pub src: Binding,
+    pub src: Option<Binding>,
+    pub src_doc: Option<String>,
     pub title: TextSource,
 }
 
@@ -2664,7 +2666,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn box_spec(v: &BoxSpec) -> String {
-        let BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before } = v;
+        let BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before, theme_scope: m_theme_scope } = v;
         let mut f: Vec<Field> = vec![field("children", enc_list(m_children, node))];
         if let Some(x) = m_heading {
             f.push(field("heading", text_source(x)));
@@ -2678,6 +2680,9 @@ pub(super) mod gen_encode {
         }
         if *m_break_before != defaults::BOX_BREAK_BEFORE {
             f.push(field("breakBefore", boolean(*m_break_before)));
+        }
+        if let Some(x) = m_theme_scope {
+            f.push(field("themeScope", enc_map(x, |v| s(v))));
         }
         obj(f)
     }
@@ -2907,7 +2912,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn embed_spec(v: &EmbedSpec) -> String {
-        let EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, title: m_title } = v;
+        let EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, src_doc: m_src_doc, title: m_title } = v;
         let mut f: Vec<Field> = vec![];
         if *m_aspect_ratio != defaults::EMBED_ASPECT_RATIO {
             f.push(field("aspectRatio", s(m_aspect_ratio.as_str())));
@@ -2915,7 +2920,12 @@ pub(super) mod gen_encode {
         if !m_permissions.is_empty() {
             f.push(field("permissions", enc_list(m_permissions, |v| s(v.as_str()))));
         }
-        f.push(field("src", binding(m_src)));
+        if let Some(x) = m_src {
+            f.push(field("src", binding(x)));
+        }
+        if let Some(x) = m_src_doc {
+            f.push(field("srcDoc", s(x)));
+        }
         f.push(field("title", text_source(m_title)));
         obj(f)
     }
@@ -4642,7 +4652,10 @@ pub(super) mod gen_decode {
         let m_role = field_or(path, fields, "role", &[], defaults::BOX_ROLE, decode_box_role)?;
         let m_keep_together = field_or(path, fields, "keepTogether", &[], defaults::BOX_KEEP_TOGETHER, as_bool)?;
         let m_break_before = field_or(path, fields, "breakBefore", &[], defaults::BOX_BREAK_BEFORE, as_bool)?;
-        Ok(BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before })
+        let m_theme_scope = field_opt(path, fields, "themeScope", &[], |p, j| dec_map(p, j, dec_string))?;
+        let v = BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before, theme_scope: m_theme_scope };
+        check_box_spec(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_button_spec(path: &str, j: &JVal) -> DResult<ButtonSpec> {
@@ -4780,9 +4793,12 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_aspect_ratio = field_or(path, fields, "aspectRatio", &[], defaults::EMBED_ASPECT_RATIO, decode_image_aspect)?;
         let m_permissions = field_or(path, fields, "permissions", &[], Vec::new(), |p, j| dec_list(p, j, decode_embed_permission))?;
-        let m_src = field_req(path, fields, "src", &[], "Embed.src: Binding<string>", |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
+        let m_src = field_opt(path, fields, "src", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
+        let m_src_doc = field_opt(path, fields, "srcDoc", &[], dec_string)?;
         let m_title = field_req(path, fields, "title", &[], "Embed.title: TextSource", decode_text_source)?;
-        Ok(EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, title: m_title })
+        let v = EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, src_doc: m_src_doc, title: m_title };
+        check_embed_spec(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_error_boundary_spec(path: &str, j: &JVal) -> DResult<ErrorBoundarySpec> {
@@ -7431,6 +7447,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Box.keepTogether",
     "Kind.Box.layout",
     "Kind.Box.role",
+    "Kind.Box.themeScope",
     "Kind.Button",
     "Kind.Button.affordance",
     "Kind.Button.disabled",
@@ -7519,6 +7536,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Embed.aspectRatio",
     "Kind.Embed.permissions",
     "Kind.Embed.src",
+    "Kind.Embed.srcDoc",
     "Kind.Embed.title",
     "Kind.ErrorBoundary",
     "Kind.ErrorBoundary.child",
@@ -7844,6 +7862,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Box", "role", false),
     ("Box", "keepTogether", false),
     ("Box", "breakBefore", false),
+    ("Box", "themeScope", false),
     ("Button", "label", false),
     ("Button", "onClick", false),
     ("Button", "icon", false),
@@ -7917,6 +7936,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Embed", "aspectRatio", false),
     ("Embed", "permissions", false),
     ("Embed", "src", true),
+    ("Embed", "srcDoc", false),
     ("Embed", "title", false),
     ("Fact", "help", false),
     ("Fact", "icon", false),

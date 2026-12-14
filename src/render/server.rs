@@ -63,7 +63,8 @@ use super::egress::{
 use super::html::{Attr, AttrVal, el, entity_encode, escape_attr, escape_text, text_el, void_el};
 use super::markdown::{Citation, to_html_cited as markdown_to_html_cited};
 use super::sanitize::{
-    CSS_REFUSAL_ATTRIBUTE, is_safe_css_value, sanitize_link_anchor, sanitize_paint_value,
+    CSS_REFUSAL_ATTRIBUTE, is_safe_css_value, sanitize_embed_src_doc, sanitize_link_anchor,
+    sanitize_paint_value, sanitize_theme_scope,
 };
 
 fn s(v: impl Into<String>) -> AttrVal {
@@ -1350,18 +1351,6 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         // Phase 1111 - WIRE_FORMAT.md 3.6.8. Four render obligations, none of
         // which the bytes can carry.
         NodeKind::Embed(spec) => {
-            // Obligation 4 (and 19.1 rule 4): a REFUSED source omits the
-            // attribute ENTIRELY. This is the one place a refusal does not take
-            // 19's substitute-`about:blank` route, and the reason is the
-            // element: an `<iframe>` pointed at a refusal URL RENDERS that page,
-            // where one with no source is a well-defined empty browsing context
-            // that fetches nothing. The refusal is still RECORDED, as the
-            // egress-refusal data attribute, so "nothing was declared" and "this
-            // was refused" stay different facts.
-            let (src, egress_attrs) = sanitize_embed_src_for_egress(
-                ctx.policy,
-                &try_string(ctx.sources, &spec.src).unwrap_or_default(),
-            );
             let class_name = match spec.aspect_ratio {
                 ImageAspect::Natural => "fuaran-embed".to_string(),
                 ImageAspect::Square => "fuaran-embed fuaran-embed-aspect-square".to_string(),
@@ -1370,6 +1359,33 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 ImageAspect::SixteenNine => {
                     "fuaran-embed fuaran-embed-aspect-sixteen-nine".to_string()
                 }
+            };
+            if let Some(doc) = &spec.src_doc {
+                let mut attrs: Vec<Attr> = vec![
+                    ("class", s(class_name)),
+                    ("title", s(render_text(ctx.sources, &spec.title))),
+                    ("sandbox", s("")),
+                    ("loading", s("lazy")),
+                    ("referrerpolicy", s("strict-origin-when-cross-origin")),
+                    ("srcdoc", s(sanitize_embed_src_doc(doc))),
+                ];
+                attrs.extend_from_slice(semantic_attrs);
+                return el("iframe", &attrs, "");
+            }
+            // Obligation 4 (and 19.1 rule 4): a REFUSED source omits the
+            // attribute ENTIRELY. This is the one place a refusal does not take
+            // 19's substitute-`about:blank` route, and the reason is the
+            // element: an `<iframe>` pointed at a refusal URL RENDERS that page,
+            // where one with no source is a well-defined empty browsing context
+            // that fetches nothing. The refusal is still RECORDED, as the
+            // egress-refusal data attribute, so "nothing was declared" and "this
+            // was refused" stay different facts.
+            let (src, egress_attrs) = match &spec.src {
+                Some(src_binding) => sanitize_embed_src_for_egress(
+                    ctx.policy,
+                    &try_string(ctx.sources, src_binding).unwrap_or_default(),
+                ),
+                None => (None, Vec::new()),
             };
             // Obligation 2: the tokens are emitted in the vocabulary's
             // DECLARATION order and de-duplicated - by membership test rather
@@ -1861,6 +1877,7 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
             (format!("fuaran-layout-stack {dir}{wrap_cls}"), style)
         }
     };
+    let (theme_style, theme_refused) = sanitize_theme_scope(spec.theme_scope.as_deref());
     let children_html = render_children(ctx, &spec.children);
     if let Some(heading) = &spec.heading {
         let header = text_el(
@@ -1875,17 +1892,29 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
         }
         body_attrs.extend(extra_attrs);
         let body = el("div", &body_attrs, &children_html);
-        return el(
-            role_tag,
-            &[("class", s(format!("{role_class}{brk}")))],
-            &format!("{header}{body}"),
-        );
+        let mut outer_attrs: Vec<Attr> = vec![("class", s(format!("{role_class}{brk}")))];
+        if !theme_style.is_empty() {
+            outer_attrs.push(("style", s(theme_style)));
+        }
+        if theme_refused {
+            outer_attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
+        }
+        return el(role_tag, &outer_attrs, &format!("{header}{body}"));
     }
+    let combined_style = match (theme_style.is_empty(), inline_style) {
+        (false, Some(inline)) => Some(format!("{theme_style};{inline}")),
+        (false, None) => Some(theme_style),
+        (true, Some(inline)) => Some(inline),
+        (true, None) => None,
+    };
     let mut attrs: Vec<Attr> = vec![("class", s(format!("{role_class} {layout_class}{brk}")))];
-    if let Some(style) = inline_style {
+    if let Some(style) = combined_style {
         attrs.push(("style", s(style)));
     }
     attrs.extend(extra_attrs);
+    if theme_refused {
+        attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
+    }
     el(role_tag, &attrs, &children_html)
 }
 
