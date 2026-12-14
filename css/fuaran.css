@@ -54,7 +54,7 @@
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:f16bfc790fd42bd9
+/* fuaran-vocabulary-fingerprint: fv1:a1bf6735327dd490
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -2256,7 +2256,8 @@ body {
 .fuaran-filter-range-min:focus-visible,
 .fuaran-filter-range-max:focus-visible,
 .fuaran-filter-input:focus-visible,
-.fuaran-filter-select:focus-visible {
+.fuaran-filter-select:focus-visible,
+.fuaran-field-slider:focus-visible {
   outline: var(--fuaran-focus-ring-width, 2px) var(--fuaran-focus-ring-style, solid)
     var(--fuaran-focus-ring-color, #93c5fd);
   outline-offset: var(--fuaran-focus-ring-offset, 2px);
@@ -2801,6 +2802,13 @@ body {
 .fuaran-field-range-sep,
 .fuaran-filter-range-sep {
   color: var(--fuaran-tone-subdued-fg, #6b7280);
+}
+
+.fuaran-field-slider {
+  width: 100%;
+  max-width: 24rem;
+  accent-color: var(--fuaran-tone-brand-border, #2563eb);
+  cursor: pointer;
 }
 
 .fuaran-file-upload {
@@ -4557,6 +4565,7 @@ html[data-fuaran-disconnected]::before {
   .fuaran-button,
   .fuaran-form-input,
   .fuaran-form-field-control,
+  .fuaran-field-slider,
   .fuaran-select-control,
   .fuaran-file-upload,
   .fuaran-tab {

@@ -2859,6 +2859,49 @@ pub(super) fn decode_form_field_kind(
             step: opt_float(path, fields, "step")?,
             on_change,
         }),
+        Some(FormFieldKindTag::Slider) => {
+            let min_j = req(path, fields, "min", "finite slider minimum bound")?;
+            let min = as_float(&format!("{path}.min"), min_j)?;
+            if !min.is_finite() {
+                return Err(wrong_type(
+                    &format!("{path}.min"),
+                    "a finite slider minimum bound",
+                ));
+            }
+            let max_j = req(path, fields, "max", "finite slider maximum bound")?;
+            let max = as_float(&format!("{path}.max"), max_j)?;
+            if !max.is_finite() {
+                return Err(wrong_type(
+                    &format!("{path}.max"),
+                    "a finite slider maximum bound",
+                ));
+            }
+            if min >= max {
+                return Err(wrong_type(
+                    path,
+                    &format!("slider min ({min}) must be strictly less than max ({max})"),
+                ));
+            }
+            let step = opt_float(path, fields, "step")?;
+            if let Some(st) = step
+                && (!st.is_finite() || st <= 0.0)
+            {
+                return Err(wrong_type(
+                    &format!("{path}.step"),
+                    "a finite strictly-positive slider step (> 0)",
+                ));
+            }
+            let unit = opt_string(path, fields, "unit")?;
+            let value = value_or(StaticSlot::Float, control_value_defaults::number())?;
+            Ok(FormFieldKind::Slider {
+                max,
+                min,
+                on_change,
+                step,
+                unit,
+                value,
+            })
+        }
         Some(FormFieldKindTag::SegmentedChoice) => {
             let options = req_binding_slot(
                 path,
@@ -3431,6 +3474,9 @@ fn decode_box_fields(path: &str, fields: &Fields, role: BoxRole) -> DResult<BoxS
     let m_theme_scope = field_opt(path, fields, "themeScope", &[], |p, j| {
         dec_map(p, j, dec_string)
     })?;
+    let m_key_bindings = field_or(path, fields, "keyBindings", &[], Vec::new(), |p, j| {
+        dec_list(p, j, decode_key_binding)
+    })?;
     let spec = BoxSpec {
         children: m_children,
         heading: m_heading,
@@ -3439,6 +3485,7 @@ fn decode_box_fields(path: &str, fields: &Fields, role: BoxRole) -> DResult<BoxS
         keep_together: m_keep_together,
         break_before: m_break_before,
         theme_scope: m_theme_scope,
+        key_bindings: m_key_bindings,
     };
     check_box_spec(path, fields, &spec)?;
     Ok(spec)
@@ -4986,8 +5033,24 @@ pub(super) fn check_embed_spec(path: &str, _fields: &Fields, spec: &EmbedSpec) -
 }
 
 /// `Box` — `themeScope` keys must match `^--fuaran-[a-z0-9-]+$` and values must
-/// be non-whitespace safe CSS custom property values (Phase 3179 / D80).
+/// be non-whitespace safe CSS custom property values (Phase 3179 / D80), and
+/// `keyBindings` must declare each `BoxKey` at most once (Phase 3180 / D81).
 pub(super) fn check_box_spec(path: &str, _fields: &Fields, spec: &BoxSpec) -> DResult<()> {
+    if !spec.key_bindings.is_empty() {
+        let mut seen: Vec<(&str, usize)> = Vec::with_capacity(spec.key_bindings.len());
+        for (i, kb) in spec.key_bindings.iter().enumerate() {
+            let k = kb.key.as_str();
+            if let Some((_, first)) = seen.iter().find(|(prev, _)| *prev == k) {
+                return Err(wrong_type(
+                    &format!("{path}.keyBindings[{i}].key"),
+                    &format!(
+                        "unique BoxKey entries across Box.keyBindings ('{k}' already bound at keyBindings[{first}])"
+                    ),
+                ));
+            }
+            seen.push((k, i));
+        }
+    }
     let Some(entries) = spec.theme_scope.as_ref() else {
         return Ok(());
     };

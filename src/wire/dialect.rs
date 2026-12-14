@@ -464,6 +464,12 @@ pub(super) const FIELDS: &[FieldEntry] = &[
         &[("value", "Binding")],
         BOUND_VALUE,
     ),
+    (
+        "FormFieldKind.Slider",
+        "value",
+        &[("value", "Binding")],
+        BOUND_VALUE,
+    ),
     // ── TreeOp ─────────────────────────────────────────────────────────────
     ("TreeOp.Batch", "ops", &[("0", "Vec<TreeOp>")], POSITIONAL),
     (

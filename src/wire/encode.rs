@@ -758,6 +758,30 @@ pub(super) fn form_field_kind(auto_bind: ControlAutoBind<'_>, k: &FormFieldKind)
             }
             case_obj("RangedNumber", fields)
         }
+        FormFieldKind::Slider {
+            max,
+            min,
+            on_change,
+            step,
+            unit,
+            value,
+        } => {
+            let mut fields = handler_field("onChange", on_change);
+            fields.extend(control_value_field(
+                auto_bind,
+                control_value_defaults::number(),
+                value,
+            ));
+            fields.push(field("min", num(*min)));
+            fields.push(field("max", num(*max)));
+            if let Some(step) = step {
+                fields.push(field("step", num(*step)));
+            }
+            if let Some(unit) = unit {
+                fields.push(field("unit", s(unit)));
+            }
+            case_obj("Slider", fields)
+        }
         FormFieldKind::SegmentedChoice {
             options,
             orientation,
@@ -1402,7 +1426,7 @@ fn omitted_value(written: &JVal, at: &[KeptStep], key: &str) -> Option<JVal> {
     let placeholder = match record.field("kind").and_then(|k| k.field("$type")) {
         Some(JVal::Str(t)) => match t.as_str() {
             "Text" | "TextArea" => control_value_defaults::text(),
-            "Number" | "RangedNumber" => control_value_defaults::number(),
+            "Number" | "RangedNumber" | "Slider" => control_value_defaults::number(),
             "Checkbox" | "Toggle" => control_value_defaults::checkbox(),
             "Choice" | "Combobox" | "SegmentedChoice" => control_value_defaults::choice(),
             "Range" => control_value_defaults::range(),

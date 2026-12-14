@@ -177,6 +177,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             keep_together: spec.keep_together,
             break_before: spec.break_before,
             theme_scope: spec.theme_scope.clone(),
+            key_bindings: spec.key_bindings.clone(),
         }),
         NodeKind::SplitPanel(spec) => NodeKind::SplitPanel(SplitPanelSpec {
             children: project_children(sources, &spec.children, depth),
@@ -230,6 +231,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             orientation: spec.orientation,
             max_height: spec.max_height,
             max_width: spec.max_width,
+            follow_end: spec.follow_end,
         }),
         // ── Display (map scalar text / numeric slots) ────────────────────────
         NodeKind::Heading(spec) => NodeKind::Heading(HeadingSpec {

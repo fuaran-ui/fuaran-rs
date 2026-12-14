@@ -55,6 +55,9 @@
 //! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
 //! | `FUARAN202` | Error | `Embed.srcDoc` contains unsafe active HTML (`<script`, `on*=`, `javascript:`/`vbscript:`) (Phase 3179 / D80) |
 //! | `FUARAN203` | Error | `Box.themeScope` key does not match `^--fuaran-[a-z0-9-]+$` or value fails CSS custom-property safety (Phase 3179 / D80) |
+//! | `FUARAN204` | Error | `Box.keyBindings` declares duplicate `BoxKey` bindings (Phase 3180 / D81) |
+//! | `FUARAN205` | Error | `FormFieldKind.Slider` declares non-finite `min`/`max`, `min >= max`, or non-finite/non-positive `step` (Phase 3180 / D81) |
+//! | `FUARAN206` | Warning | `FormFieldKind.Slider` `Static` numeric literal falls outside `[min, max]` (Phase 3180 / D81) |
 
 use std::collections::HashSet;
 
@@ -541,6 +544,26 @@ impl Walker {
                         }
                     }
                 }
+                if !s.key_bindings.is_empty() {
+                    let mut seen_keys: Vec<(&str, usize)> =
+                        Vec::with_capacity(s.key_bindings.len());
+                    for (i, kb) in s.key_bindings.iter().enumerate() {
+                        let k = kb.key.as_str();
+                        if let Some((_, first)) = seen_keys.iter().find(|(prev, _)| *prev == k) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN204",
+                                id,
+                                format!(
+                                    "Box '{id}' keyBindings[{i}] duplicates BoxKey '{k}' already bound at keyBindings[{first}] (Phase 3180)."
+                                ),
+                            );
+                        } else {
+                            seen_keys.push((k, i));
+                        }
+                        self.check_action(id, &kb.action);
+                    }
+                }
             }
             NodeKind::SummaryList(s) => {
                 if let Some(heading) = &s.heading {
@@ -703,6 +726,77 @@ impl Walker {
                     self.check_writable(id, "value", value);
                 }
                 self.check_binding(id, value);
+            }
+            FormFieldKind::Slider {
+                min,
+                max,
+                step,
+                value,
+                on_change,
+                ..
+            } => {
+                if on_change.is_none() {
+                    self.check_writable(id, "value", value);
+                }
+                self.check_binding(id, value);
+                let min_ok = min.is_finite();
+                let max_ok = max.is_finite();
+                if !min_ok {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!("Slider on '{id}' declares non-finite min bound (Phase 3180)."),
+                    );
+                }
+                if !max_ok {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!("Slider on '{id}' declares non-finite max bound (Phase 3180)."),
+                    );
+                }
+                if min_ok && max_ok && min >= max {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!(
+                            "Slider on '{id}' requires min ({min}) < max ({max}) (Phase 3180)."
+                        ),
+                    );
+                }
+                if let Some(st) = step
+                    && (!st.is_finite() || *st <= 0.0)
+                {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!(
+                            "Slider on '{id}' requires finite strictly-positive step (> 0) (Phase 3180)."
+                        ),
+                    );
+                }
+                if min_ok
+                    && max_ok
+                    && min < max
+                    && let Binding::Static {
+                        value: StaticValue::Ast(JVal::Num(v)),
+                    } = value
+                    && v.is_finite()
+                    && (*v < *min || *v > *max)
+                {
+                    self.push(
+                        Severity::Warning,
+                        "FUARAN206",
+                        id,
+                        format!(
+                            "Slider on '{id}' static value {v} is outside [{min}, {max}] (Phase 3180)."
+                        ),
+                    );
+                }
             }
             // Phase 1121 — `suggestions` is OPTIONAL (the difference from
             // `Combobox.options`), so it is checked only when present.

@@ -39,8 +39,8 @@ use crate::wire::{
     GridSpec, ImageAspect, ImageFit, ImageLoading, ImageVariant, MapSpec, MathDisplay, MediaKind,
     ModalSpec, ModalityKind, Node, NodeKind, Orientation, ScrollAreaSpec, ScrollOrientation,
     SelectOption, SelectSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue,
-    SwitchCondition, TabsSpec, TextDirection, TextSource, ToneVariant, TrackKind, TreeItem,
-    TreeSpec, encode_node,
+    SwitchCondition, TabsSpec, TextDirection, TextFormat, TextSource, ToneVariant, TrackKind,
+    TreeItem, TreeSpec, encode_node,
 };
 use crate::wire::{CurveMethod, RangePair};
 
@@ -1878,6 +1878,13 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
         }
     };
     let (theme_style, theme_refused) = sanitize_theme_scope(spec.theme_scope.as_deref());
+    let key_bindings_str = (!spec.key_bindings.is_empty()).then(|| {
+        spec.key_bindings
+            .iter()
+            .map(|kb| kb.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    });
     let children_html = render_children(ctx, &spec.children);
     if let Some(heading) = &spec.heading {
         let header = text_el(
@@ -1899,6 +1906,10 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
         if theme_refused {
             outer_attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
         }
+        if let Some(ref keys) = key_bindings_str {
+            outer_attrs.push(("tabindex", s("0")));
+            outer_attrs.push(("data-fuaran-key-bindings", s(keys)));
+        }
         return el(role_tag, &outer_attrs, &format!("{header}{body}"));
     }
     let combined_style = match (theme_style.is_empty(), inline_style) {
@@ -1914,6 +1925,10 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
     attrs.extend(extra_attrs);
     if theme_refused {
         attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
+    }
+    if let Some(ref keys) = key_bindings_str {
+        attrs.push(("tabindex", s("0")));
+        attrs.push(("data-fuaran-key-bindings", s(keys)));
     }
     el(role_tag, &attrs, &children_html)
 }
@@ -2030,6 +2045,9 @@ fn render_scroll_area(ctx: &Ctx<'_>, spec: &ScrollAreaSpec) -> String {
         style_parts.push(format!("max-width:{max_width}px"));
     }
     let mut attrs: Vec<Attr> = vec![("class", s(axis_class)), ("tabindex", s("0"))];
+    if spec.follow_end {
+        attrs.push(("data-fuaran-follow-end", s("true")));
+    }
     if !style_parts.is_empty() {
         attrs.push(("style", s(style_parts.join(";"))));
     }
@@ -3002,17 +3020,32 @@ fn render_tree_items(
 fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
     match &field.kind {
         FormFieldKind::Text { value, .. } => {
-            let current = try_string(ctx.sources, value).unwrap_or_default();
-            void_el(
-                "input",
-                &[
-                    ("class", s("fuaran-form-input")),
-                    ("type", s("text")),
-                    ("id", s(field.id.clone())),
-                    ("required", AttrVal::Flag(field.required)),
-                    ("value", s(current)),
-                ],
-            )
+            if field.rule.as_ref().and_then(|r| r.format) == Some(TextFormat::Password) {
+                void_el(
+                    "input",
+                    &[
+                        ("class", s("fuaran-form-input")),
+                        ("type", s("password")),
+                        ("id", s(field.id.clone())),
+                        ("data-fuaran-field", s(field.id.clone())),
+                        ("required", AttrVal::Flag(field.required)),
+                        ("autocomplete", s("off")),
+                        ("spellcheck", s("false")),
+                    ],
+                )
+            } else {
+                let current = try_string(ctx.sources, value).unwrap_or_default();
+                void_el(
+                    "input",
+                    &[
+                        ("class", s("fuaran-form-input")),
+                        ("type", s("text")),
+                        ("id", s(field.id.clone())),
+                        ("required", AttrVal::Flag(field.required)),
+                        ("value", s(current)),
+                    ],
+                )
+            }
         }
         FormFieldKind::Number { value, .. } => {
             let current = try_number(ctx.sources, value).unwrap_or(0.0);
@@ -3088,6 +3121,52 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             }
             if let Some(step) = step {
                 attrs.push(("step", s(display_number(*step))));
+            }
+            void_el("input", &attrs)
+        }
+        FormFieldKind::Slider {
+            max,
+            min,
+            step,
+            unit,
+            value,
+            ..
+        } => {
+            let lo = if min.is_finite() { *min } else { 0.0 };
+            let hi = if max.is_finite() && *max > lo {
+                *max
+            } else {
+                lo + 1.0
+            };
+            let current = try_number(ctx.sources, value)
+                .filter(|v| v.is_finite())
+                .map_or(lo, |v| v.clamp(lo, hi));
+            let min_str = display_number(lo);
+            let max_str = display_number(hi);
+            let val_str = display_number(current);
+            let mut attrs: Vec<Attr> = vec![
+                ("class", s("fuaran-field-slider")),
+                ("id", s(field.id.clone())),
+                ("data-fuaran-field", s(field.id.clone())),
+                ("type", s("range")),
+                ("min", s(&min_str)),
+                ("max", s(&max_str)),
+            ];
+            if let Some(step) = step
+                && step.is_finite()
+                && *step > 0.0
+            {
+                attrs.push(("step", s(display_number(*step))));
+            }
+            attrs.push(("value", s(&val_str)));
+            attrs.push(("aria-valuemin", s(&min_str)));
+            attrs.push(("aria-valuemax", s(&max_str)));
+            attrs.push(("aria-valuenow", s(&val_str)));
+            if let Some(u) = unit
+                && !u.is_empty()
+            {
+                attrs.push(("aria-valuetext", s(format!("{val_str} {u}"))));
+                attrs.push(("data-fuaran-slider-unit", s(u)));
             }
             void_el("input", &attrs)
         }
