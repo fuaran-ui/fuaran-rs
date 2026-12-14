@@ -26,6 +26,7 @@ pub use manifest::{
 pub mod flags;
 pub mod manifest_flags;
 pub mod observer;
+pub mod resolved;
 
 pub use flags::{
     FontRole, StyleFlag, StyleInput, StyleObservation, StyleObserverOptions, baseline_style_input,
@@ -35,3 +36,11 @@ pub use flags::{
 };
 pub use manifest_flags::{NodeArea, per_node_flags, verify_usage_budgets};
 pub use observer::{InMemoryStyleObserver, SubscriptionId};
+pub use resolved::{
+    AutoAppearanceRule, AvailabilityState, BoxSurfaceRule, ComponentStyleOverride,
+    ConcreteAppearance, ConcreteSurface, FocusState, PointerState, ResolvedAccent,
+    ResolvedCodeSyntax, ResolvedElementStyle, ResolvedPaint, ResolvedScaleTokens, ResolvedSpatial,
+    ResolvedStateStyle, ResolvedTheme, ResolvedToneIdle, ResolvedToneStates, ResolvedTypography,
+    ResolvedTypographyRole, Rgba8, RuntimeState, SelectionState, SurfaceBaselines, SurfacePalette,
+    SurfacePolarity, SurfaceTable, ThemeMeta, ThemeMode, ToneTable, ValidationState,
+};

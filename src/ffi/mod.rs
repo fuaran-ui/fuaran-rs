@@ -63,6 +63,7 @@ pub mod bounded;
 /// `include/fuaran.h` declares, on every target.
 pub mod placement;
 pub mod rosetta;
+pub mod theme;
 
 // The placement verbs are `extern "C"` symbols like every other entry point on
 // this surface, so they are reachable at `ffi::…` from Rust too — one import
@@ -71,12 +72,21 @@ pub use placement::{
     fuaran_session_duplicate, fuaran_session_move, fuaran_session_nudge, fuaran_session_paste,
     fuaran_session_place,
 };
+pub use theme::{fuaran_theme_free, fuaran_theme_new, fuaran_theme_resolve_style};
 
 thread_local! {
-    /// The last `fuaran_session_new` decode failure, as its JSON envelope —
-    /// read once via [`fuaran_last_error`] when `new` returns null. Per-thread:
+    /// The last `fuaran_session_new` or `fuaran_theme_new` decode failure, as its JSON
+    /// envelope — read once via [`fuaran_last_error`] when `new` returns null. Per-thread:
     /// the failing `new` and the `last_error` read must be on the same thread.
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn set_last_error(envelope: String) {
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(envelope));
+}
+
+pub(crate) fn clear_last_error() {
+    LAST_ERROR.with(|e| *e.borrow_mut() = None);
 }
 
 /// A Rust-owned output buffer handed back across the C-ABI as a `(ptr, len)`
@@ -202,7 +212,7 @@ pub fn abi_guard<T>(entry: &str, on_panic: impl FnOnce(String) -> T, f: impl FnO
 
 /// [`abi_guard`] for the common case: an entry point returning a text
 /// [`FuaranBuf`], where a caught panic becomes the envelope in that buffer.
-fn guard_buf(entry: &str, f: impl FnOnce() -> FuaranBuf) -> FuaranBuf {
+pub(crate) fn guard_buf(entry: &str, f: impl FnOnce() -> FuaranBuf) -> FuaranBuf {
     abi_guard(entry, pack_string, f)
 }
 

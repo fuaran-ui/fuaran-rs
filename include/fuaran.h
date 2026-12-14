@@ -34,6 +34,13 @@ extern "C" {
  * ------------------------------------------------------------------------- */
 typedef struct FuaranSession FuaranSession;
 
+/*
+ * Opaque compiled theme handle (§21.1 ResolvedTheme JSON).
+ * Created by fuaran_theme_new, destroyed by fuaran_theme_free. Single-owner
+ * just like FuaranSession; zero runtime OKLCH derivation or CSS parsing.
+ */
+typedef struct FuaranTheme FuaranTheme;
+
 /* ------------------------------------------------------------------------- *
  * Output buffer — the (ptr, len) RETURN ABI
  *
@@ -270,11 +277,50 @@ FuaranBuf fuaran_session_set_query(FuaranSession *session, const uint8_t *key_pt
                                    size_t val_len);
 
 /*
- * The last fuaran_session_new failure envelope (owned FuaranBuf), or an empty
- * buffer when the last `new` on this thread succeeded. See the threading
- * contract: the slot is per-thread.
+ * The last fuaran_session_new or fuaran_theme_new failure envelope (owned
+ * FuaranBuf), or an empty buffer when the last `new` on this thread succeeded.
+ * See the threading contract: the slot is per-thread.
  */
 FuaranBuf fuaran_last_error(void);
+
+/* ------------------------------------------------------------------------- *
+ * ResolvedTheme lookup (§21.1 JSON, 5 structural surfaces, 5-layer states)
+ * ------------------------------------------------------------------------- */
+
+/*
+ * Decode a §21.1 ResolvedTheme JSON document (UTF-8 at ptr/len) under
+ * WIRE_FORMAT.md §21.1 limits into an opaque handle. Returns NULL on refusal
+ * and records the decode error envelope in fuaran_last_error().
+ * Free a non-NULL handle with fuaran_theme_free.
+ */
+FuaranTheme *fuaran_theme_new(const uint8_t *ptr, size_t len);
+
+/* Free a theme handle from fuaran_theme_new. NULL is a no-op. */
+void fuaran_theme_free(FuaranTheme *theme);
+
+/*
+ * Resolve concrete surface, concrete appearance, polarity, surface baseline
+ * colours, and the 5-layer runtime state style (Selection < Validation <
+ * Pointer < Focus < Availability) for one JSON request object:
+ *
+ *   { "mode": "Light"|"Dark", "parentSurface": "Canvas"|"Region"|"Sunken"|"Chrome"|"Overlay",
+ *     "nodeKind": "...", "boxRole": "Group"|"Section"|"Main"|"Navigation"|"Aside"|"Header"|"Footer",
+ *     "tone": "Default"|"Subdued"|"Brand"|"Success"|"Warning"|"Critical"|"Info",
+ *     "appearance": "Auto"|"Plain"|"Subtle"|"Outline"|"Solid",
+ *     "surface": "Auto"|"Canvas"|"Region"|"Sunken"|"Chrome"|"Overlay",
+ *     "selection": "Unselected"|"Selected"|"Active",
+ *     "validation": "Valid"|"Invalid",
+ *     "pointer": "Rest"|"Hover"|"Pressed",
+ *     "focus": "Unfocused"|"FocusVisible",
+ *     "availability": "Enabled"|"Disabled" }
+ *
+ * Returns {"ok":true,"concreteSurface":...,"concreteAppearance":...,"polarity":...,
+ * "surfaceBg":...,"decorativeRule":...,"fill":...,"ink":...,"border":...,
+ * "iconInk":...,"focusRing":...,"selectionIndicator":...} (omitting absent
+ * optional ring/indicator slots), or an error envelope. NULL theme -> empty buffer.
+ */
+FuaranBuf fuaran_theme_resolve_style(FuaranTheme *theme, const uint8_t *ptr,
+                                     size_t len);
 
 /*
  * DEMO ENCODE ENTRY (Phase 656) — additive, stateless.

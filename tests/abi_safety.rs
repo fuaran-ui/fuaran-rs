@@ -64,7 +64,7 @@ use fuaran_rs::ffi::{
     fuaran_session_apply_op, fuaran_session_free, fuaran_session_new, fuaran_session_place,
     fuaran_session_project_resolved, fuaran_session_render, fuaran_session_resolved_rows,
     fuaran_session_set_filter, fuaran_session_set_query, fuaran_session_set_state,
-    fuaran_session_tree_json,
+    fuaran_session_tree_json, fuaran_theme_free, fuaran_theme_new, fuaran_theme_resolve_style,
 };
 use fuaran_rs::teleport;
 use fuaran_rs::wire::{KeptMembers, TreeOp, decode_node, decode_op};
@@ -279,6 +279,29 @@ fn a_null_pointer_with_a_non_zero_length_is_refused_not_read() {
     let json = take_buf(unsafe { fuaran_session_tree_json(live) });
     assert!(json.contains("\"id\":\"root\""));
     unsafe { fuaran_session_free(live) };
+
+    // Same (NULL, len>0) contract on the theme surface.
+    let null_theme = unsafe { fuaran_theme_new(std::ptr::null(), 5) };
+    assert!(
+        null_theme.is_null(),
+        "(NULL, 5) must be refused on theme_new"
+    );
+    let err = take_buf(fuaran_last_error());
+    assert!(
+        err.contains("\"code\":\"INVALID_JSON\"") && err.contains("NULL"),
+        "expected NULL contract refusal on theme_new, got: {err}"
+    );
+    let empty_theme = unsafe { fuaran_theme_new(std::ptr::null(), 0) };
+    assert!(empty_theme.is_null());
+    let empty_err = take_buf(fuaran_last_error());
+    assert!(
+        !empty_err.contains("NULL"),
+        "(NULL, 0) is empty text, not a null-pointer mistake — got: {empty_err}"
+    );
+    unsafe { fuaran_theme_free(std::ptr::null_mut()) };
+    let empty_resolve =
+        take_buf(unsafe { fuaran_theme_resolve_style(std::ptr::null_mut(), std::ptr::null(), 3) });
+    assert!(empty_resolve.is_empty());
 }
 
 #[test]

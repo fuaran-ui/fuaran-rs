@@ -894,7 +894,9 @@ fuaran-rs/
 │   │                    #   + placement.rs (placed insert / move / nudge + clone verbs)
 │   │                    #   + children.rs (the one child enumeration, at a stated reach)
 │   ├── validator/       # pre-emit structural validator (FUARAN### codes)
+│   ├── theme/           # theme manifest codec + contrast audit + §21.1 ResolvedTheme lookup
 │   ├── render/          # server-HTML renderer + islands + markdown + sanitise floor
+│   ├── ffi/             # target-neutral C-ABI surface (session, placement, theme lookup)
 │   ├── bounded/         # the bounded program loop — interpreter, budget, effects, re-resolve
 │   ├── client/          # wasm32 client — ClientSession (mod.rs) + C-ABI shim (wasm.rs)
 │   ├── serverdriven/    # server-driven driver + emitter/ (the no_std constrained emitter
@@ -912,6 +914,7 @@ fuaran-rs/
 │   ├── conformance.rs   # shared-corpus certification (round-trip + reject legs)
 │   ├── apply.rs         # apply-engine behaviour + the apply-envelope law
 │   ├── validator.rs     # per-rule fire / stay-silent pairs
+│   ├── resolved_theme.rs # §21.1 ResolvedTheme lookup + 5-layer runtime state parity
 │   ├── markdown.rs      # markdown corpus certification (byte-for-byte)
 │   ├── render.rs        # renderer behaviour + islands laws + CSS byte-parity
 │   ├── client.rs        # client-session decode → render → drive loop
@@ -924,6 +927,10 @@ fuaran-rs/
 ├── README.md
 └── CLAUDE.md
 ```
+
+## Native `ResolvedTheme` lookup
+
+`fuaran_rs::theme::resolved` (`fuaran_theme_new`, `fuaran_theme_free`, `fuaran_theme_resolve_style` on the C-ABI) decodes compiled §21.1 `ResolvedTheme` JSON documents under `WIRE_FORMAT.md` §21.1 limits (`MAX_DOCUMENT_BYTES`, `MAX_JSON_DEPTH`, `MAX_STRING_LENGTH`, `MAX_ARRAY_LENGTH`, `MAX_NODES`) and performs O(1) `(ThemeMode, ConcreteSurface, ToneVariant, ConcreteAppearance)` slot lookup, `BoxSurfaceRules` / `AppearanceRules` `Auto` lowering, 1-byte `ConcreteSurface` top-down inheritance, `ComponentStyleOverride` matching, and 5-layer runtime state resolution (`Selection < Validation < Pointer < Focus < Availability`) with zero runtime OKLCH derivation and zero CSS parsing.
 
 ## Build / verify
 

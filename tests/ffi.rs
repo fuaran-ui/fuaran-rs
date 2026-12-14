@@ -10,7 +10,7 @@ use fuaran_rs::ffi::{
     FuaranBuf, fuaran_alloc, fuaran_dealloc, fuaran_last_error, fuaran_session_apply_op,
     fuaran_session_free, fuaran_session_new, fuaran_session_project_resolved,
     fuaran_session_render, fuaran_session_resolved_rows, fuaran_session_set_state,
-    fuaran_session_tree_json,
+    fuaran_session_tree_json, fuaran_theme_free, fuaran_theme_new, fuaran_theme_resolve_style,
 };
 
 const TREE: &str = r#"{"id":"root","kind":{"$type":"Box","children":[
@@ -365,4 +365,112 @@ fn native_c_abi_carries_the_media_vocabulary() {
     assert!(html.contains("data-fuaran-expandable"), "{html}");
 
     unsafe { fuaran_session_free(session) };
+}
+
+fn build_ffi_test_theme_json() -> String {
+    fn tone_idle(bg: &str, sb: &str, fg: &str, ob: &str, sol: &str, on_sol: &str) -> String {
+        format!(
+            r#"{{"subtleBg":"{bg}","subtleBorder":"{sb}","fg":"{fg}","outlineBorder":"{ob}","solidBg":"{sol}","onSolid":"{on_sol}"}}"#
+        )
+    }
+    fn tone_states(
+        dis_fg: &str,
+        dis_bg: &str,
+        dis_bd: &str,
+        hov_fg: &str,
+        hov_bg: &str,
+        hov_sol: &str,
+    ) -> String {
+        format!(
+            r##"{{"hoverSubtleBg":"{hov_bg}","activeSubtleBg":"#d1d9ea","hoverFg":"{hov_fg}","activeFg":"#062fc9","focusBorder":"#3b6bdf","hoverSolidBg":"{hov_sol}","activeSolidBg":"#0731c7","disabledBg":"{dis_bg}","disabledFg":"{dis_fg}","disabledBorder":"{dis_bd}"}}"##
+        )
+    }
+    fn palette(polarity: &str, surf_bg: &str, ink: &str, brand_sol: &str, rule: &str) -> String {
+        let idle = tone_idle("#e9f0ff", "#a9c5ff", ink, "#628ae3", brand_sol, "#ffffff");
+        let brand = tone_idle(
+            "#e9f0ff", "#a9c5ff", "#1d4ed8", "#628ae3", brand_sol, "#ffffff",
+        );
+        let crit = tone_idle(
+            "#fee2e2", "#fca5a5", "#b91c1c", "#dc2626", "#b91c1c", "#ffffff",
+        );
+        let st = tone_states(
+            "#646a70", "#edeeef", "#dde0e3", "#103fd2", "#dde4f4", "#1140d0",
+        );
+        format!(
+            r##"{{"polarity":"{polarity}","baselines":{{"surfaceBg":"{surf_bg}","primaryInk":"{ink}","secondaryInk":"#474e55","mutedInk":"#646a70","decorativeRule":"{rule}","controlBorder":"#83888d","focusRingColor":"#3b6bdf","selectionBg":"#e9f0ff","selectionInk":"#1d4ed8","selectionIndicator":"#1d4ed8"}},"tones":{{"default":{idle},"subdued":{idle},"brand":{brand},"success":{idle},"warning":{idle},"critical":{crit},"info":{idle}}},"states":{{"default":{st},"subdued":{st},"brand":{st},"success":{st},"warning":{st},"critical":{st},"info":{st}}}}}"##
+        )
+    }
+    let light_canvas = palette("LightSurface", "#ffffff", "#13161c", "#1d4ed8", "#dde0e3");
+    let light_chrome = palette("DarkSurface", "#161a23", "#eaeff7", "#366cf8", "#2d3544");
+    let dark_sunken = palette("DarkSurface", "#0f1218", "#eaeff7", "#366cf8", "#2d3544");
+    let tone_hex = r##"{"default":"#83888d","subdued":"#83888d","brand":"#628ae3","success":"#628ae3","warning":"#628ae3","critical":"#dc2626","info":"#628ae3"}"##;
+    format!(
+        r##"{{"$type":"ResolvedTheme","designLanguageId":"ffi-test","light":{{"canvas":{light_canvas},"region":{light_canvas},"sunken":{light_canvas},"chrome":{light_chrome},"overlay":{light_canvas}}},"dark":{{"canvas":{dark_sunken},"region":{dark_sunken},"sunken":{dark_sunken},"chrome":{light_chrome},"overlay":{dark_sunken}}},"scale":{{"spacing":{{"xs":"4px","sm":"8px","md":"12px","lg":"16px"}},"radius":{{"sm":"4px","md":"6px","lg":"8px"}},"fontScale":{{"base":"14px"}},"fontWeight":{{"regular":400,"semibold":600}},"lineHeight":{{"normal":1.5}},"borderWidth":"1px","focusRingWidth":"2px","focusRingOffset":"2px","buttonPadX":"12px","buttonPadY":"8px","fontSans":"sans","fontMono":"mono","fontDisplay":"display","chartSeriesHex":["#1a86ac"],"chartPositiveHex":"#21a766","chartNegativeHex":"#d3241b","chartNeutralHex":"#999999"}},"legacyHoverBorders":{tone_hex},"legacyActiveBorders":{tone_hex},"sequentialRampHex":["#e9f0ff","#1d4ed8"],"divergingRampHex":["#b91c1c","#1d4ed8"],"rampLabelHex":"#13161c","boxSurfaceRules":[{{"boxRole":"Navigation","surface":"Chrome"}}],"appearanceRules":[{{"appearance":"Solid","nodeKind":"button","tone":"Brand"}},{{"appearance":"Outline","nodeKind":"button"}}],"defaultAppearance":"Plain"}}"##
+    )
+}
+
+#[test]
+fn native_c_abi_theme_new_resolve_and_free_roundtrip() {
+    // Bad JSON refuses cleanly via fuaran_last_error
+    let (bp, bl) = input("{not json");
+    let bad = unsafe { fuaran_theme_new(bp, bl) };
+    unsafe { fuaran_dealloc(bp, bl) };
+    assert!(bad.is_null());
+    let err = take_buf(fuaran_last_error());
+    assert!(err.contains("\"code\":\"INVALID_JSON\""), "got: {err}");
+
+    let theme_json = build_ffi_test_theme_json();
+    let (tp, tl) = input(&theme_json);
+    let theme = unsafe { fuaran_theme_new(tp, tl) };
+    unsafe { fuaran_dealloc(tp, tl) };
+    assert!(
+        !theme.is_null(),
+        "theme failed decode: {}",
+        take_buf(fuaran_last_error())
+    );
+    assert!(take_buf(fuaran_last_error()).is_empty());
+
+    // Navigation box resolves to DarkSurface Chrome even in Light mode
+    let nav_req = r#"{"mode":"Light","parentSurface":"Canvas","nodeKind":"Box","boxRole":"Navigation","tone":"Default","appearance":"Auto","surface":"Auto"}"#;
+    let (np, nl) = input(nav_req);
+    let nav_res = take_buf(unsafe { fuaran_theme_resolve_style(theme, np, nl) });
+    unsafe { fuaran_dealloc(np, nl) };
+    assert!(nav_res.contains(r#""ok":true"#), "{nav_res}");
+    assert!(
+        nav_res.contains(r#""concreteSurface":"Chrome""#),
+        "{nav_res}"
+    );
+    assert!(nav_res.contains(r#""polarity":"DarkSurface""#), "{nav_res}");
+    assert!(nav_res.contains(r##""surfaceBg":"#161a23""##), "{nav_res}");
+
+    // Button with Selected + Hover + FocusVisible preserves Selection fill & carries focusRing
+    let btn_req = r#"{"mode":"Light","parentSurface":"Chrome","nodeKind":"Button","tone":"Brand","appearance":"Auto","surface":"Auto","selection":"Selected","pointer":"Hover","focus":"FocusVisible","availability":"Enabled"}"#;
+    let (qp, ql) = input(btn_req);
+    let btn_res = take_buf(unsafe { fuaran_theme_resolve_style(theme, qp, ql) });
+    unsafe { fuaran_dealloc(qp, ql) };
+    assert!(
+        btn_res.contains(r#""concreteAppearance":"Solid""#),
+        "{btn_res}"
+    );
+    assert!(btn_res.contains(r##""fill":"#e9f0ff""##), "{btn_res}");
+    assert!(btn_res.contains(r##""focusRing":"#3b6bdf""##), "{btn_res}");
+    assert!(
+        btn_res.contains(r##""selectionIndicator":"#1d4ed8""##),
+        "{btn_res}"
+    );
+
+    // Unknown mode returns INVALID_REQUEST envelope rather than crashing
+    let (ip, il) = input(r#"{"mode":"Sepia","nodeKind":"Button"}"#);
+    let bad_req = take_buf(unsafe { fuaran_theme_resolve_style(theme, ip, il) });
+    unsafe { fuaran_dealloc(ip, il) };
+    assert!(bad_req.contains(r#""code":"INVALID_REQUEST""#), "{bad_req}");
+
+    // Null theme handle yields empty buffer; freeing null is a safe no-op
+    let (ep, el) = input(nav_req);
+    let null_res = take_buf(unsafe { fuaran_theme_resolve_style(std::ptr::null_mut(), ep, el) });
+    unsafe { fuaran_dealloc(ep, el) };
+    assert!(null_res.is_empty());
+
+    unsafe { fuaran_theme_free(theme) };
+    unsafe { fuaran_theme_free(std::ptr::null_mut()) };
 }
