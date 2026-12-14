@@ -3607,201 +3607,6 @@ pub fn lower_chart_with(
         ChartKind::Pie | ChartKind::Heatmap => {}
     }
 
-    // ── Data labels (Phase 881) — the values, written selectively ────────────
-    //
-    // Two states and no third: `Off` (the default, and what an absent field means)
-    // and `Ends`. There is deliberately NO all-points mode — a number on every
-    // interior point is the clutter this vocabulary exists to prevent, so the API
-    // cannot express it. `Ends` names the placements that read on their own:
-    //
-    //   * BARS label the CAP — above a positive cap, below a negative one, the two
-    //     exact mirrors about the cap.
-    //   * A GROUPED bar labels every bar. A STACKED bar labels the TOTAL at the
-    //     stack cap and nothing else: an interior segment's value is unreadable
-    //     against the segment above it, and the legend plus the hover readout
-    //     already serve it.
-    //   * LINES and AREA EDGES label the LAST point of each series, right of the
-    //     endpoint and nudged up off the line.
-    //   * SCATTER gets nothing in v1 (recorded decision): a scatter's x IS a value
-    //     axis, so its last ROW carries no meaning its first does not, and
-    //     labelling by row order would present an accident of the feed as a
-    //     reading of the chart.
-    //   * PIE is unchanged — its legend already carries `name (NN%)`.
-    //
-    // Every value goes through `y_tick_text`, so a label and a tick agree by
-    // construction. NO LABEL EVER MOVES A MARGIN: the plot rectangle is decided
-    // long before this point, so a label either fits the room the picture already
-    // has or it is SUPPRESSED — never clipped, never overlapped, never relocated
-    // inside the bar.
-    if titles.data_labels.unwrap_or(ChartDataLabels::Off) == ChartDataLabels::Ends {
-        let data_label_line = text_line_height(DATA_LABEL_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR);
-
-        // The single fit gate: `text_fits_box` against the room the placement
-        // actually has. Returns whether the label was admitted, which the endpoint
-        // arm needs so a suppressed label does not claim a separation slot.
-        let push_data_label = |shapes: &mut Vec<Shape>,
-                               anchor: TextAnchor,
-                               x: f64,
-                               baseline: f64,
-                               max_width: f64,
-                               max_height: f64,
-                               text: String|
-         -> bool {
-            if !text_fits_box(
-                DATA_LABEL_FONT_SIZE,
-                TEXT_LINE_HEIGHT_FACTOR,
-                max_width,
-                max_height,
-                &text,
-            ) {
-                return false;
-            }
-            // Label-role ink at the chrome opacity — NEVER the series colour: a
-            // value is a reading of the mark, not a second copy of its identity.
-            shapes.push(Shape::Label {
-                x: r2(x),
-                y: r2(baseline),
-                text: TextSource::Literal(text),
-                style: text_style(
-                    Some(LABEL_OPACITY),
-                    anchor,
-                    DATA_LABEL_FONT_SIZE,
-                    Emphasis::Normal,
-                ),
-            });
-            true
-        };
-
-        // A value at a bar's cap, centred on `cx`. `pitch` is the distance to the
-        // NEXT label's centre — the neighbouring bar's slot — so the budget is what
-        // separates two labels rather than what fits one bar: a label may
-        // legitimately be wider than the bar it caps, and may not be wider than the
-        // room beside it.
-        let push_cap_label = |shapes: &mut Vec<Shape>, cx: f64, pitch: f64, v: f64| {
-            let cap_y = y_scale(v);
-            let max_width = (pitch - 2.0 * DATA_LABEL_PADDING).max(0.0);
-            if v < 0.0 {
-                push_data_label(
-                    shapes,
-                    TextAnchor::Middle,
-                    cx,
-                    cap_y + DATA_LABEL_OFFSET_Y + DATA_LABEL_FONT_SIZE,
-                    max_width,
-                    plot_y1 - cap_y - DATA_LABEL_OFFSET_Y - DATA_LABEL_PADDING,
-                    y_tick_text(v),
-                );
-            } else {
-                push_data_label(
-                    shapes,
-                    TextAnchor::Middle,
-                    cx,
-                    cap_y - DATA_LABEL_OFFSET_Y,
-                    max_width,
-                    cap_y - plot_y0 - DATA_LABEL_OFFSET_Y - DATA_LABEL_PADDING,
-                    y_tick_text(v),
-                );
-            }
-        };
-
-        match kind {
-            ChartKind::Bar if stacked => {
-                // The TOTAL at the stack cap, once per category.
-                let bar_group_w = band_w * 0.7;
-                let bw = r2((bar_group_w * 0.9).min(BAR_MAX_THICKNESS));
-                for i in 0..n {
-                    let bx = r2(slot_origin_x(i) + (band_w - bw) / 2.0);
-                    push_cap_label(&mut shapes, bx + bw / 2.0, band_w, cums_for(i)[m]);
-                }
-            }
-            ChartKind::Bar => {
-                let bar_group_w = band_w * 0.7;
-                let sub_w = if m > 0 {
-                    bar_group_w / m as f64
-                } else {
-                    bar_group_w
-                };
-                let bw = r2((sub_w * 0.9).min(BAR_MAX_THICKNESS));
-                for (j, values) in series.iter().enumerate() {
-                    for (i, &v) in values.iter().enumerate() {
-                        let slot_x =
-                            slot_origin_x(i) + (band_w - bar_group_w) / 2.0 + j as f64 * sub_w;
-                        let bx = r2(slot_x + (sub_w - bw) / 2.0);
-                        push_cap_label(&mut shapes, bx + bw / 2.0, sub_w, v);
-                    }
-                }
-            }
-            ChartKind::Line | ChartKind::Area if n > 0 => {
-                // The series-endpoint labels, in series order. Two gates, the second
-                // the vertical analogue of the cap labels' pitch: every endpoint
-                // label shares one x, so the thing they collide with is each other.
-                // A label is admitted only when its line clears every
-                // ALREADY-ADMITTED one — series order decides who yields, which
-                // makes the outcome deterministic and identical on every host.
-                //
-                // A stacked area's labelled value is the CUMULATIVE boundary,
-                // because that is the edge that was drawn; the series' own datum is
-                // nowhere on the picture.
-                let last_cums = cums_for(n - 1);
-                let label_x = x_centre(n - 1) + DATA_LABEL_END_OFFSET_X;
-                // The budget runs to the PLOT's right edge, not the canvas's: beyond
-                // it lies the legend column, and running into it is the collision
-                // the gate refuses.
-                let max_width = (plot_x1 - label_x - DATA_LABEL_PADDING).max(0.0);
-                let stacked_area = stacked && kind == ChartKind::Area;
-                let mut admitted: Vec<f64> = Vec::new();
-                for j in 0..m {
-                    let v = if stacked_area {
-                        last_cums[j + 1]
-                    } else {
-                        series[j][n - 1]
-                    };
-                    let baseline = y_scale(v) - DATA_LABEL_END_NUDGE_Y;
-                    if !admitted
-                        .iter()
-                        .all(|b| (b - baseline).abs() >= data_label_line + DATA_LABEL_PADDING)
-                    {
-                        continue;
-                    }
-                    if push_data_label(
-                        &mut shapes,
-                        TextAnchor::Start,
-                        label_x,
-                        baseline,
-                        max_width,
-                        baseline - plot_y0 - DATA_LABEL_PADDING,
-                        y_tick_text(v),
-                    ) {
-                        admitted.push(baseline);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // ── Annotation MARKS (Phase 1490/1491 — §4l rung 3) ──────────────────────
-    //
-    // In FRONT of the series. A threshold drawn under the bars it measures is a
-    // threshold the reader cannot check the bars against, and a shock drawn under
-    // the line it explains is a shock the reader cannot line the data up against.
-    // The labels are rung 4 and are emitted last, below.
-    for (i, (v, _)) in reference_lines.iter().enumerate() {
-        let y = y_scale(*v);
-        // Phase 642 identity: `annotation|<case>|<n>`, with `<n>` the
-        // document-order index within this case. NOT the value itself — a float has
-        // no canonical string form the wire defines, and an ordinal is unique by
-        // construction and moved by no data change.
-        let mut style = style_stroke_ink(REFERENCE_OPACITY, REFERENCE_STROKE_WIDTH);
-        style.mark_id = Some(format!("annotation|reference|{i}"));
-        shapes.push(Shape::Line {
-            x1: r2(plot_x0),
-            y1: y,
-            x2: r2(plot_x1),
-            y2: y,
-            style,
-        });
-    }
-
     // The x an event marker's line stands at (Phase 1491). PHASE 903'S SPLIT,
     // applied to an address rather than to a datum: a BAND axis has no positions,
     // only extents, so the marker sits at the band's CENTRE — the same place the
@@ -3818,25 +3623,10 @@ pub fn lower_chart_with(
         })
         .collect();
 
-    for (i, x) in event_marker_xs.iter().enumerate() {
-        let mut style = style_stroke_ink(EVENT_OPACITY, EVENT_STROKE_WIDTH);
-        style.mark_id = Some(format!("annotation|event|{i}"));
-        shapes.push(Shape::Line {
-            x1: *x,
-            y1: r2(plot_y0),
-            x2: *x,
-            y2: r2(plot_y1),
-            style,
-        });
-    }
-
-    // ── Legend (Phase 880) — the shared emitter, in the slot it always had ──
-    push_legend(&mut shapes);
-
-    push_title(&mut shapes);
-    push_subtitle(&mut shapes);
-
     // ── Annotation LABELS (Phase 1490 — §4l rung 4) ──────────────────────────
+    //
+    // Computed HERE, before the data labels, so a data label can yield to them
+    // (Phase 3194); emitted at the end of the drawing, where they always were.
     //
     // Every annotation label LAST, above all marks. Last literally, and not merely
     // after the series: the label is the only part of an annotation that carries
@@ -3858,12 +3648,17 @@ pub fn lower_chart_with(
     // not known here and measuring text that is not the text drawn is silently
     // wrong. A suppressed label never suppresses its annotation: the line still
     // draws.
-    let push_annotation_label = |shapes: &mut Vec<Shape>,
-                                 x: f64,
-                                 baseline: f64,
-                                 max_width: f64,
-                                 max_height: f64,
-                                 t: &TextSource| {
+    let mut annotation_label_shapes: Vec<Shape> = Vec::new();
+    // `(x0, y0, x1, y1)` of every admitted annotation label (Phase 3194): its
+    // measured width, or for a non-`Literal` arm (text unknown here) the whole
+    // budget it was admitted against; one line above its baseline.
+    let mut annotation_label_boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut push_annotation_label = |shapes: &mut Vec<Shape>,
+                                     x: f64,
+                                     baseline: f64,
+                                     max_width: f64,
+                                     max_height: f64,
+                                     t: &TextSource| {
         let fits = match t {
             TextSource::Literal(s) => text_fits_box(
                 ANNOTATION_LABEL_FONT_SIZE,
@@ -3875,9 +3670,21 @@ pub fn lower_chart_with(
             _ => true,
         };
         if fits {
+            let lx = r2(x);
+            let lb = r2(baseline);
+            let w = match t {
+                TextSource::Literal(s) => text_width(ANNOTATION_LABEL_FONT_SIZE, s),
+                _ => max_width,
+            };
+            annotation_label_boxes.push((
+                lx,
+                lb - text_line_height(ANNOTATION_LABEL_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR),
+                lx + w,
+                lb,
+            ));
             shapes.push(Shape::Label {
-                x: r2(x),
-                y: r2(baseline),
+                x: lx,
+                y: lb,
                 text: t.clone(),
                 style: text_style(
                     Some(LABEL_OPACITY),
@@ -3894,7 +3701,7 @@ pub fn lower_chart_with(
             let baseline = y_scale(*v) - ANNOTATION_LABEL_NUDGE_Y;
             let x = plot_x0 + ANNOTATION_LABEL_OFFSET_X;
             push_annotation_label(
-                &mut shapes,
+                &mut annotation_label_shapes,
                 x,
                 baseline,
                 // The width budget runs to the PLOT's right edge: beyond it lies
@@ -3946,7 +3753,7 @@ pub fn lower_chart_with(
             let x = event_marker_xs[i] + ANNOTATION_LABEL_OFFSET_X;
             let baseline = plot_y0 + ANNOTATION_LABEL_FONT_SIZE + ANNOTATION_LABEL_NUDGE_Y;
             push_annotation_label(
-                &mut shapes,
+                &mut annotation_label_shapes,
                 x,
                 baseline,
                 (event_label_right[i] - x - ANNOTATION_LABEL_PADDING).max(0.0),
@@ -3973,7 +3780,7 @@ pub fn lower_chart_with(
             let x = bx0 + ANNOTATION_LABEL_OFFSET_X;
             let baseline = by0 + ANNOTATION_LABEL_FONT_SIZE + ANNOTATION_LABEL_NUDGE_Y;
             push_annotation_label(
-                &mut shapes,
+                &mut annotation_label_shapes,
                 x,
                 baseline,
                 // BOTH BUDGETS ARE THE BAND'S OWN, not the plot's, and that is what
@@ -3987,6 +3794,314 @@ pub fn lower_chart_with(
             );
         }
     }
+
+    // ── Data labels (Phase 881) — the values, written selectively ────────────
+    //
+    // Two states and no third: `Off` (the default, and what an absent field means)
+    // and `Ends`. There is deliberately NO all-points mode — a number on every
+    // interior point is the clutter this vocabulary exists to prevent, so the API
+    // cannot express it. `Ends` names the placements that read on their own:
+    //
+    //   * BARS label the CAP — above a positive cap, below a negative one, the two
+    //     exact mirrors about the cap.
+    //   * A GROUPED bar labels every bar. A STACKED bar labels the TOTAL at the
+    //     stack cap and nothing else: an interior segment's value is unreadable
+    //     against the segment above it, and the legend plus the hover readout
+    //     already serve it.
+    //   * LINES and AREA EDGES label the LAST point of each series, right of the
+    //     endpoint and nudged up off the line.
+    //   * SCATTER gets nothing in v1 (recorded decision): a scatter's x IS a value
+    //     axis, so its last ROW carries no meaning its first does not, and
+    //     labelling by row order would present an accident of the feed as a
+    //     reading of the chart.
+    //   * PIE is unchanged — its legend already carries `name (NN%)`.
+    //
+    // Every value goes through `y_tick_text`, so a label and a tick agree by
+    // construction. NO LABEL EVER MOVES A MARGIN: the plot rectangle is decided
+    // long before this point, so a label either fits the room the picture already
+    // has or it is SUPPRESSED — never clipped, never overlapped, never relocated
+    // inside the bar.
+    //
+    // Phase 3194 (D82) — the rooms a label is measured against:
+    //   1. THE TOP BAND. Above a positive cap and above an end label the room runs
+    //      to the CEILING: the lowest bottom edge of what the frame draws above
+    //      the plot (title, subtitle, a top legend row, the display-unit slot; a
+    //      text's bottom edge is its baseline), capped at the plot's top edge,
+    //      plus the padding. The room below a negative cap is unchanged.
+    //   2. THE END LABEL'S SIDE, one decision per chart.
+    //   3. ONE WIDTH DECISION for a grouped bar's caps.
+    // And a data label never overlaps an annotation label: one whose box, grown
+    // by the padding, meets an admitted annotation label's box is suppressed.
+    if titles.data_labels.unwrap_or(ChartDataLabels::Off) == ChartDataLabels::Ends {
+        let data_label_line = text_line_height(DATA_LABEL_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR);
+
+        let mut top_band_edges: Vec<f64> = Vec::new();
+        if title.is_some() {
+            top_band_edges.push(22.0);
+        }
+        if titles.subtitle.is_some() {
+            top_band_edges.push(SUBTITLE_BASELINE_Y);
+        }
+        if legend_pos == ChartLegendPosition::Top {
+            top_band_edges.push(
+                (LEGEND_SWATCH_Y + subtitle_band + LEGEND_SWATCH_SIZE)
+                    .max(LEGEND_LABEL_BASELINE_Y + subtitle_band),
+            );
+        }
+        if !y_display_unit.label.is_empty() && titles.subtitle.is_none() {
+            top_band_edges.push(plot_y0 - 12.0);
+        }
+        let top_band_bottom = top_band_edges.iter().fold(0.0f64, |acc, e| acc.max(*e));
+        let ceiling = r2(top_band_bottom.min(plot_y0) + DATA_LABEL_PADDING);
+
+        // Whether a label's box, grown by the padding, meets an annotation label's.
+        let meets_annotation = |anchor: TextAnchor, x: f64, baseline: f64, text: &str| -> bool {
+            let w = text_width(DATA_LABEL_FONT_SIZE, text);
+            let x0 = match anchor {
+                TextAnchor::Middle => x - w / 2.0,
+                TextAnchor::End => x - w,
+                _ => x,
+            };
+            let pad = DATA_LABEL_PADDING;
+            let (bx0, bx1) = (x0 - pad, x0 + w + pad);
+            let (by0, by1) = (baseline - data_label_line - pad, baseline + pad);
+            annotation_label_boxes
+                .iter()
+                .any(|&(ax0, ay0, ax1, ay1)| bx0 < ax1 && ax0 < bx1 && by0 < ay1 && ay0 < by1)
+        };
+
+        // The single fit gate: `text_fits_box` against the room the placement
+        // actually has, and no annotation label met. Returns whether the label was
+        // admitted, which the endpoint arm needs so a suppressed label does not
+        // claim a separation slot.
+        let push_data_label = |shapes: &mut Vec<Shape>,
+                               anchor: TextAnchor,
+                               x: f64,
+                               baseline: f64,
+                               max_width: f64,
+                               max_height: f64,
+                               text: String|
+         -> bool {
+            let lx = r2(x);
+            let lb = r2(baseline);
+            if !text_fits_box(
+                DATA_LABEL_FONT_SIZE,
+                TEXT_LINE_HEIGHT_FACTOR,
+                max_width,
+                max_height,
+                &text,
+            ) || meets_annotation(anchor, lx, lb, &text)
+            {
+                return false;
+            }
+            // Label-role ink at the chrome opacity — NEVER the series colour: a
+            // value is a reading of the mark, not a second copy of its identity.
+            shapes.push(Shape::Label {
+                x: lx,
+                y: lb,
+                text: TextSource::Literal(text),
+                style: text_style(
+                    Some(LABEL_OPACITY),
+                    anchor,
+                    DATA_LABEL_FONT_SIZE,
+                    Emphasis::Normal,
+                ),
+            });
+            true
+        };
+
+        // A value at a bar's cap, centred on `cx`. `pitch` is the distance to the
+        // NEXT label's centre — the neighbouring bar's slot — so the budget is what
+        // separates two labels rather than what fits one bar: a label may
+        // legitimately be wider than the bar it caps, and may not be wider than the
+        // room beside it.
+        let push_cap_label = |shapes: &mut Vec<Shape>, cx: f64, pitch: f64, v: f64| {
+            let cap_y = y_scale(v);
+            let max_width = (pitch - 2.0 * DATA_LABEL_PADDING).max(0.0);
+            if v < 0.0 {
+                push_data_label(
+                    shapes,
+                    TextAnchor::Middle,
+                    cx,
+                    cap_y + DATA_LABEL_OFFSET_Y + DATA_LABEL_FONT_SIZE,
+                    max_width,
+                    plot_y1 - cap_y - DATA_LABEL_OFFSET_Y - DATA_LABEL_PADDING,
+                    y_tick_text(v),
+                );
+            } else {
+                push_data_label(
+                    shapes,
+                    TextAnchor::Middle,
+                    cx,
+                    cap_y - DATA_LABEL_OFFSET_Y,
+                    max_width,
+                    cap_y - DATA_LABEL_OFFSET_Y - ceiling,
+                    y_tick_text(v),
+                );
+            }
+        };
+
+        match kind {
+            ChartKind::Bar if stacked => {
+                // The TOTAL at the stack cap, once per category.
+                let bar_group_w = band_w * 0.7;
+                let bw = r2((bar_group_w * 0.9).min(BAR_MAX_THICKNESS));
+                for i in 0..n {
+                    let bx = r2(slot_origin_x(i) + (band_w - bw) / 2.0);
+                    push_cap_label(&mut shapes, bx + bw / 2.0, band_w, cums_for(i)[m]);
+                }
+            }
+            ChartKind::Bar => {
+                let bar_group_w = band_w * 0.7;
+                let sub_w = if m > 0 {
+                    bar_group_w / m as f64
+                } else {
+                    bar_group_w
+                };
+                let bw = r2((sub_w * 0.9).min(BAR_MAX_THICKNESS));
+                // Rule 3 — ONE WIDTH DECISION for the grouped caps, on the widest
+                // label of the chart against the slot pitch: every cap label passes
+                // the width test, or none is drawn. The height test stays per label.
+                let widest = series.iter().flatten().fold(0.0f64, |acc, &v| {
+                    acc.max(text_width(DATA_LABEL_FONT_SIZE, &y_tick_text(v)))
+                });
+                if widest <= (sub_w - 2.0 * DATA_LABEL_PADDING).max(0.0) {
+                    for (j, values) in series.iter().enumerate() {
+                        for (i, &v) in values.iter().enumerate() {
+                            let slot_x =
+                                slot_origin_x(i) + (band_w - bar_group_w) / 2.0 + j as f64 * sub_w;
+                            let bx = r2(slot_x + (sub_w - bw) / 2.0);
+                            push_cap_label(&mut shapes, bx + bw / 2.0, sub_w, v);
+                        }
+                    }
+                }
+            }
+            ChartKind::Line | ChartKind::Area if n > 0 => {
+                // The series-endpoint labels, in series order. Two gates, the second
+                // the vertical analogue of the cap labels' pitch: every endpoint
+                // label shares one x, so the thing they collide with is each other.
+                // A label is admitted only when its line clears every
+                // ALREADY-ADMITTED one — series order decides who yields, which
+                // makes the outcome deterministic and identical on every host.
+                //
+                // A stacked area's labelled value is the CUMULATIVE boundary,
+                // because that is the edge that was drawn; the series' own datum is
+                // nowhere on the picture.
+                let last_cums = cums_for(n - 1);
+                let px = x_centre(n - 1);
+                let stacked_area = stacked && kind == ChartKind::Area;
+                let values: Vec<f64> = (0..m)
+                    .map(|j| {
+                        if stacked_area {
+                            last_cums[j + 1]
+                        } else {
+                            series[j][n - 1]
+                        }
+                    })
+                    .collect();
+                let admit_in_order = |admit: &mut dyn FnMut(f64, String) -> bool| {
+                    let mut admitted: Vec<f64> = Vec::new();
+                    for &v in &values {
+                        let baseline = y_scale(v) - DATA_LABEL_END_NUDGE_Y;
+                        if admitted
+                            .iter()
+                            .all(|b| (b - baseline).abs() >= data_label_line + DATA_LABEL_PADDING)
+                            && admit(baseline, y_tick_text(v))
+                        {
+                            admitted.push(baseline);
+                        }
+                    }
+                };
+                // Rule 2 — THE SIDE, one decision per chart, on the widest label
+                // the vertical gates (separation, the height to the ceiling) admit:
+                // right of the last point where it fits, as before, else every
+                // label LEFT of it, end-anchored, the mirror of the right-hand
+                // placement. On a date axis the last point IS the plot's right
+                // edge, so nothing fits to its right.
+                let mut widest = 0.0f64;
+                admit_in_order(&mut |baseline, text| {
+                    if data_label_line <= baseline - ceiling {
+                        widest = widest.max(text_width(DATA_LABEL_FONT_SIZE, &text));
+                        true
+                    } else {
+                        false
+                    }
+                });
+                // The budget on the right runs to the PLOT's right edge, not the
+                // canvas's: beyond it lies the legend column, and running into it
+                // is the collision the gate refuses. On the left it runs to the
+                // plot's left edge.
+                let right_x = px + DATA_LABEL_END_OFFSET_X;
+                let right_room = (plot_x1 - right_x - DATA_LABEL_PADDING).max(0.0);
+                let (anchor, label_x, max_width) = if widest <= right_room {
+                    (TextAnchor::Start, right_x, right_room)
+                } else {
+                    let left_x = px - DATA_LABEL_END_OFFSET_X;
+                    (
+                        TextAnchor::End,
+                        left_x,
+                        (left_x - plot_x0 - DATA_LABEL_PADDING).max(0.0),
+                    )
+                };
+                admit_in_order(&mut |baseline, text| {
+                    push_data_label(
+                        &mut shapes,
+                        anchor,
+                        label_x,
+                        baseline,
+                        max_width,
+                        baseline - ceiling,
+                        text,
+                    )
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // ── Annotation MARKS (Phase 1490/1491 — §4l rung 3) ──────────────────────
+    //
+    // In FRONT of the series. A threshold drawn under the bars it measures is a
+    // threshold the reader cannot check the bars against, and a shock drawn under
+    // the line it explains is a shock the reader cannot line the data up against.
+    // The labels are rung 4 and are emitted last, below.
+    for (i, (v, _)) in reference_lines.iter().enumerate() {
+        let y = y_scale(*v);
+        // Phase 642 identity: `annotation|<case>|<n>`, with `<n>` the
+        // document-order index within this case. NOT the value itself — a float has
+        // no canonical string form the wire defines, and an ordinal is unique by
+        // construction and moved by no data change.
+        let mut style = style_stroke_ink(REFERENCE_OPACITY, REFERENCE_STROKE_WIDTH);
+        style.mark_id = Some(format!("annotation|reference|{i}"));
+        shapes.push(Shape::Line {
+            x1: r2(plot_x0),
+            y1: y,
+            x2: r2(plot_x1),
+            y2: y,
+            style,
+        });
+    }
+
+    for (i, x) in event_marker_xs.iter().enumerate() {
+        let mut style = style_stroke_ink(EVENT_OPACITY, EVENT_STROKE_WIDTH);
+        style.mark_id = Some(format!("annotation|event|{i}"));
+        shapes.push(Shape::Line {
+            x1: *x,
+            y1: r2(plot_y0),
+            x2: *x,
+            y2: r2(plot_y1),
+            style,
+        });
+    }
+
+    // ── Legend (Phase 880) — the shared emitter, in the slot it always had ──
+    push_legend(&mut shapes);
+
+    push_title(&mut shapes);
+    push_subtitle(&mut shapes);
+
+    // ── Annotation LABELS (Phase 1490 — §4l rung 4) — computed above, drawn LAST ──
+    shapes.extend(annotation_label_shapes);
 
     DrawingSpec {
         view_box: ViewBox {
