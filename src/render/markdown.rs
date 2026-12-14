@@ -854,7 +854,6 @@ fn tokenize_depth(ctx: Ctx<'_>, text: &[char], depth: usize) -> Vec<Tok> {
                     i += 1;
                 }
                 Some(close) => {
-                    let label_text: String = text[open + 1..close].iter().collect();
                     let mut resolved: Option<(String, Option<String>, usize)> = None;
                     if close + 1 < n && text[close + 1] == '(' {
                         resolved = idx.scan_inline_destination(close + 2);
@@ -884,7 +883,7 @@ fn tokenize_depth(ctx: Ctx<'_>, text: &[char], depth: usize) -> Vec<Tok> {
                         }
                         Some((url, title, next)) => {
                             flush!();
-                            let label_chars: Vec<char> = label_text.chars().collect();
+                            let label_chars: Vec<char> = text[open + 1..close].to_vec();
                             let citation = if is_image {
                                 None
                             } else {

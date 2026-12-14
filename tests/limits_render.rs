@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::limits::MAX_NODE_DEPTH;
@@ -76,6 +76,43 @@ fn make_shape_chain(levels: usize) -> Shape {
     cur
 }
 
+/// How many times slower than a plain paragraph of the same length an
+/// adversarial input may render. Linear constant factors measured across the
+/// corpus stay under 10; a quadratic blowup at corpus sizes is in the hundreds.
+const MAX_SLOWDOWN_VS_LINEAR: f64 = 25.0;
+
+/// Absolute allowance below which a timing is noise, not evidence.
+const TIMING_FLOOR: Duration = Duration::from_millis(50);
+
+fn render_time(src: &str) -> Duration {
+    let start = Instant::now();
+    std::hint::black_box(to_html(src));
+    start.elapsed()
+}
+
+/// The fastest of three runs: load only ever adds time, so the minimum is the
+/// least disturbed reading.
+fn min_render_time(src: &str) -> Duration {
+    (0..3)
+        .map(|_| render_time(src))
+        .min()
+        .expect("at least one run")
+}
+
+/// Asserts `src` renders in time linear in its length: compared against a plain
+/// paragraph of the same character count timed in the same place, so a busy
+/// machine slows both sides alike and only a superlinear blowup fails.
+fn assert_renders_near_linearly(label: &str, src: &str) {
+    let baseline: String = "a ".repeat(src.chars().count().div_ceil(2));
+    let base = min_render_time(&baseline);
+    let adv = min_render_time(src);
+    let bound = base.mul_f64(MAX_SLOWDOWN_VS_LINEAR) + TIMING_FLOOR;
+    assert!(
+        adv <= bound,
+        "markdown case {label} took {adv:?}, over {bound:?} ({MAX_SLOWDOWN_VS_LINEAR}x a linear baseline of {base:?} plus {TIMING_FLOOR:?})"
+    );
+}
+
 #[test]
 fn render_node_caps_in_memory_depth_past_max_node_depth() {
     let at_max = make_in_memory_chain(MAX_NODE_DEPTH);
@@ -129,20 +166,42 @@ fn shape_group_render_caps_svg_depth() {
     assert!(html.contains(r#"data-fuaran-drawing-depth="exceeded""#));
 }
 
-#[test]
-fn markdown_deep_nesting_renders_iteratively_and_linearly() {
+fn deep_nested_emphasis(levels: usize) -> String {
     let mut md = String::new();
-    for _ in 0..15_000 {
+    for _ in 0..levels {
         md.push_str("*x ");
     }
     md.push_str("core");
-    for _ in 0..15_000 {
+    for _ in 0..levels {
         md.push_str(" y*");
     }
-    let start = Instant::now();
-    let html = to_html(&md);
-    assert!(start.elapsed().as_secs_f64() < 2.0);
+    md
+}
+
+/// Linear growth renders 4x the input in about 4x the time; quadratic in 16x.
+const MAX_GROWTH_FOR_4X_INPUT: f64 = 9.0;
+
+#[test]
+fn markdown_deep_nesting_renders_iteratively_and_linearly() {
+    let small = deep_nested_emphasis(3_750);
+    let large = deep_nested_emphasis(15_000);
+    let html = to_html(&large);
     assert!(html.contains("core"));
+    assert_renders_near_linearly("deep-nesting", &large);
+
+    // The same-length baseline cannot see a blowup that slows every input alike,
+    // so the growth of this input with its size is checked as well. Sizes are
+    // timed alternately so a busy machine slows both alike.
+    let (mut t_small, mut t_large) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        t_small = t_small.min(render_time(&small));
+        t_large = t_large.min(render_time(&large));
+    }
+    let bound = t_small.mul_f64(MAX_GROWTH_FOR_4X_INPUT) + TIMING_FLOOR;
+    assert!(
+        t_large <= bound,
+        "4x the nesting took {t_large:?} against {t_small:?}, over {bound:?}: superlinear growth"
+    );
 }
 
 #[test]
@@ -168,13 +227,8 @@ fn limits_corpus_manifest_vectors_pass() {
             for c in cases {
                 let cid = str_field(c, "id").expect("case id");
                 let src = str_field(c, "source").expect("case source");
-                let start = Instant::now();
                 let html = to_html(&src);
-                assert!(
-                    start.elapsed().as_secs_f64() < 2.0,
-                    "markdown case {cid} took {:?}",
-                    start.elapsed()
-                );
+                assert_renders_near_linearly(&cid, &src);
                 if let Some(needle) = str_field(c, "mustContain") {
                     assert!(
                         html.contains(&needle),
