@@ -51,11 +51,21 @@
 //! | `FUARAN197` | Error | two or more handle axes share a `stateKey` (including `xStateKey == yStateKey`) or collide with `Drawing.manipulation` on the same drawing (Phase 3077) |
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
 //! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
+//! | `FUARAN200` | Error | `Embed` violates `src XOR srcDoc` (both set or both absent) (Phase 3179 / D80) |
+//! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
+//! | `FUARAN202` | Error | `Embed.srcDoc` contains unsafe active HTML (`<script`, `on*=`, `javascript:`/`vbscript:`) (Phase 3179 / D80) |
+//! | `FUARAN203` | Error | `Box.themeScope` key does not match `^--fuaran-[a-z0-9-]+$` or value fails CSS custom-property safety (Phase 3179 / D80) |
+//! | `FUARAN204` | Error | `Box.keyBindings` declares duplicate `BoxKey` bindings (Phase 3180 / D81) |
+//! | `FUARAN205` | Error | `FormFieldKind.Slider` declares non-finite `min`/`max`, `min >= max`, or non-finite/non-positive `step` (Phase 3180 / D81) |
+//! | `FUARAN206` | Warning | `FormFieldKind.Slider` `Static` numeric literal falls outside `[min, max]` (Phase 3180 / D81) |
 
 use std::collections::HashSet;
 
 use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
+use crate::render::sanitize::{
+    find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
+};
 use crate::wire::{
     Action, Binding, BoxRole, FormFieldKind, FragmentArg, MediaKind, Node, NodeKind, StaticValue,
     SwitchCondition, TextSource, TreeOp, encode_node,
@@ -506,6 +516,54 @@ impl Walker {
                 if let Some(heading) = &s.heading {
                     self.check_text(id, heading);
                 }
+                if let Some(scope) = &s.theme_scope {
+                    let mut entries: Vec<(&str, &str)> = scope
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    entries.sort_by(|(a, _), (b, _)| ordinal_cmp(a, b));
+                    for (key, value) in entries {
+                        if !is_fuaran_custom_property_name(key) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN203",
+                                id,
+                                format!(
+                                    "Box '{id}' themeScope key '{key}' must match '^--fuaran-[a-z0-9-]+$' — container theme overrides are restricted to Fuaran custom properties (Phase 3179)."
+                                ),
+                            );
+                        } else if !is_safe_theme_scope_value(value) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN203",
+                                id,
+                                format!(
+                                    "Box '{id}' themeScope value for '{key}' is empty or contains unsafe CSS syntax (Phase 3179)."
+                                ),
+                            );
+                        }
+                    }
+                }
+                if !s.key_bindings.is_empty() {
+                    let mut seen_keys: Vec<(&str, usize)> =
+                        Vec::with_capacity(s.key_bindings.len());
+                    for (i, kb) in s.key_bindings.iter().enumerate() {
+                        let k = kb.key.as_str();
+                        if let Some((_, first)) = seen_keys.iter().find(|(prev, _)| *prev == k) {
+                            self.push(
+                                Severity::Error,
+                                "FUARAN204",
+                                id,
+                                format!(
+                                    "Box '{id}' keyBindings[{i}] duplicates BoxKey '{k}' already bound at keyBindings[{first}] (Phase 3180)."
+                                ),
+                            );
+                        } else {
+                            seen_keys.push((k, i));
+                        }
+                        self.check_action(id, &kb.action);
+                    }
+                }
             }
             NodeKind::SummaryList(s) => {
                 if let Some(heading) = &s.heading {
@@ -526,8 +584,50 @@ impl Walker {
             // this host has not ported, and it is covered by the declared
             // abstention default in `validator-coverage.json` rather than
             // silently by this arm.
-            NodeKind::Embed(_)
-            | NodeKind::Tree(_)
+            NodeKind::Embed(s) => {
+                match (&s.src, &s.src_doc) {
+                    (Some(_), Some(_)) => self.push(
+                        Severity::Error,
+                        "FUARAN200",
+                        id,
+                        format!(
+                            "Embed '{id}' sets both src and srcDoc — specify exactly one of src (external URL binding) or srcDoc (sandboxed inline HTML) (Phase 3179)."
+                        ),
+                    ),
+                    (None, None) => self.push(
+                        Severity::Error,
+                        "FUARAN200",
+                        id,
+                        format!(
+                            "Embed '{id}' omits both src and srcDoc — specify exactly one of src (external URL binding) or srcDoc (sandboxed inline HTML) (Phase 3179)."
+                        ),
+                    ),
+                    _ => {}
+                }
+                if let Some(doc) = &s.src_doc {
+                    if !s.permissions.is_empty() {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN201",
+                            id,
+                            format!(
+                                "Embed '{id}' declares permissions alongside inline srcDoc — inline document embeds are unconditionally locked down to sandbox=\"\" with no allow grants (Phase 3179)."
+                            ),
+                        );
+                    }
+                    if let Some(reason) = find_src_doc_unsafe_reason(doc) {
+                        self.push(
+                            Severity::Error,
+                            "FUARAN202",
+                            id,
+                            format!(
+                                "Embed '{id}' inline srcDoc contains unsafe active HTML ({reason}) (Phase 3179)."
+                            ),
+                        );
+                    }
+                }
+            }
+            NodeKind::Tree(_)
             | NodeKind::SplitPanel(_)
             | NodeKind::ScrollArea(_)
             | NodeKind::Skeleton(_)
@@ -626,6 +726,77 @@ impl Walker {
                     self.check_writable(id, "value", value);
                 }
                 self.check_binding(id, value);
+            }
+            FormFieldKind::Slider {
+                min,
+                max,
+                step,
+                value,
+                on_change,
+                ..
+            } => {
+                if on_change.is_none() {
+                    self.check_writable(id, "value", value);
+                }
+                self.check_binding(id, value);
+                let min_ok = min.is_finite();
+                let max_ok = max.is_finite();
+                if !min_ok {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!("Slider on '{id}' declares non-finite min bound (Phase 3180)."),
+                    );
+                }
+                if !max_ok {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!("Slider on '{id}' declares non-finite max bound (Phase 3180)."),
+                    );
+                }
+                if min_ok && max_ok && min >= max {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!(
+                            "Slider on '{id}' requires min ({min}) < max ({max}) (Phase 3180)."
+                        ),
+                    );
+                }
+                if let Some(st) = step
+                    && (!st.is_finite() || *st <= 0.0)
+                {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN205",
+                        id,
+                        format!(
+                            "Slider on '{id}' requires finite strictly-positive step (> 0) (Phase 3180)."
+                        ),
+                    );
+                }
+                if min_ok
+                    && max_ok
+                    && min < max
+                    && let Binding::Static {
+                        value: StaticValue::Ast(JVal::Num(v)),
+                    } = value
+                    && v.is_finite()
+                    && (*v < *min || *v > *max)
+                {
+                    self.push(
+                        Severity::Warning,
+                        "FUARAN206",
+                        id,
+                        format!(
+                            "Slider on '{id}' static value {v} is outside [{min}, {max}] (Phase 3180)."
+                        ),
+                    );
+                }
             }
             // Phase 1121 — `suggestions` is OPTIONAL (the difference from
             // `Combobox.options`), so it is checked only when present.

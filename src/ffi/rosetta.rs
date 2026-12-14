@@ -95,6 +95,8 @@ fn flex_box(
             role,
             keep_together: false,
             break_before: false,
+            theme_scope: None,
+            key_bindings: Vec::new(),
         }),
         state: empty_state(),
         style: SemanticStyle::default(),

@@ -263,7 +263,8 @@ fn field_value(kind: &FormFieldKind) -> &Binding {
         | FormFieldKind::Tokens { value, .. }
         | FormFieldKind::Rating { value, .. }
         | FormFieldKind::Color { value, .. }
-        | FormFieldKind::Curve { value, .. } => value,
+        | FormFieldKind::Curve { value, .. }
+        | FormFieldKind::Slider { value, .. } => value,
     }
 }
 

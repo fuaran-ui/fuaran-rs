@@ -417,6 +417,7 @@ const VALUE_OMITTED_CONTROLS: &[(&str, &str)] = &[
         "SegmentedChoice",
         r#"{"$type":"SegmentedChoice","options":{"$type":"Static","value":[{"label":"A","value":"a"}]}}"#,
     ),
+    ("Slider", r#"{"$type":"Slider","max":100,"min":0}"#),
     ("Text", r#"{"$type":"Text"}"#),
     ("TextArea", r#"{"$type":"TextArea","rows":3}"#),
     ("Toggle", r#"{"$type":"Toggle"}"#),

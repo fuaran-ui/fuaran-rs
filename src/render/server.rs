@@ -39,8 +39,8 @@ use crate::wire::{
     GridSpec, ImageAspect, ImageFit, ImageLoading, ImageVariant, MapSpec, MathDisplay, MediaKind,
     ModalSpec, ModalityKind, Node, NodeKind, Orientation, ScrollAreaSpec, ScrollOrientation,
     SelectOption, SelectSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue,
-    SwitchCondition, TabsSpec, TextDirection, TextSource, ToneVariant, TrackKind, TreeItem,
-    TreeSpec, encode_node,
+    SwitchCondition, TabsSpec, TextDirection, TextFormat, TextSource, ToneVariant, TrackKind,
+    TreeItem, TreeSpec, encode_node,
 };
 use crate::wire::{CurveMethod, RangePair};
 
@@ -63,7 +63,8 @@ use super::egress::{
 use super::html::{Attr, AttrVal, el, entity_encode, escape_attr, escape_text, text_el, void_el};
 use super::markdown::{Citation, to_html_cited as markdown_to_html_cited};
 use super::sanitize::{
-    CSS_REFUSAL_ATTRIBUTE, is_safe_css_value, sanitize_link_anchor, sanitize_paint_value,
+    CSS_REFUSAL_ATTRIBUTE, is_safe_css_value, sanitize_embed_src_doc, sanitize_link_anchor,
+    sanitize_paint_value, sanitize_theme_scope,
 };
 
 fn s(v: impl Into<String>) -> AttrVal {
@@ -1350,18 +1351,6 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
         // Phase 1111 - WIRE_FORMAT.md 3.6.8. Four render obligations, none of
         // which the bytes can carry.
         NodeKind::Embed(spec) => {
-            // Obligation 4 (and 19.1 rule 4): a REFUSED source omits the
-            // attribute ENTIRELY. This is the one place a refusal does not take
-            // 19's substitute-`about:blank` route, and the reason is the
-            // element: an `<iframe>` pointed at a refusal URL RENDERS that page,
-            // where one with no source is a well-defined empty browsing context
-            // that fetches nothing. The refusal is still RECORDED, as the
-            // egress-refusal data attribute, so "nothing was declared" and "this
-            // was refused" stay different facts.
-            let (src, egress_attrs) = sanitize_embed_src_for_egress(
-                ctx.policy,
-                &try_string(ctx.sources, &spec.src).unwrap_or_default(),
-            );
             let class_name = match spec.aspect_ratio {
                 ImageAspect::Natural => "fuaran-embed".to_string(),
                 ImageAspect::Square => "fuaran-embed fuaran-embed-aspect-square".to_string(),
@@ -1370,6 +1359,33 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 ImageAspect::SixteenNine => {
                     "fuaran-embed fuaran-embed-aspect-sixteen-nine".to_string()
                 }
+            };
+            if let Some(doc) = &spec.src_doc {
+                let mut attrs: Vec<Attr> = vec![
+                    ("class", s(class_name)),
+                    ("title", s(render_text(ctx.sources, &spec.title))),
+                    ("sandbox", s("")),
+                    ("loading", s("lazy")),
+                    ("referrerpolicy", s("strict-origin-when-cross-origin")),
+                    ("srcdoc", s(sanitize_embed_src_doc(doc))),
+                ];
+                attrs.extend_from_slice(semantic_attrs);
+                return el("iframe", &attrs, "");
+            }
+            // Obligation 4 (and 19.1 rule 4): a REFUSED source omits the
+            // attribute ENTIRELY. This is the one place a refusal does not take
+            // 19's substitute-`about:blank` route, and the reason is the
+            // element: an `<iframe>` pointed at a refusal URL RENDERS that page,
+            // where one with no source is a well-defined empty browsing context
+            // that fetches nothing. The refusal is still RECORDED, as the
+            // egress-refusal data attribute, so "nothing was declared" and "this
+            // was refused" stay different facts.
+            let (src, egress_attrs) = match &spec.src {
+                Some(src_binding) => sanitize_embed_src_for_egress(
+                    ctx.policy,
+                    &try_string(ctx.sources, src_binding).unwrap_or_default(),
+                ),
+                None => (None, Vec::new()),
             };
             // Obligation 2: the tokens are emitted in the vocabulary's
             // DECLARATION order and de-duplicated - by membership test rather
@@ -1861,6 +1877,14 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
             (format!("fuaran-layout-stack {dir}{wrap_cls}"), style)
         }
     };
+    let (theme_style, theme_refused) = sanitize_theme_scope(spec.theme_scope.as_deref());
+    let key_bindings_str = (!spec.key_bindings.is_empty()).then(|| {
+        spec.key_bindings
+            .iter()
+            .map(|kb| kb.key.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    });
     let children_html = render_children(ctx, &spec.children);
     if let Some(heading) = &spec.heading {
         let header = text_el(
@@ -1875,17 +1899,37 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
         }
         body_attrs.extend(extra_attrs);
         let body = el("div", &body_attrs, &children_html);
-        return el(
-            role_tag,
-            &[("class", s(format!("{role_class}{brk}")))],
-            &format!("{header}{body}"),
-        );
+        let mut outer_attrs: Vec<Attr> = vec![("class", s(format!("{role_class}{brk}")))];
+        if !theme_style.is_empty() {
+            outer_attrs.push(("style", s(theme_style)));
+        }
+        if theme_refused {
+            outer_attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
+        }
+        if let Some(ref keys) = key_bindings_str {
+            outer_attrs.push(("tabindex", s("0")));
+            outer_attrs.push(("data-fuaran-key-bindings", s(keys)));
+        }
+        return el(role_tag, &outer_attrs, &format!("{header}{body}"));
     }
+    let combined_style = match (theme_style.is_empty(), inline_style) {
+        (false, Some(inline)) => Some(format!("{theme_style};{inline}")),
+        (false, None) => Some(theme_style),
+        (true, Some(inline)) => Some(inline),
+        (true, None) => None,
+    };
     let mut attrs: Vec<Attr> = vec![("class", s(format!("{role_class} {layout_class}{brk}")))];
-    if let Some(style) = inline_style {
+    if let Some(style) = combined_style {
         attrs.push(("style", s(style)));
     }
     attrs.extend(extra_attrs);
+    if theme_refused {
+        attrs.push((CSS_REFUSAL_ATTRIBUTE, s("themeScope")));
+    }
+    if let Some(ref keys) = key_bindings_str {
+        attrs.push(("tabindex", s("0")));
+        attrs.push(("data-fuaran-key-bindings", s(keys)));
+    }
     el(role_tag, &attrs, &children_html)
 }
 
@@ -2001,6 +2045,9 @@ fn render_scroll_area(ctx: &Ctx<'_>, spec: &ScrollAreaSpec) -> String {
         style_parts.push(format!("max-width:{max_width}px"));
     }
     let mut attrs: Vec<Attr> = vec![("class", s(axis_class)), ("tabindex", s("0"))];
+    if spec.follow_end {
+        attrs.push(("data-fuaran-follow-end", s("true")));
+    }
     if !style_parts.is_empty() {
         attrs.push(("style", s(style_parts.join(";"))));
     }
@@ -2973,17 +3020,32 @@ fn render_tree_items(
 fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
     match &field.kind {
         FormFieldKind::Text { value, .. } => {
-            let current = try_string(ctx.sources, value).unwrap_or_default();
-            void_el(
-                "input",
-                &[
-                    ("class", s("fuaran-form-input")),
-                    ("type", s("text")),
-                    ("id", s(field.id.clone())),
-                    ("required", AttrVal::Flag(field.required)),
-                    ("value", s(current)),
-                ],
-            )
+            if field.rule.as_ref().and_then(|r| r.format) == Some(TextFormat::Password) {
+                void_el(
+                    "input",
+                    &[
+                        ("class", s("fuaran-form-input")),
+                        ("type", s("password")),
+                        ("id", s(field.id.clone())),
+                        ("data-fuaran-field", s(field.id.clone())),
+                        ("required", AttrVal::Flag(field.required)),
+                        ("autocomplete", s("off")),
+                        ("spellcheck", s("false")),
+                    ],
+                )
+            } else {
+                let current = try_string(ctx.sources, value).unwrap_or_default();
+                void_el(
+                    "input",
+                    &[
+                        ("class", s("fuaran-form-input")),
+                        ("type", s("text")),
+                        ("id", s(field.id.clone())),
+                        ("required", AttrVal::Flag(field.required)),
+                        ("value", s(current)),
+                    ],
+                )
+            }
         }
         FormFieldKind::Number { value, .. } => {
             let current = try_number(ctx.sources, value).unwrap_or(0.0);
@@ -3059,6 +3121,52 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             }
             if let Some(step) = step {
                 attrs.push(("step", s(display_number(*step))));
+            }
+            void_el("input", &attrs)
+        }
+        FormFieldKind::Slider {
+            max,
+            min,
+            step,
+            unit,
+            value,
+            ..
+        } => {
+            let lo = if min.is_finite() { *min } else { 0.0 };
+            let hi = if max.is_finite() && *max > lo {
+                *max
+            } else {
+                lo + 1.0
+            };
+            let current = try_number(ctx.sources, value)
+                .filter(|v| v.is_finite())
+                .map_or(lo, |v| v.clamp(lo, hi));
+            let min_str = display_number(lo);
+            let max_str = display_number(hi);
+            let val_str = display_number(current);
+            let mut attrs: Vec<Attr> = vec![
+                ("class", s("fuaran-field-slider")),
+                ("id", s(field.id.clone())),
+                ("data-fuaran-field", s(field.id.clone())),
+                ("type", s("range")),
+                ("min", s(&min_str)),
+                ("max", s(&max_str)),
+            ];
+            if let Some(step) = step
+                && step.is_finite()
+                && *step > 0.0
+            {
+                attrs.push(("step", s(display_number(*step))));
+            }
+            attrs.push(("value", s(&val_str)));
+            attrs.push(("aria-valuemin", s(&min_str)));
+            attrs.push(("aria-valuemax", s(&max_str)));
+            attrs.push(("aria-valuenow", s(&val_str)));
+            if let Some(u) = unit
+                && !u.is_empty()
+            {
+                attrs.push(("aria-valuetext", s(format!("{val_str} {u}"))));
+                attrs.push(("data-fuaran-slider-unit", s(u)));
             }
             void_el("input", &attrs)
         }

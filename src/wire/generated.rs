@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "16288ea403574787bcd005a35aa0072b3f7a18424b31cb27f95111d483a54199";
+pub const IDL_SHA256: &str = "1b7b15be5e13c2b421ef05730d90ba8b3fbbb3f0347fe479cf74ca057917f23b";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -22,6 +22,7 @@ pub const IDL_VERSION: u32 = 1;
 // ─── Bare-string enums (§3.5) ───────────────────────────────────────────────
 
 bare_enum!(Appearance { Auto => "Auto", Plain => "Plain", Subtle => "Subtle", Outline => "Outline", Solid => "Solid" });
+bare_enum!(BoxKey { ArrowUp => "ArrowUp", ArrowDown => "ArrowDown", ArrowLeft => "ArrowLeft", ArrowRight => "ArrowRight", Enter => "Enter", Escape => "Escape", Home => "Home", End => "End" });
 bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Navigation => "Navigation", Aside => "Aside", Header => "Header", Footer => "Footer" });
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
@@ -61,7 +62,7 @@ bare_enum!(StyleWeight { Compact => "Compact", Standard => "Standard", Spacious 
 bare_enum!(SurfaceRole { Auto => "Auto", Canvas => "Canvas", Region => "Region", Sunken => "Sunken", Chrome => "Chrome", Overlay => "Overlay" });
 bare_enum!(TextAnchor { Start => "Start", Middle => "Middle", End => "End" });
 bare_enum!(TextDirection { Auto => "auto", Ltr => "ltr", Rtl => "rtl" });
-bare_enum!(TextFormat { Email => "email", Url => "url", Tel => "tel" });
+bare_enum!(TextFormat { Email => "email", Url => "url", Tel => "tel", Password => "password" });
 bare_enum!(TimeGrain { Second => "Second", Minute => "Minute", Hour => "Hour", Day => "Day" });
 bare_enum!(TimeStyle { Short => "Short", Medium => "Medium", Long => "Long", Full => "Full" });
 bare_enum!(ToneVariant { Default => "Default", Subdued => "Subdued", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
@@ -363,6 +364,7 @@ pub const CANONICAL_FORM_FIELD_KINDS: &[&str] = &[
     "Color",
     "Tokens",
     "Curve",
+    "Slider",
 ];
 
 pub(crate) const FORMAT_TAGS: &[&str] = &[
@@ -485,6 +487,8 @@ pub struct BoxSpec {
     /// deliberately no break-AFTER member anywhere: a break after this container
     /// is a break before the next one.
     pub break_before: bool,
+    pub theme_scope: Option<Vec<(String, String)>>,
+    pub key_bindings: Vec<KeyBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -714,7 +718,8 @@ pub struct DrawingSpec {
 pub struct EmbedSpec {
     pub aspect_ratio: ImageAspect,
     pub permissions: Vec<EmbedPermission>,
-    pub src: Binding,
+    pub src: Option<Binding>,
+    pub src_doc: Option<String>,
     pub title: TextSource,
 }
 
@@ -1008,6 +1013,7 @@ pub struct ScrollAreaSpec {
     pub orientation: ScrollOrientation,
     pub max_height: Option<i64>,
     pub max_width: Option<i64>,
+    pub follow_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1368,6 +1374,12 @@ pub struct MountChannel {
 pub struct InvokeArg {
     pub addr: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyBinding {
+    pub action: Action,
+    pub key: BoxKey,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2172,6 +2184,14 @@ pub enum FormFieldKind {
         x: RangePair,
         y: RangePair,
     },
+    Slider {
+        max: f64,
+        min: f64,
+        on_change: Option<Closure>,
+        step: Option<f64>,
+        unit: Option<String>,
+        value: Binding,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2617,6 +2637,7 @@ pub(crate) mod defaults {
     pub(crate) const MODAL_DISMISSABLE: bool = true;
     pub(crate) const MODAL_MODALITY: ModalityKind = ModalityKind::Modal;
     pub(crate) const PROGRESS_INDETERMINATE: bool = false;
+    pub(crate) const SCROLL_AREA_FOLLOW_END: bool = false;
     pub(crate) const SELECT_MULTIPLE: bool = false;
     pub(crate) const TABS_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const TOAST_DISMISSABLE: bool = true;
@@ -2664,7 +2685,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn box_spec(v: &BoxSpec) -> String {
-        let BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before } = v;
+        let BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before, theme_scope: m_theme_scope, key_bindings: m_key_bindings } = v;
         let mut f: Vec<Field> = vec![field("children", enc_list(m_children, node))];
         if let Some(x) = m_heading {
             f.push(field("heading", text_source(x)));
@@ -2678,6 +2699,12 @@ pub(super) mod gen_encode {
         }
         if *m_break_before != defaults::BOX_BREAK_BEFORE {
             f.push(field("breakBefore", boolean(*m_break_before)));
+        }
+        if let Some(x) = m_theme_scope {
+            f.push(field("themeScope", enc_map(x, |v| s(v))));
+        }
+        if !m_key_bindings.is_empty() {
+            f.push(field("keyBindings", enc_list(m_key_bindings, key_binding)));
         }
         obj(f)
     }
@@ -2907,7 +2934,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn embed_spec(v: &EmbedSpec) -> String {
-        let EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, title: m_title } = v;
+        let EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, src_doc: m_src_doc, title: m_title } = v;
         let mut f: Vec<Field> = vec![];
         if *m_aspect_ratio != defaults::EMBED_ASPECT_RATIO {
             f.push(field("aspectRatio", s(m_aspect_ratio.as_str())));
@@ -2915,7 +2942,12 @@ pub(super) mod gen_encode {
         if !m_permissions.is_empty() {
             f.push(field("permissions", enc_list(m_permissions, |v| s(v.as_str()))));
         }
-        f.push(field("src", binding(m_src)));
+        if let Some(x) = m_src {
+            f.push(field("src", binding(x)));
+        }
+        if let Some(x) = m_src_doc {
+            f.push(field("srcDoc", s(x)));
+        }
         f.push(field("title", text_source(m_title)));
         obj(f)
     }
@@ -3213,13 +3245,16 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn scroll_area_spec(v: &ScrollAreaSpec) -> String {
-        let ScrollAreaSpec { children: m_children, orientation: m_orientation, max_height: m_max_height, max_width: m_max_width } = v;
+        let ScrollAreaSpec { children: m_children, orientation: m_orientation, max_height: m_max_height, max_width: m_max_width, follow_end: m_follow_end } = v;
         let mut f: Vec<Field> = vec![field("children", enc_list(m_children, node)), field("orientation", s(m_orientation.as_str()))];
         if let Some(x) = m_max_height {
             f.push(field("maxHeight", int(*x)));
         }
         if let Some(x) = m_max_width {
             f.push(field("maxWidth", int(*x)));
+        }
+        if *m_follow_end != defaults::SCROLL_AREA_FOLLOW_END {
+            f.push(field("followEnd", boolean(*m_follow_end)));
         }
         obj(f)
     }
@@ -3690,6 +3725,11 @@ pub(super) mod gen_encode {
     pub(in super::super) fn invoke_arg(v: &InvokeArg) -> String {
         let InvokeArg { addr: m_addr, value: m_value } = v;
         obj(vec![field("addr", s(m_addr)), field("value", s(m_value))])
+    }
+
+    pub(in super::super) fn key_binding(v: &KeyBinding) -> String {
+        let KeyBinding { action: m_action, key: m_key } = v;
+        obj(vec![field("action", action(m_action)), field("key", s(m_key.as_str()))])
     }
 
     pub(in super::super) fn map_marker(v: &MapMarker) -> String {
@@ -4642,7 +4682,11 @@ pub(super) mod gen_decode {
         let m_role = field_or(path, fields, "role", &[], defaults::BOX_ROLE, decode_box_role)?;
         let m_keep_together = field_or(path, fields, "keepTogether", &[], defaults::BOX_KEEP_TOGETHER, as_bool)?;
         let m_break_before = field_or(path, fields, "breakBefore", &[], defaults::BOX_BREAK_BEFORE, as_bool)?;
-        Ok(BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before })
+        let m_theme_scope = field_opt(path, fields, "themeScope", &[], |p, j| dec_map(p, j, dec_string))?;
+        let m_key_bindings = field_or(path, fields, "keyBindings", &[], Vec::new(), |p, j| dec_list(p, j, decode_key_binding))?;
+        let v = BoxSpec { children: m_children, heading: m_heading, layout: m_layout, role: m_role, keep_together: m_keep_together, break_before: m_break_before, theme_scope: m_theme_scope, key_bindings: m_key_bindings };
+        check_box_spec(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_button_spec(path: &str, j: &JVal) -> DResult<ButtonSpec> {
@@ -4780,9 +4824,12 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_aspect_ratio = field_or(path, fields, "aspectRatio", &[], defaults::EMBED_ASPECT_RATIO, decode_image_aspect)?;
         let m_permissions = field_or(path, fields, "permissions", &[], Vec::new(), |p, j| dec_list(p, j, decode_embed_permission))?;
-        let m_src = field_req(path, fields, "src", &[], "Embed.src: Binding<string>", |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
+        let m_src = field_opt(path, fields, "src", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
+        let m_src_doc = field_opt(path, fields, "srcDoc", &[], dec_string)?;
         let m_title = field_req(path, fields, "title", &[], "Embed.title: TextSource", decode_text_source)?;
-        Ok(EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, title: m_title })
+        let v = EmbedSpec { aspect_ratio: m_aspect_ratio, permissions: m_permissions, src: m_src, src_doc: m_src_doc, title: m_title };
+        check_embed_spec(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_error_boundary_spec(path: &str, j: &JVal) -> DResult<ErrorBoundarySpec> {
@@ -5002,7 +5049,8 @@ pub(super) mod gen_decode {
         let m_orientation = field_req(path, fields, "orientation", &[], "ScrollArea.orientation: ScrollOrientation", decode_scroll_orientation)?;
         let m_max_height = field_opt(path, fields, "maxHeight", &[], as_int)?;
         let m_max_width = field_opt(path, fields, "maxWidth", &[], as_int)?;
-        Ok(ScrollAreaSpec { children: m_children, orientation: m_orientation, max_height: m_max_height, max_width: m_max_width })
+        let m_follow_end = field_or(path, fields, "followEnd", &[], defaults::SCROLL_AREA_FOLLOW_END, as_bool)?;
+        Ok(ScrollAreaSpec { children: m_children, orientation: m_orientation, max_height: m_max_height, max_width: m_max_width, follow_end: m_follow_end })
     }
 
     pub(in super::super) fn decode_select_spec(path: &str, j: &JVal) -> DResult<SelectSpec> {
@@ -5549,6 +5597,13 @@ pub(super) mod gen_decode {
         let m_addr = field_req(path, fields, "addr", &[], "InvokeArg.addr: string", dec_string)?;
         let m_value = field_req(path, fields, "value", &[], "InvokeArg.value: string", dec_string)?;
         Ok(InvokeArg { addr: m_addr, value: m_value })
+    }
+
+    pub(in super::super) fn decode_key_binding(path: &str, j: &JVal) -> DResult<KeyBinding> {
+        let fields = as_obj(path, j)?;
+        let m_action = field_req(path, fields, "action", &[], "KeyBinding.action: Action", decode_action)?;
+        let m_key = field_req(path, fields, "key", &[], "KeyBinding.key: BoxKey", decode_box_key)?;
+        Ok(KeyBinding { action: m_action, key: m_key })
     }
 
     pub(in super::super) fn decode_map_marker(path: &str, j: &JVal) -> DResult<MapMarker> {
@@ -6281,6 +6336,7 @@ pub(super) mod gen_decode {
         Color,
         Tokens,
         Curve,
+        Slider,
     }
 
     impl FormFieldKindTag {
@@ -6302,6 +6358,7 @@ pub(super) mod gen_decode {
                 "Color" => Some(Self::Color),
                 "Tokens" => Some(Self::Tokens),
                 "Curve" => Some(Self::Curve),
+                "Slider" => Some(Self::Slider),
                 _ => None,
             }
         }
@@ -6790,6 +6847,10 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_appearance(path: &str, j: &JVal) -> DResult<Appearance> {
         decode_enum(path, j, "Appearance", Appearance::from_wire, Appearance::WIRE_NAMES, &[])
+    }
+
+    pub(in super::super) fn decode_box_key(path: &str, j: &JVal) -> DResult<BoxKey> {
+        decode_enum(path, j, "BoxKey", BoxKey::from_wire, BoxKey::WIRE_NAMES, &[])
     }
 
     pub(in super::super) fn decode_capture_source(path: &str, j: &JVal) -> DResult<CaptureSource> {
@@ -7354,6 +7415,13 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "FormFieldKind.SegmentedChoice.options",
     "FormFieldKind.SegmentedChoice.orientation",
     "FormFieldKind.SegmentedChoice.value",
+    "FormFieldKind.Slider",
+    "FormFieldKind.Slider.max",
+    "FormFieldKind.Slider.min",
+    "FormFieldKind.Slider.onChange",
+    "FormFieldKind.Slider.step",
+    "FormFieldKind.Slider.unit",
+    "FormFieldKind.Slider.value",
     "FormFieldKind.Text",
     "FormFieldKind.Text.onChange",
     "FormFieldKind.Text.value",
@@ -7422,6 +7490,8 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "HoleValueSpace.StringLen.minLen",
     "InvokeArg.addr",
     "InvokeArg.value",
+    "KeyBinding.action",
+    "KeyBinding.key",
     "Kind.Badge",
     "Kind.Badge.label",
     "Kind.Box",
@@ -7429,8 +7499,10 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Box.children",
     "Kind.Box.heading",
     "Kind.Box.keepTogether",
+    "Kind.Box.keyBindings",
     "Kind.Box.layout",
     "Kind.Box.role",
+    "Kind.Box.themeScope",
     "Kind.Button",
     "Kind.Button.affordance",
     "Kind.Button.disabled",
@@ -7519,6 +7591,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Embed.aspectRatio",
     "Kind.Embed.permissions",
     "Kind.Embed.src",
+    "Kind.Embed.srcDoc",
     "Kind.Embed.title",
     "Kind.ErrorBoundary",
     "Kind.ErrorBoundary.child",
@@ -7639,6 +7712,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Progress.label",
     "Kind.ScrollArea",
     "Kind.ScrollArea.children",
+    "Kind.ScrollArea.followEnd",
     "Kind.ScrollArea.maxHeight",
     "Kind.ScrollArea.maxWidth",
     "Kind.ScrollArea.orientation",
@@ -7844,6 +7918,8 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Box", "role", false),
     ("Box", "keepTogether", false),
     ("Box", "breakBefore", false),
+    ("Box", "themeScope", false),
+    ("Box", "keyBindings", false),
     ("Button", "label", false),
     ("Button", "onClick", false),
     ("Button", "icon", false),
@@ -7917,6 +7993,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Embed", "aspectRatio", false),
     ("Embed", "permissions", false),
     ("Embed", "src", true),
+    ("Embed", "srcDoc", false),
     ("Embed", "title", false),
     ("Fact", "help", false),
     ("Fact", "icon", false),
@@ -8008,6 +8085,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("ScrollArea", "orientation", false),
     ("ScrollArea", "maxHeight", false),
     ("ScrollArea", "maxWidth", false),
+    ("ScrollArea", "followEnd", false),
     ("Select", "label", false),
     ("Select", "source", true),
     ("Select", "value", true),
