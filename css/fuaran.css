@@ -612,9 +612,15 @@ body {
 
 .fuaran-rating {
   --fuaran-rating-glyph: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14l-5-4.87 6.91-1.01L12 2z'/%3E%3C/svg%3E");
+  /* The containing block of the click layer below, which would otherwise cover
+     the nearest positioned ancestor and take every click in it. */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  /* Sized to the stars: a form's column would stretch the control across the
+     row, and the layer's cells with it, away from the stars they stand for. */
+  width: fit-content;
 }
 
 .fuaran-rating-star {
@@ -647,6 +653,10 @@ body {
   opacity: 1;
 }
 
+/* One cell per enterable score, in equal shares of the star row. The gap
+   between stars puts a cell's edge less than one gap-half (1px) from the half
+   star it stands for, so the cells need no sizing of their own. A sheet that
+   pads the control insets this layer by the same padding. */
 .fuaran-rating-hits {
   position: absolute;
   inset: 0;
@@ -3725,6 +3735,12 @@ body {
 
 .fuaran-rating {
   line-height: 1;
+}
+
+/* A rating in a form carries the field control's padding; its click layer stops
+   short of it, so each cell stays over its half star. */
+.fuaran-form-field-control.fuaran-rating > .fuaran-rating-hits {
+  inset-inline: var(--fuaran-space-sm, 8px);
 }
 
 .fuaran-rating:focus-visible {
