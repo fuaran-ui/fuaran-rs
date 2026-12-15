@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # fuaran-rs — Stage-0 entry point (workspace CLAUDE.md "Every new sibling ships a run.ps1").
 # Full happy path: cargo fmt --check -> cargo clippy -> cargo build -> cargo test,
 # plus a wasm32 client-module build when the target is installed, and — when node
@@ -173,27 +173,43 @@ function New-AndroidJniLibs {
     }
 }
 
+function Fail-GateLeg {
+    param([string]$Leg, [string]$Step, [int]$Code, [string]$Message)
+    $exitCode = if ($Code -ne 0) { $Code } else { 1 }
+    Write-Host "GATE-LEG $Leg passed=0 failed=1"
+    Write-Host "== verify FAILED at: $Step (exit $exitCode)" -ForegroundColor Red
+    Write-Error $Message
+    exit $exitCode
+}
+
 if (-not $SkipFormat) {
     Write-Host "==> cargo fmt --all --check (format gate)" -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
     & $cargo fmt --all --check
     if ($LASTEXITCODE -ne 0) {
-        throw "rustfmt found unformatted files. Run 'cargo fmt --all' before committing (workspace formatting mandate — rustfmt is the Rust analogue of Fantomas)."
+        Fail-GateLeg "cargo-fmt" "cargo fmt --all --check" $LASTEXITCODE "rustfmt found unformatted files. Run 'cargo fmt --all' before committing (workspace formatting mandate — rustfmt is the Rust analogue of Fantomas)."
     }
+    Write-Host "GATE-LEG cargo-fmt passed=1 failed=0"
 }
 
 if (-not $SkipBuild) {
     Write-Host "==> cargo clippy --all-targets -- -D warnings (lint gate)" -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
     & $cargo clippy --all-targets -- -D warnings
-    if ($LASTEXITCODE -ne 0) { throw "cargo clippy reported warnings (treated as errors)." }
+    if ($LASTEXITCODE -ne 0) { Fail-GateLeg "cargo-clippy" "cargo clippy" $LASTEXITCODE "cargo clippy reported warnings (treated as errors)." }
+    Write-Host "GATE-LEG cargo-clippy passed=1 failed=0"
     Write-Host "==> cargo build" -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
     & $cargo build
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed." }
+    if ($LASTEXITCODE -ne 0) { Fail-GateLeg "cargo-build" "cargo build" $LASTEXITCODE "cargo build failed." }
+    Write-Host "GATE-LEG cargo-build passed=1 failed=0"
 }
 
 if (-not $SkipTests) {
     Write-Host "==> cargo test" -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
     & $cargo test
-    if ($LASTEXITCODE -ne 0) { throw "cargo test failed." }
+    if ($LASTEXITCODE -ne 0) { Fail-GateLeg "cargo-test" "cargo test" $LASTEXITCODE "cargo test failed." }
 }
 
 if (-not $SkipWasm) {
@@ -205,8 +221,10 @@ if (-not $SkipWasm) {
     $targets = & rustup target list --installed 2>$null
     if ($targets -match "wasm32-unknown-unknown") {
         Write-Host "==> cargo build --target wasm32-unknown-unknown --release (client module)" -ForegroundColor Cyan
+        $global:LASTEXITCODE = 0
         & $cargo build --target wasm32-unknown-unknown --release
-        if ($LASTEXITCODE -ne 0) { throw "wasm32 client-module build failed." }
+        if ($LASTEXITCODE -ne 0) { Fail-GateLeg "wasm32-build" "cargo build --target wasm32-unknown-unknown --release" $LASTEXITCODE "wasm32 client-module build failed." }
+        Write-Host "GATE-LEG wasm32-build passed=1 failed=0"
 
         # The placement C-ABI ships for two targets, so it is certified on two.
         # The native leg is an ordinary test (tests/placement_abi.rs) and has
@@ -221,8 +239,10 @@ if (-not $SkipWasm) {
         }
         else {
             Write-Host "==> placement C-ABI conformance (wasm32 leg)" -ForegroundColor Cyan
+            $global:LASTEXITCODE = 0
             & $node.Source (Join-Path $PSScriptRoot "js/placement-abi.mjs")
-            if ($LASTEXITCODE -ne 0) { throw "the wasm32 placement-ABI leg failed." }
+            if ($LASTEXITCODE -ne 0) { Fail-GateLeg "wasm32-placement-abi" "js/placement-abi.mjs" $LASTEXITCODE "the wasm32 placement-ABI leg failed." }
+            Write-Host "GATE-LEG wasm32-placement-abi passed=1 failed=0"
 
             # Phase 610's list-valued Transform params, on the same two-target
             # arrangement and for the same reason: the rule is shipped for the
@@ -231,8 +251,10 @@ if (-not $SkipWasm) {
             # above; this one drives the SAME shared fixture
             # (tests/fixtures/list-param.json) through the module just built.
             Write-Host "==> list-param conformance (wasm32 leg)" -ForegroundColor Cyan
+            $global:LASTEXITCODE = 0
             & $node.Source (Join-Path $PSScriptRoot "js/list-param.mjs")
-            if ($LASTEXITCODE -ne 0) { throw "the wasm32 list-param leg failed." }
+            if ($LASTEXITCODE -ne 0) { Fail-GateLeg "wasm32-list-param" "js/list-param.mjs" $LASTEXITCODE "the wasm32 list-param leg failed." }
+            Write-Host "GATE-LEG wasm32-list-param passed=1 failed=0"
 
             # Phase 1128's platform-baseline capability wave (Media text tracks,
             # Embed, the tooltip trait, Combobox, Tree), on the same two-target
@@ -246,8 +268,10 @@ if (-not $SkipWasm) {
             # (tests/fixtures/platform-baseline.json) through the module just
             # built, comparing both the re-serialised tree and the rendered markup.
             Write-Host "==> platform-baseline conformance (wasm32 leg)" -ForegroundColor Cyan
+            $global:LASTEXITCODE = 0
             & $node.Source (Join-Path $PSScriptRoot "js/platform-baseline.mjs")
-            if ($LASTEXITCODE -ne 0) { throw "the wasm32 platform-baseline leg failed." }
+            if ($LASTEXITCODE -ne 0) { Fail-GateLeg "wasm32-platform-baseline" "js/platform-baseline.mjs" $LASTEXITCODE "the wasm32 platform-baseline leg failed." }
+            Write-Host "GATE-LEG wasm32-platform-baseline passed=1 failed=0"
         }
     } else {
         Write-Host "==> wasm32 target not installed; skipping the client-module build (rustup target add wasm32-unknown-unknown to enable)." -ForegroundColor Yellow

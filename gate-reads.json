@@ -1,0 +1,21 @@
+{
+  "kind": "gateReads",
+  "landingAnnouncements": false,
+  "_": "Public Rust host (fuaran-rs). Landing announcements stay on the private workspace channel. run.ps1 runs cargo fmt/clippy/build/test and wasm32 node legs; tests/readme_quickstart.rs compiles README.md's quick-start block, so README.md is declared as a read while other prose docs remain gate-inert.",
+  "reads": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "*.rs",
+    "**/*.rs",
+    "css/**",
+    "examples/**",
+    "host-capability-manifest.json",
+    "include/**",
+    "js/**",
+    "placeholder/**",
+    "secrets.json",
+    "validator-coverage.json"
+  ],
+  "notRead": []
+}
