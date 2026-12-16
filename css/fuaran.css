@@ -30,6 +30,12 @@ body {
   margin-bottom: var(--fuaran-space-sm, 8px);
 }
 
+/* A control inside a node draws in the page's typeface, not the browser's own
+   control font. Zero specificity: a rule that names a family keeps it. */
+:where(.fuaran-node) :where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
 .fuaran-icon {
   display: inline-flex;
   align-items: center;
@@ -1647,10 +1653,12 @@ html[data-fuaran-disconnected]::before {
   counter-reset: fuaran-code-line;
 }
 
+/* The Copy button sits in the flow above the code, at the inline end, so the
+   code's first line never runs under it. */
 .fuaran-codeblock-copy {
-  position: absolute;
-  top: var(--fuaran-space-sm, 8px);
-  inset-inline-end: var(--fuaran-space-sm, 8px);
+  display: block;
+  margin-block-start: var(--fuaran-space-sm, 8px);
+  margin-inline: auto var(--fuaran-space-sm, 8px);
   cursor: pointer;
 }
 
@@ -2389,13 +2397,13 @@ html[data-fuaran-disconnected]::before {
   --fuaran-measure: 54rem;
   --fuaran-gutter: clamp(1rem, 3vw, 2rem);
   --fuaran-section-auto-bg: transparent;
-  --fuaran-section-auto-border-width: var(--fuaran-border-width);
-  --fuaran-section-auto-border-color: var(--fuaran-surface-control-border);
-  --fuaran-section-auto-rule-top: 0px solid transparent;
+  --fuaran-section-auto-border-width: 0px;
+  --fuaran-section-auto-border-color: transparent;
+  --fuaran-section-auto-rule-top: 1px solid var(--fuaran-surface-rule);
   --fuaran-section-auto-shadow: none;
-  --fuaran-section-auto-radius: var(--fuaran-radius-sm);
-  --fuaran-section-auto-padding: var(--fuaran-space-lg);
-  --fuaran-aside-auto-rule-start: 1px solid var(--fuaran-surface-control-border);
+  --fuaran-section-auto-radius: 0px;
+  --fuaran-section-auto-padding: var(--fuaran-space-lg) 0 0;
+  --fuaran-aside-auto-rule-start: 1px solid var(--fuaran-surface-rule);
 
   /* NOTE — host extension hooks consumed via var(--X, fallback) below
      (--fuaran-tab-*, --fuaran-segmented-*, --fuaran-breakpoint-*,
@@ -2408,13 +2416,9 @@ html[data-fuaran-disconnected]::before {
      those extension points as documented in HOST-STYLING-CHECKLIST.md §1.4b. */
 }
 
-.fuaran-box-group.fuaran-surface-region,
-.fuaran-box-section.fuaran-surface-region,
-.fuaran-box-main.fuaran-surface-region,
-.fuaran-box-navigation.fuaran-surface-region,
-.fuaran-box-aside.fuaran-surface-region,
-.fuaran-box-header.fuaran-surface-region,
-.fuaran-box-footer.fuaran-surface-region {
+/* A box on a Region surface: the surface class sits on the node's wrapper, which
+   draws the frame, and the landmark element inside it keeps the content off it. */
+.fuaran-surface-region > :is(.fuaran-box-group, .fuaran-box-section, .fuaran-box-main, .fuaran-box-navigation, .fuaran-box-aside, .fuaran-box-header, .fuaran-box-footer) {
   padding: var(--fuaran-space-lg, 16px);
 }
 
@@ -2467,30 +2471,41 @@ html[data-fuaran-disconnected]::before {
 @layer fuaran.components {
 /* ── Container auto-separation policies (Section & Aside) ──────────────
    Consumes the 8 live `--fuaran-section-auto-*` and `--fuaran-aside-auto-rule-start`
-   custom properties when a Section or Aside Box carries `Appearance.Auto`
-   (no explicit `fuaran-appearance-*` class). Switching separation strategies
-   restyles live without mutating DOM classes or tree nodes. */
-.fuaran-box-section:not([class*="fuaran-appearance-"]) {
+   custom properties when a Section or Aside Box is left undeclared: its node's
+   WRAPPER carries no `fuaran-appearance-*` class and no separating surface
+   (Region, Sunken, Chrome, Overlay), which draws its own separation. The style
+   classes sit on the wrapper, never on the landmark element, so the selectors
+   read the wrapper and style the element inside it. The default policy is Rules:
+   a hairline above the section and one beside the aside, and no frame.
+   Switching separation strategies restyles live without mutating DOM classes
+   or tree nodes. */
+.fuaran-node:not([class*="fuaran-appearance-"]):not(.fuaran-surface-region):not(.fuaran-surface-sunken):not(.fuaran-surface-chrome):not(.fuaran-surface-overlay) > .fuaran-box-section {
   position: relative;
   background: var(--fuaran-section-auto-bg, transparent);
-  border: var(--fuaran-section-auto-border-width, var(--fuaran-border-width, 1px)) solid var(--fuaran-section-auto-border-color, var(--fuaran-surface-control-border, #d1d5db));
+  border: var(--fuaran-section-auto-border-width, 0px) solid var(--fuaran-section-auto-border-color, transparent);
   box-shadow: var(--fuaran-section-auto-shadow, none);
-  border-radius: var(--fuaran-section-auto-radius, var(--fuaran-radius-sm, 4px));
-  padding: var(--fuaran-section-auto-padding, var(--fuaran-space-lg, 16px));
+  border-radius: var(--fuaran-section-auto-radius, 0px);
+  padding: var(--fuaran-section-auto-padding, var(--fuaran-space-lg, 16px) 0 0);
 }
 
-.fuaran-box-section:not([class*="fuaran-appearance-"])::before {
+.fuaran-node:not([class*="fuaran-appearance-"]):not(.fuaran-surface-region):not(.fuaran-surface-sunken):not(.fuaran-surface-chrome):not(.fuaran-surface-overlay) > .fuaran-box-section::before {
   content: "";
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
-  border-block-start: var(--fuaran-section-auto-rule-top, 0px solid transparent);
+  border-block-start: var(--fuaran-section-auto-rule-top, 1px solid var(--fuaran-surface-rule, #e5e7eb));
   pointer-events: none;
 }
 
-.fuaran-box-aside:not([class*="fuaran-appearance-"]) {
-  border-inline-start: var(--fuaran-aside-auto-rule-start, 1px solid var(--fuaran-surface-control-border, #d1d5db));
+.fuaran-node:not([class*="fuaran-appearance-"]):not(.fuaran-surface-region):not(.fuaran-surface-sunken):not(.fuaran-surface-chrome):not(.fuaran-surface-overlay) > .fuaran-box-aside {
+  border-inline-start: var(--fuaran-aside-auto-rule-start, 1px solid var(--fuaran-surface-rule, #e5e7eb));
   padding-inline-start: var(--fuaran-space-lg, 16px);
+}
+
+/* A Section or Aside whose node declares a painted appearance: the wrapper draws
+   the frame or fill (one painter), and the landmark keeps its content off it. */
+.fuaran-node:is(.fuaran-appearance-subtle, .fuaran-appearance-outline, .fuaran-appearance-solid) > :is(.fuaran-box-section, .fuaran-box-aside) {
+  padding: var(--fuaran-space-lg, 16px);
 }
 
 body {
@@ -3103,6 +3118,77 @@ body {
 .fuaran-badge-info {
   background: var(--fuaran-tone-info-bg, #eff6ff);
   color: var(--fuaran-tone-info-fg, #1e40af);
+}
+
+/* A badge draws a declared appearance on its own pill, and its wrapper draws
+   none of it (one painter, below in fuaran.utilities). Subtle is the pill's own
+   look, from its tone; Plain drops the fill, Outline rings it, Solid fills it. */
+.fuaran-kind-badge.fuaran-appearance-plain > .fuaran-badge,
+.fuaran-kind-badge.fuaran-appearance-outline > .fuaran-badge {
+  background: transparent;
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-default-outline-border, #e5e7eb);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-subdued > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-subdued-outline-border, #d1d5db);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-brand > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-brand-outline-border, #93c5fd);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-success > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-success-outline-border, #6ee7b7);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-warning > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-warning-outline-border, #fcd34d);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-critical > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-critical-outline-border, #fca5a5);
+}
+
+.fuaran-kind-badge.fuaran-appearance-outline.fuaran-tone-info > .fuaran-badge {
+  box-shadow: inset 0 0 0 var(--fuaran-border-width, 1px) var(--fuaran-tone-info-outline-border, #93c5fd);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid > .fuaran-badge {
+  background: var(--fuaran-tone-default-solid-bg, #1f2937);
+  color: var(--fuaran-tone-default-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-subdued > .fuaran-badge {
+  background: var(--fuaran-tone-subdued-solid-bg, #6b7280);
+  color: var(--fuaran-tone-subdued-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-brand > .fuaran-badge {
+  background: var(--fuaran-tone-brand-solid-bg, #1d4ed8);
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-success > .fuaran-badge {
+  background: var(--fuaran-tone-success-solid-bg, #047857);
+  color: var(--fuaran-tone-success-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-warning > .fuaran-badge {
+  background: var(--fuaran-tone-warning-solid-bg, #b45309);
+  color: var(--fuaran-tone-warning-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-critical > .fuaran-badge {
+  background: var(--fuaran-tone-critical-solid-bg, #b91c1c);
+  color: var(--fuaran-tone-critical-on-solid, #ffffff);
+}
+
+.fuaran-kind-badge.fuaran-appearance-solid.fuaran-tone-info > .fuaran-badge {
+  background: var(--fuaran-tone-info-solid-bg, #1e40af);
+  color: var(--fuaran-tone-info-on-solid, #ffffff);
 }
 
 .fuaran-callout {
@@ -4209,7 +4295,7 @@ body {
 }
 
 .fuaran-segmented-horizontal {
-  background: var(--fuaran-segmented-bg, #f3f4f6);
+  background: var(--fuaran-segmented-bg, var(--fuaran-tone-subdued-bg, #f3f4f6));
   border-radius: var(--fuaran-radius-md, 6px);
   padding: 2px;
 }
@@ -4224,7 +4310,7 @@ body {
 }
 
 .fuaran-segmented-horizontal .fuaran-segmented-option + .fuaran-segmented-option::before {
-  background: var(--fuaran-segmented-divider-color, #e5e7eb);
+  background: var(--fuaran-segmented-divider-color, var(--fuaran-surface-rule, #e5e7eb));
 }
 
 .fuaran-segmented-horizontal .fuaran-segmented-option[aria-checked="true"] {
@@ -4774,6 +4860,19 @@ html[data-fuaran-disconnected]::before {
   background: var(--fuaran-tone-info-solid-bg, #1e40af);
   color: var(--fuaran-tone-info-on-solid, #ffffff);
   border-color: var(--fuaran-tone-info-solid-bg, #1e40af);
+}
+
+/* One painter per kind. A node's appearance classes sit on its WRAPPER, and the
+   rules above paint it. The kinds listed here draw a declared appearance on
+   their own element instead (`.fuaran-kind-<kind>.fuaran-appearance-* >
+   .fuaran-<element>`), so their wrapper draws none of it; every other kind's
+   wrapper keeps drawing. A kind that gains element painters joins this list,
+   and a test holds the two together. */
+.fuaran-node:is(.fuaran-kind-button, .fuaran-kind-badge)[class*="fuaran-appearance-"] {
+  background: transparent;
+  border-color: transparent;
+  border-width: 0;
+  border-radius: 0;
 }
 
 /* ── orthogonal density weight & visual emphasis ─────────────── */
