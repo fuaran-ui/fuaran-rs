@@ -115,8 +115,9 @@ mod tests {
             ])),
             3
         );
-        // An empty chain reaches nothing, and costs nothing.
-        assert_eq!(action_cascade_cost(&Action::Chain(vec![])), 0);
+        // An empty chain still costs one step: the generic core charges every node, so a pass over
+        // an empty body is never free.
+        assert_eq!(action_cascade_cost(&Action::Chain(vec![])), 1);
     }
 
     #[test]
