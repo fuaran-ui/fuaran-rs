@@ -1718,30 +1718,56 @@ html[data-fuaran-disconnected]::before {
    Rules are appended at the end of the file so they win by source order at
    equal specificity over the desktop base rules above.
 
-   `grid-template-columns` is emitted as an INLINE style by the renderer
-   (Render.fs — column count rides inline so hosts needn't safelist every
-   N), so the grid-collapse rules require `!important` to override it. This
-   is the one sanctioned `!important` in the reference stylesheet, scoped to
-   the narrow-viewport media query.
+   `grid-template-columns` is emitted as an INLINE style by every host (the
+   column count rides inline so hosts needn't safelist every N; under a
+   strict content policy it rides a generated class instead), so
+   the grid-collapse rules require `!important` to override it. This is the
+   one sanctioned `!important` in the reference stylesheet, scoped to the
+   narrow-viewport media queries.
+
+   A narrow screen only ever REDUCES columns, and only where the author gave
+   no answer of their own. A rule cannot read the inline value, so every host
+   states the facts it needs as classes beside the layout class, identical in
+   both emission modes:
+     .fuaran-layout-grid-declared   the grid's `templateColumns` was declared:
+                                    the author's answer, left as written at
+                                    every width;
+     .fuaran-layout-grid-single     a grid from a count of one;
+     .fuaran-layout-masonry-single  a masonry of one column.
+   A count above two becomes two below 768px and one below 640px; a count of
+   two stays two until 640px; a count of one stays one. Each exclusion sits
+   in `:where()`, so every collapse rule keeps the specificity of its bare
+   layout class: the 640px rules win over the 768px ones by source order, and
+   a host's own override needs no more than it did before.
    ============================================================================ */
 
 @media (max-width: 768px) {
-  .fuaran-layout-grid {
+  .fuaran-layout-grid:where(:not(.fuaran-layout-grid-declared):not(.fuaran-layout-grid-single)) {
     grid-template-columns: repeat(2, 1fr) !important;
   }
 
   /* Masonry halves on the same breakpoint and for the same reason — its
      `column-count` is also an inline emission, so it needs the same
-     `!important` to be overridden. */
-  .fuaran-layout-masonry {
+     `!important` to be overridden. A masonry of one is left at one. */
+  .fuaran-layout-masonry:where(:not(.fuaran-layout-masonry-single)) {
     column-count: 2 !important;
+  }
+
+  /* A declared template keeps its tracks, so fixed tracks wider than the
+     screen (`200px 1fr 200px` on a phone) would push the page sideways. The
+     grid scrolls inside itself instead: the page never overflows, and the
+     author's tracks are drawn as declared. */
+  .fuaran-layout-grid.fuaran-layout-grid-declared {
+    overflow-x: auto;
   }
 }
 
 @media (max-width: 640px) {
-  /* Stack + split-panel collapse to a single vertical column. Class-driven
+  /* A row that does not wrap, and a split panel, collapse to a single
+     vertical column. A wrapping row (`.fuaran-stack-wrap`) already has its
+     answer — it takes the lines it needs — so it stays a row. Class-driven
      (not inline), so no `!important` needed. */
-  .fuaran-stack-horizontal {
+  .fuaran-stack-horizontal:where(:not(.fuaran-stack-wrap)) {
     flex-direction: column;
   }
 
@@ -1749,8 +1775,9 @@ html[data-fuaran-disconnected]::before {
     flex-direction: column;
   }
 
-  /* Grid collapses to one column (overrides the inline template — see note). */
-  .fuaran-layout-grid {
+  /* A grid from a count collapses to one column (overrides the inline
+     template — see note). A declared template is left as written. */
+  .fuaran-layout-grid:where(:not(.fuaran-layout-grid-declared)) {
     grid-template-columns: 1fr !important;
   }
 

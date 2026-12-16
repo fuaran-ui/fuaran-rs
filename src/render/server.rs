@@ -1851,7 +1851,16 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
             if !template_ok {
                 extra_attrs.push((CSS_REFUSAL_ATTRIBUTE, s("grid-template-columns")));
             }
-            ("fuaran-layout-grid".to_string(), Some(style))
+            // Phase 3206 - the narrow-screen rules cannot read the template, so
+            // the grid states whether it was declared, or comes from a count of one.
+            let fact = if template_columns.is_some() {
+                " fuaran-layout-grid-declared"
+            } else if *cols == 1 {
+                " fuaran-layout-grid-single"
+            } else {
+                ""
+            };
+            (format!("fuaran-layout-grid{fact}"), Some(style))
         }
         BoxLayout::Masonry { cols, gap } => {
             // WIRE_FORMAT §3.6.7 — column-fill, realised with the CSS multi-column
@@ -1860,7 +1869,12 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
                 Some(gap) => format!("column-count:{cols};gap:{gap}px"),
                 None => format!("column-count:{cols}"),
             };
-            ("fuaran-layout-masonry".to_string(), Some(style))
+            let fact = if *cols == 1 {
+                " fuaran-layout-masonry-single"
+            } else {
+                ""
+            };
+            (format!("fuaran-layout-masonry{fact}"), Some(style))
         }
         BoxLayout::Flex {
             direction,
