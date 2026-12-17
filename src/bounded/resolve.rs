@@ -77,6 +77,32 @@ fn subst(sources: &BindingSources, binding: &Binding) -> Binding {
     }
 }
 
+/// `subst` for a slot a CONTROL writes back to (a Select's value, a Tabs' active
+/// index / tag, a Disclosure's open flag). The renderer writes a change only to a
+/// `State` / `Filter` binding on the control, so baking that binding into a
+/// `Static` would leave a later pick nowhere to go after one re-resolution. The
+/// binding is kept, its default carrying the resolved value: a binding-blind
+/// diff still sees the value change, and a live store read wins over the default.
+/// Every other shape substitutes as `subst` does.
+fn subst_writable(sources: &BindingSources, binding: &Binding) -> Binding {
+    match (binding, resolve(sources, binding)) {
+        (Binding::State { key, .. }, Resolution::Resolved(value)) => Binding::State {
+            key: key.clone(),
+            default_value: to_static(&value),
+            default_declared: true,
+        },
+        (Binding::Filter { name, .. }, Resolution::Resolved(value)) => Binding::Filter {
+            name: name.clone(),
+            default_value: Some(to_static(&value)),
+        },
+        (Binding::State { .. } | Binding::Filter { .. }, _) => binding.clone(),
+        _ => subst(sources, binding),
+    }
+}
+
+fn subst_writable_opt(sources: &BindingSources, binding: &Option<Binding>) -> Option<Binding> {
+    binding.as_ref().map(|b| subst_writable(sources, b))
+}
 fn subst_opt(sources: &BindingSources, binding: &Option<Binding>) -> Option<Binding> {
     binding.as_ref().map(|b| subst(sources, b))
 }
@@ -157,8 +183,8 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
         }
         NodeKind::Tabs(spec) => {
             let mut spec = spec.clone();
-            spec.active_index = subst(sources, &spec.active_index);
-            spec.active_tag = subst_opt(sources, &spec.active_tag);
+            spec.active_index = subst_writable(sources, &spec.active_index);
+            spec.active_tag = subst_writable_opt(sources, &spec.active_tag);
             NodeKind::Tabs(spec)
         }
         NodeKind::Stepper(spec) => {
@@ -173,7 +199,7 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
         }
         NodeKind::Disclosure(spec) => {
             let mut spec = spec.clone();
-            spec.open = subst(sources, &spec.open);
+            spec.open = subst_writable(sources, &spec.open);
             spec.heading = resolve_text(sources, &spec.heading);
             NodeKind::Disclosure(spec)
         }
@@ -264,7 +290,7 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             let mut spec = spec.clone();
             spec.label = resolve_text(sources, &spec.label);
             spec.source = subst(sources, &spec.source);
-            spec.value = subst_opt(sources, &spec.value);
+            spec.value = subst_writable_opt(sources, &spec.value);
             spec.placeholder = resolve_text_opt(sources, &spec.placeholder);
             NodeKind::Select(spec)
         }
@@ -359,5 +385,72 @@ mod tests {
         let mut sources = BindingSources::default();
         sources.state.insert("msg".into(), JVal::Str("deep".into()));
         assert!(encode_node(&resolve_tree(&sources, &tree)).contains("\"text\":\"deep\""));
+    }
+
+    fn state_sources(pairs: &[(&str, JVal)]) -> BindingSources {
+        let mut sources = BindingSources::default();
+        for (k, v) in pairs {
+            sources.state.insert((*k).into(), v.clone());
+        }
+        sources
+    }
+
+    fn resolved_json(tree: &str, sources: &BindingSources) -> String {
+        encode_node(&resolve_tree(
+            sources,
+            &decode_node(tree).expect("the fixture decodes"),
+        ))
+    }
+
+    #[test]
+    fn a_state_bound_select_keeps_a_writable_binding_carrying_the_resolved_value() {
+        let tree = r#"{"id":"s","kind":{"$type":"Select","label":"l","source":{"$type":"Static","value":[]},"value":{"$type":"State","key":"choice","defaultValue":"a"}}}"#;
+        let out = resolved_json(tree, &state_sources(&[("choice", JVal::Str("b".into()))]));
+        assert!(
+            out.contains(r#""value":{"$type":"State","defaultValue":"b","key":"choice"}"#),
+            "the pick still has somewhere to go, showing the resolved value: {out}"
+        );
+        // The next re-resolution of the same base tree reads a later pick.
+        let out = resolved_json(tree, &state_sources(&[("choice", JVal::Str("c".into()))]));
+        assert!(out.contains(r#""defaultValue":"c""#), "{out}");
+    }
+
+    #[test]
+    fn a_filter_bound_select_keeps_a_writable_binding() {
+        let tree = r#"{"id":"s","kind":{"$type":"Select","label":"l","source":{"$type":"Static","value":[]},"value":{"$type":"Filter","name":"region","defaultValue":"n"}}}"#;
+        let mut sources = BindingSources::default();
+        sources
+            .filters
+            .insert("region".into(), JVal::Str("s".into()));
+        let out = resolved_json(tree, &sources);
+        assert!(out.contains(r#""$type":"Filter""#), "{out}");
+        assert!(out.contains(r#""defaultValue":"s""#), "{out}");
+    }
+
+    #[test]
+    fn tabs_and_disclosure_keep_their_writable_bindings() {
+        let sources = state_sources(&[("tab", JVal::Num(1.0)), ("open", JVal::Bool(true))]);
+        let tabs = r#"{"id":"t","kind":{"$type":"Tabs","activeIndex":{"$type":"State","key":"tab","defaultValue":0},"children":[]}}"#;
+        let out = resolved_json(tabs, &sources);
+        assert!(
+            out.contains(r#""activeIndex":{"$type":"State","defaultValue":1,"key":"tab"}"#),
+            "{out}"
+        );
+        let disc = r#"{"id":"d","kind":{"$type":"Disclosure","defaultOpen":false,"heading":"h","open":{"$type":"State","key":"open","defaultValue":false},"children":[]}}"#;
+        let out = resolved_json(disc, &sources);
+        assert!(
+            out.contains(r#""open":{"$type":"State","defaultValue":true,"key":"open"}"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_non_writable_binding_shape_still_substitutes_as_a_static() {
+        let tree = r#"{"id":"m","kind":{"$type":"Metric","label":"l","value":{"$type":"State","key":"n","defaultValue":0}}}"#;
+        let out = resolved_json(tree, &state_sources(&[("n", JVal::Num(7.0))]));
+        assert!(
+            out.contains(r#""value":{"$type":"Static","value":7}"#),
+            "{out}"
+        );
     }
 }
