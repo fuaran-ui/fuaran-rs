@@ -2218,8 +2218,8 @@ html[data-fuaran-disconnected]::before {
   /* ── surface baselines & focus / selection (10 vars) ─────────── */
   --fuaran-surface-bg: #ffffff;
   --fuaran-surface-ink: #1f2937;
-  --fuaran-surface-secondary-ink: #6b7280;
-  --fuaran-surface-muted-ink: #6b7280;
+  --fuaran-surface-secondary-ink: #636b79;
+  --fuaran-surface-muted-ink: #636b79;
   --fuaran-surface-rule: #e5e7eb;
   --fuaran-surface-control-border: #d1d5db;
   --fuaran-focus-ring-color: #93c5fd;
@@ -2237,7 +2237,7 @@ html[data-fuaran-disconnected]::before {
 
   --fuaran-tone-subdued-bg: #f3f4f6;
   --fuaran-tone-subdued-border: #d1d5db;
-  --fuaran-tone-subdued-fg: #6b7280;
+  --fuaran-tone-subdued-fg: #636b79;
   --fuaran-tone-subdued-outline-border: #d1d5db;
   --fuaran-tone-subdued-solid-bg: #6b7280;
   --fuaran-tone-subdued-on-solid: #ffffff;
@@ -2535,6 +2535,24 @@ html[data-fuaran-disconnected]::before {
   padding: var(--fuaran-space-lg, 16px);
 }
 
+/* A Section or Aside whose node declares Solid is filled with its tone's solid
+   colour, and the wrapper's ink is the tone's on-solid colour. Its content sits
+   on that fill: inside the landmark the neutral inks content draws with (the
+   default and subdued tones' and the surface's) take the wrapper's ink, and the
+   neutral fills (the same tones' and the surface's) go clear, so a nested box
+   sits on the fill instead of cutting a light hole in it. A nested node with a
+   tone of its own keeps that tone's pair. */
+.fuaran-node.fuaran-appearance-solid > :is(.fuaran-box-section, .fuaran-box-aside) {
+  --fuaran-tone-default-fg: currentColor;
+  --fuaran-tone-subdued-fg: currentColor;
+  --fuaran-surface-ink: currentColor;
+  --fuaran-surface-secondary-ink: currentColor;
+  --fuaran-surface-muted-ink: currentColor;
+  --fuaran-tone-default-bg: transparent;
+  --fuaran-tone-subdued-bg: transparent;
+  --fuaran-surface-bg: transparent;
+}
+
 body {
   background: var(--fuaran-tone-default-bg, #f9fafb);
   color: var(--fuaran-tone-default-fg, #1f2937);
@@ -2608,7 +2626,7 @@ body {
   background: transparent;
   border: none;
   padding: var(--fuaran-tab-padding-y, 8px) var(--fuaran-tab-padding-x, 24px);
-  color: var(--fuaran-tab-text-color, #6b7280);
+  color: var(--fuaran-tab-text-color, #636b79);
 }
 
 .fuaran-tab::after {
@@ -2671,7 +2689,7 @@ body {
 .fuaran-stepper-step {
   border-radius: 50%;
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   font-weight: var(--fuaran-font-weight-medium, 500);
 }
 
@@ -2722,7 +2740,7 @@ body {
 }
 
 .fuaran-disclosure-summary::after {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-layout-disclosure[open] > .fuaran-disclosure-summary {
@@ -2750,7 +2768,7 @@ body {
 
 .fuaran-label-value-row-help {
   font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-label-value-row-value {
@@ -2780,7 +2798,7 @@ body {
   font-size: var(--fuaran-text-xs, 12px);
   font-style: italic;
   font-weight: var(--fuaran-font-weight-regular, 400);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-heading-lead {
@@ -2795,7 +2813,7 @@ body {
 
 .fuaran-derivation-toggle,
 .fuaran-chart-table-toggle {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   border-radius: var(--fuaran-radius-sm, 4px);
   padding: 0 var(--fuaran-space-xs, 4px);
 }
@@ -2831,7 +2849,7 @@ body {
 .fuaran-derivation-schema,
 .fuaran-derivation-rows,
 .fuaran-derivation-pruned {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-derivation-step-pruned .fuaran-derivation-verb {
@@ -2881,7 +2899,7 @@ body {
 }
 
 .fuaran-chart-table-limit {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-grid-cell.fuaran-refresh-changed,
@@ -2965,7 +2983,7 @@ body {
 .fuaran-metric-label {
   font-size: var(--fuaran-text-sm, 13px);
   font-weight: var(--fuaran-font-weight-medium, 500);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -2977,7 +2995,7 @@ body {
 
 .fuaran-metric-trend {
   font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-metric-trend-improving {
@@ -2989,17 +3007,17 @@ body {
 }
 
 .fuaran-metric-trend-unchanged {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-metric-subtext {
   font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-metric-icon {
   font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-fact {
@@ -3067,7 +3085,7 @@ body {
 .fuaran-fact-label {
   font-size: var(--fuaran-text-sm, 13px);
   font-weight: var(--fuaran-font-weight-medium, 500);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -3084,12 +3102,12 @@ body {
 
 .fuaran-fact-icon {
   font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-fact-help {
   font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-markdown {
@@ -3114,12 +3132,12 @@ body {
   font-size: var(--fuaran-text-xs, 12px);
   font-weight: var(--fuaran-font-weight-medium, 500);
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-badge-neutral {
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-badge-brand {
@@ -3239,7 +3257,7 @@ body {
 .fuaran-callout-subdued {
   border-left-color: var(--fuaran-tone-subdued-border, #d1d5db);
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-callout-brand {
@@ -3276,6 +3294,87 @@ body {
   font-weight: var(--fuaran-font-weight-semibold, 600);
 }
 
+/* A callout draws a declared appearance on its own box, and its wrapper draws
+   none of it (one painter, below in fuaran.utilities). Subtle is the callout's
+   own look, its tone's tint and start stripe; Plain drops the tint; Outline drops
+   it and frames the box in the tone's outline border, the stripe kept; Solid
+   fills the box, stripe and all, with the tone's solid colour. */
+.fuaran-kind-callout.fuaran-appearance-plain > .fuaran-callout,
+.fuaran-kind-callout.fuaran-appearance-outline > .fuaran-callout {
+  background: transparent;
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline > .fuaran-callout {
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-outline-border, #e5e7eb);
+  border-inline-start-width: 4px;
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-subdued > .fuaran-callout {
+  border-color: var(--fuaran-tone-subdued-outline-border, #d1d5db);
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-brand > .fuaran-callout {
+  border-color: var(--fuaran-tone-brand-outline-border, #93c5fd);
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-success > .fuaran-callout {
+  border-color: var(--fuaran-tone-success-outline-border, #6ee7b7);
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-warning > .fuaran-callout {
+  border-color: var(--fuaran-tone-warning-outline-border, #fcd34d);
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-critical > .fuaran-callout {
+  border-color: var(--fuaran-tone-critical-outline-border, #fca5a5);
+}
+
+.fuaran-kind-callout.fuaran-appearance-outline.fuaran-tone-info > .fuaran-callout {
+  border-color: var(--fuaran-tone-info-outline-border, #93c5fd);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-default-solid-bg, #1f2937);
+  background: var(--fuaran-tone-default-solid-bg, #1f2937);
+  color: var(--fuaran-tone-default-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-subdued > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-subdued-solid-bg, #6b7280);
+  background: var(--fuaran-tone-subdued-solid-bg, #6b7280);
+  color: var(--fuaran-tone-subdued-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-brand > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-brand-solid-bg, #1d4ed8);
+  background: var(--fuaran-tone-brand-solid-bg, #1d4ed8);
+  color: var(--fuaran-tone-brand-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-success > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-success-solid-bg, #047857);
+  background: var(--fuaran-tone-success-solid-bg, #047857);
+  color: var(--fuaran-tone-success-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-warning > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-warning-solid-bg, #b45309);
+  background: var(--fuaran-tone-warning-solid-bg, #b45309);
+  color: var(--fuaran-tone-warning-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-critical > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-critical-solid-bg, #b91c1c);
+  background: var(--fuaran-tone-critical-solid-bg, #b91c1c);
+  color: var(--fuaran-tone-critical-on-solid, #ffffff);
+}
+
+.fuaran-kind-callout.fuaran-appearance-solid.fuaran-tone-info > .fuaran-callout {
+  border-inline-start-color: var(--fuaran-tone-info-solid-bg, #1e40af);
+  background: var(--fuaran-tone-info-solid-bg, #1e40af);
+  color: var(--fuaran-tone-info-on-solid, #ffffff);
+}
+
 .fuaran-callout-dismiss {
   background: transparent;
   border: none;
@@ -3303,7 +3402,7 @@ body {
 }
 
 .fuaran-progress-subdued .fuaran-progress-fill {
-  background: var(--fuaran-tone-subdued-fg, #6b7280);
+  background: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-progress-brand .fuaran-progress-fill {
@@ -3332,7 +3431,7 @@ body {
 
 .fuaran-progress-caveat {
   font-size: 11px;
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   font-style: italic;
 }
 
@@ -3411,7 +3510,7 @@ body {
 
 .fuaran-pill-subdued {
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-pill-brand {
@@ -3573,7 +3672,7 @@ body {
 }
 
 .fuaran-kind-button.fuaran-appearance-plain.fuaran-tone-subdued > .fuaran-button {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-kind-button.fuaran-appearance-plain.fuaran-tone-success > .fuaran-button {
@@ -3655,7 +3754,7 @@ body {
 }
 
 .fuaran-kind-button.fuaran-appearance-outline.fuaran-tone-subdued > .fuaran-button {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   border-color: var(--fuaran-tone-subdued-outline-border, #d1d5db);
 }
 
@@ -3758,7 +3857,7 @@ body {
 }
 
 .fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact.fuaran-tone-subdued > .fuaran-button {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-kind-button.fuaran-appearance-plain.fuaran-weight-compact.fuaran-tone-critical > .fuaran-button {
@@ -3974,7 +4073,7 @@ body {
 .fuaran-curve-table th {
   padding: 0 var(--fuaran-space-xs, 4px);
   font-weight: var(--fuaran-font-weight-medium, 500);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-form-fieldset {
@@ -3987,12 +4086,12 @@ body {
 .fuaran-file-upload-label {
   font-size: var(--fuaran-text-sm, 13px);
   font-weight: var(--fuaran-font-weight-medium, 500);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-form-help {
   font-size: 11px;
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-form-submit {
@@ -4031,7 +4130,7 @@ body {
 
 .fuaran-field-range-sep,
 .fuaran-filter-range-sep {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-field-slider {
@@ -4088,14 +4187,14 @@ body {
   border: var(--fuaran-border-width, 1px) dashed var(--fuaran-tone-default-border, #e5e7eb);
   border-radius: var(--fuaran-radius-md, 6px);
   padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   font-size: var(--fuaran-text-sm, 13px);
 }
 
 .fuaran-grid-header,
 .fuaran-table-header {
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
   font-weight: var(--fuaran-font-weight-medium, 500);
   font-size: var(--fuaran-text-xs, 12px);
@@ -4295,13 +4394,13 @@ body {
 .fuaran-custom-label {
   font-weight: var(--fuaran-font-weight-semibold, 600);
   font-size: var(--fuaran-text-xs, 12px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-custom-props {
-  font-family: monospace;
+  font-family: var(--fuaran-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
   font-size: 11px;
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-custom-summary {
@@ -4310,7 +4409,7 @@ body {
 }
 
 .fuaran-custom-defects {
-  font-family: monospace;
+  font-family: var(--fuaran-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
   font-size: 11px;
   color: var(--fuaran-tone-warning-fg, #92400e);
 }
@@ -4330,7 +4429,7 @@ body {
 .fuaran-segmented-horizontal .fuaran-segmented-option {
   background: transparent;
   border: none;
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
   font: inherit;
   border-radius: var(--fuaran-radius-sm, 4px);
@@ -4439,7 +4538,7 @@ html[data-fuaran-disconnected]::before {
 .fuaran-media-transcript-summary {
   font-weight: var(--fuaran-font-weight-semibold, 600);
   font-size: var(--fuaran-text-sm, 13px);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
 }
 
@@ -4535,7 +4634,7 @@ html[data-fuaran-disconnected]::before {
 }
 
 .fuaran-divider-labelled {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   font-size: var(--fuaran-text-sm, 13px);
 }
 
@@ -4591,7 +4690,7 @@ html[data-fuaran-disconnected]::before {
   background: transparent;
   font-size: var(--fuaran-text-lg, 16px);
   line-height: 1;
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
   padding: var(--fuaran-space-xs, 4px);
 }
 
@@ -4642,6 +4741,12 @@ html[data-fuaran-disconnected]::before {
   line-height: 1.5;
 }
 
+/* The browser's own rule gives `code` its generic monospace, which would win over
+   the stack inherited from the pre: the code element names the theme's stack. */
+.fuaran-codeblock-code {
+  font-family: var(--fuaran-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+}
+
 .fuaran-codeblock-copy {
   padding: var(--fuaran-space-xs, 4px) var(--fuaran-space-sm, 8px);
   border: var(--fuaran-border-width, 1px) solid var(--fuaran-code-copy-border, #45475a);
@@ -4678,7 +4783,7 @@ html[data-fuaran-disconnected]::before {
 
 .fuaran-math-source {
   font-family: var(--fuaran-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 }
 
@@ -4702,14 +4807,14 @@ html[data-fuaran-disconnected]::before {
   font-size: var(--fuaran-text-lg, 16px);
   font-weight: var(--fuaran-font-weight-regular, 400);
   line-height: var(--fuaran-line-height-relaxed, 1.75);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-role-caption {
   font-size: var(--fuaran-text-xs, 12px);
   font-style: italic;
   font-weight: var(--fuaran-font-weight-regular, 400);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-voice-display {
@@ -4734,7 +4839,7 @@ html[data-fuaran-disconnected]::before {
 }
 
 .fuaran-appearance-plain.fuaran-tone-subdued {
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-appearance-plain.fuaran-tone-brand {
@@ -4771,7 +4876,7 @@ html[data-fuaran-disconnected]::before {
 
 .fuaran-appearance-subtle.fuaran-tone-subdued {
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-appearance-subtle.fuaran-tone-brand {
@@ -4812,7 +4917,7 @@ html[data-fuaran-disconnected]::before {
 
 .fuaran-appearance-outline.fuaran-tone-subdued {
   border-color: var(--fuaran-tone-subdued-outline-border, #d1d5db);
-  color: var(--fuaran-tone-subdued-fg, #6b7280);
+  color: var(--fuaran-tone-subdued-fg, #636b79);
 }
 
 .fuaran-appearance-outline.fuaran-tone-brand {
@@ -4895,7 +5000,7 @@ html[data-fuaran-disconnected]::before {
    .fuaran-<element>`), so their wrapper draws none of it; every other kind's
    wrapper keeps drawing. A kind that gains element painters joins this list,
    and a test holds the two together. */
-.fuaran-node:is(.fuaran-kind-button, .fuaran-kind-badge)[class*="fuaran-appearance-"] {
+.fuaran-node:is(.fuaran-kind-button, .fuaran-kind-badge, .fuaran-kind-callout)[class*="fuaran-appearance-"] {
   background: transparent;
   border-color: transparent;
   border-width: 0;
@@ -4910,7 +5015,6 @@ html[data-fuaran-disconnected]::before {
   font-size: var(--fuaran-text-sm, 13px);
 }
 
-.fuaran-weight-compact > .fuaran-card,
 .fuaran-weight-compact > .fuaran-callout,
 .fuaran-weight-compact > .fuaran-metric {
   padding: var(--fuaran-space-sm, 8px);
@@ -4925,7 +5029,6 @@ html[data-fuaran-disconnected]::before {
   --fuaran-button-pad-x: var(--fuaran-space-lg, 16px);
 }
 
-.fuaran-weight-spacious > .fuaran-card,
 .fuaran-weight-spacious > .fuaran-callout,
 .fuaran-weight-spacious > .fuaran-metric {
   padding: var(--fuaran-space-xl, 24px);
@@ -4936,10 +5039,9 @@ html[data-fuaran-disconnected]::before {
 }
 
 .fuaran-emphasis-quiet > .fuaran-text {
-  color: var(--fuaran-surface-secondary-ink, #6b7280);
+  color: var(--fuaran-surface-secondary-ink, #636b79);
 }
 
-.fuaran-emphasis-quiet > .fuaran-card,
 .fuaran-emphasis-quiet > .fuaran-callout,
 .fuaran-emphasis-quiet > .fuaran-metric {
   border-color: transparent;
@@ -4953,7 +5055,6 @@ html[data-fuaran-disconnected]::before {
   font-weight: var(--fuaran-font-weight-semibold, 600);
 }
 
-.fuaran-emphasis-loud > .fuaran-card,
 .fuaran-emphasis-loud > .fuaran-callout,
 .fuaran-emphasis-loud > .fuaran-metric {
   border-color: var(--fuaran-accent-outline-border, #835ac3);
