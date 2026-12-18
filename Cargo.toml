@@ -217,6 +217,14 @@ path = "src/lib.rs"
 # emitted into the cdylib + staticlib on every target.
 crate-type = ["lib", "cdylib", "staticlib"]
 
+# Phase 3058: the seeds / render / diff / transform microbenchmarks. A plain
+# `main` over the standard library's clock rather than a harness crate, so the
+# crate stays free of third-party dependencies; the readings are recorded in
+# `docs/PERF-BASELINE.md`.
+[[bench]]
+name = "render_and_transform"
+harness = false
+
 # A small, deterministic `wasm32` artefact: optimise for size, strip debug
 # symbols.
 #
