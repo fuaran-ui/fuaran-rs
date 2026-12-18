@@ -2197,7 +2197,6 @@ pub fn lower_chart_with(
     // The pie arm's guard + shares are resolved here for the same reason: its
     // legend labels carry them ("name (NN%)"), so they are layout input, not
     // output.
-    let is_pie = matches!(kind, ChartKind::Pie);
     let pie_values: &[f64] = if is_pie && m == 1 { &series[0] } else { &[] };
     let pie_total: f64 = pie_values.iter().sum();
     // The Phase-638 bounded-v1 guard, unchanged and merely lifted: exactly one
