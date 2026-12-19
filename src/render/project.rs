@@ -609,6 +609,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             size_field: spec.size_field.clone(),
             sort_by: spec.sort_by.clone(),
             path_field: spec.path_field.clone(),
+            // Phase 2843 — the layout members: a declaration and a column name,
+            // not text; they project through untouched.
+            orientation: spec.orientation,
+            facet_field: spec.facet_field.clone(),
             on_point_click: spec.on_point_click,
         }),
         NodeKind::Map(spec) => NodeKind::Map(spec.clone()),
