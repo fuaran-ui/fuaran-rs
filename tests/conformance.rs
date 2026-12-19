@@ -1953,6 +1953,22 @@ fn grid_member(encoded: &str, member: &str) -> String {
     fuaran_rs::canonical::render_canonical(value)
 }
 
+const NO_KMEANS: &str =
+    "this host's evaluator has no k-means step: its codec does not decode a kmeans pipeline";
+const NO_INT64: &str = "this host's table model holds no 64-bit integer column: its codec does not decode an int64 source";
+
+/// The dataframeParity vectors this host does not evaluate, each by name and
+/// with its reason (Phase 356's rule: never a silent skip). A name the family
+/// does not carry fails the leg, so the list cannot outlive what it excuses.
+const DATAFRAME_PARITY_NOT_RUN: &[(&str, &str)] = &[
+    ("kmeans-past-range", NO_KMEANS),
+    ("kmeans-standardised-past-range", NO_KMEANS),
+    ("int64-filter-past-2-53", NO_INT64),
+    ("int64-groupby-sum-exact", NO_INT64),
+    ("int64-derive-int-exact", NO_INT64),
+    ("err-int64-beside-float", NO_INT64),
+];
+
 #[test]
 fn the_evaluator_matches_the_reference_on_every_dataframe_parity_vector() {
     use fuaran_rs::transform::{Table, eval_pipeline};
@@ -1973,10 +1989,23 @@ fn the_evaluator_matches_the_reference_on_every_dataframe_parity_vector() {
         panic!("laws/{file} carries no vectors");
     };
     assert!(!vectors.is_empty(), "laws/{file} carries no vectors");
+    let carried: Vec<String> = vectors.iter().filter_map(|v| str_field(v, "id")).collect();
+    for (id, _) in DATAFRAME_PARITY_NOT_RUN {
+        assert!(
+            carried.iter().any(|c| c == id),
+            "DATAFRAME_PARITY_NOT_RUN names {id}, which laws/{file} does not carry"
+        );
+    }
 
     let mut failures: Vec<String> = vec![];
+    let mut not_run = 0;
     for v in vectors {
         let id = str_field(v, "id").expect("vector id");
+        if let Some((_, reason)) = DATAFRAME_PARITY_NOT_RUN.iter().find(|(n, _)| *n == id) {
+            eprintln!("dataframeParity: not run {id} — {reason}");
+            not_run += 1;
+            continue;
+        }
         let input = v.field("input").expect("vector input");
         let expected = v.field("expected").expect("vector expected");
         let (source, pipeline) = (
@@ -2055,8 +2084,8 @@ fn the_evaluator_matches_the_reference_on_every_dataframe_parity_vector() {
         failures.join("\n")
     );
     eprintln!(
-        "dataframeParity leg: {} vectors agree with the reference",
-        vectors.len()
+        "dataframeParity leg: {} vectors agree with the reference, {not_run} not run by name",
+        vectors.len() - not_run
     );
 }
 

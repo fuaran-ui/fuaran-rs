@@ -705,12 +705,18 @@ fn quotient_cell(mode: RoundingMode, scale: i64, a: &Cell, b: &Cell) -> Result<C
     }
 }
 
-/// Round half away from zero — host-independent (not banker's rounding).
+/// Round half away from zero — host-independent (not banker's rounding). The
+/// fraction is read EXACTLY, `x - floor x` (or `ceil x - x` below zero), and
+/// compared with one half, as the reference does (fuaran-core#623): `floor (x +
+/// 0.5)` rounded the sum first, so 0.49999999999999994 answered 1 and an odd
+/// whole float between 2^52 and 2^53 answered the next one up.
 fn round_half_away(x: f64) -> f64 {
     if x >= 0.0 {
-        (x + 0.5).floor()
+        let f = x.floor();
+        if x - f >= 0.5 { f + 1.0 } else { f + 0.0 }
     } else {
-        (x - 0.5).ceil()
+        let c = x.ceil();
+        if c - x >= 0.5 { c - 1.0 } else { c }
     }
 }
 
@@ -928,6 +934,11 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
     match func {
         ScalarFn::Pow | ScalarFn::Exp | ScalarFn::Ln | ScalarFn::Log10 => apply_power(func, args),
         ScalarFn::Abs => unary(&|c| match c {
+            // fuaran-core#623: the magnitude of the least int32 is past the
+            // band, refused by name.
+            Cell::Int(v) if v.unsigned_abs() > i32::MAX as u64 => Err(EvalError::TypeError {
+                detail: format!("abs overflowed int32: {}", v.unsigned_abs()),
+            }),
             Cell::Int(v) => Ok(Cell::Int(v.abs())),
             Cell::Float(v) => Ok(Cell::Float(v.abs())),
             Cell::Decimal(s) => decimal_result("abs", decimal::abs(s)),
@@ -1880,6 +1891,20 @@ fn float_mean(nums: &[f64]) -> Cell {
         NULL
     } else {
         Cell::Float(nums.iter().sum::<f64>() / nums.len() as f64)
+    }
+}
+
+/// A window's mean. Where the window total left the float range while every
+/// value is finite, the values are summed again at a quarter (exact for a
+/// normal value), divided, and scaled back by four, as the reference does
+/// (fuaran-core#623); every other window answers the plain mean.
+fn rolling_mean(nums: &[f64]) -> Cell {
+    let total: f64 = nums.iter().sum();
+    if total.is_infinite() && nums.iter().all(|x| x.is_finite()) {
+        let quarter: f64 = nums.iter().map(|x| x * 0.25).sum();
+        Cell::Float(quarter / nums.len() as f64 * 4.0)
+    } else {
+        float_mean(nums)
     }
 }
 
@@ -3032,7 +3057,7 @@ fn eval_window(
                             other => as_num(other),
                         })
                         .collect();
-                    float_mean(&nums)
+                    rolling_mean(&nums)
                 })
                 .collect(),
         };
