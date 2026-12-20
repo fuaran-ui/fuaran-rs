@@ -358,6 +358,29 @@ body {
   margin: var(--fuaran-space-xs, 4px) 0 0;
 }
 
+/* A chart drawn in both layouts shows the one that fits its container. 480px
+   is the chart lowering's one compact threshold: a container narrower than it
+   shows the compact drawing, a wider one the wide drawing, and a browser without
+   container queries the wide drawing, which is the fallback. A layout mechanic
+   rather than a look, so a replaced skin keeps it. */
+.fuaran-chart-layouts {
+  container: fuaran-chart / inline-size;
+}
+
+.fuaran-chart-layout-compact {
+  display: none;
+}
+
+@container fuaran-chart (width < 480px) {
+  .fuaran-chart-layout-wide {
+    display: none;
+  }
+
+  .fuaran-chart-layout-compact {
+    display: block;
+  }
+}
+
 .fuaran-refresh-host {
   position: relative;
 }
@@ -2199,7 +2222,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:129a4068acc1c210
+/* fuaran-vocabulary-fingerprint: fv1:c57a89d90c543ff7
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
