@@ -586,6 +586,7 @@
     "Kind.Chart",
     "Kind.Chart.annotations",
     "Kind.Chart.dataLabels",
+    "Kind.Chart.exportable",
     "Kind.Chart.facetField",
     "Kind.Chart.interval",
     "Kind.Chart.kind",

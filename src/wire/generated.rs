@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "7c4f93c600746b2f2ad9be3053d141d6fdf08f2b19d0cb49fe998cfe9a39ac0a";
+pub const IDL_SHA256: &str = "0c215e544ca2db51bfcfaf9130105dcddc05121f27d8f033cf2c65d8191d8d58";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -588,6 +588,7 @@ pub struct ChartSpec {
     pub path_field: Option<String>,
     pub orientation: Orientation,
     pub facet_field: Option<String>,
+    pub exportable: bool,
     pub on_point_click: Option<Closure>,
 }
 
@@ -2612,6 +2613,7 @@ pub(crate) mod defaults {
     pub(crate) const CALLOUT_DISMISSABLE: bool = false;
     pub(crate) const CHART_STACKED: bool = false;
     pub(crate) const CHART_ORIENTATION: Orientation = Orientation::Vertical;
+    pub(crate) const CHART_EXPORTABLE: bool = false;
     pub(crate) const CODE_BLOCK_COPYABLE: bool = true;
     pub(crate) const CODE_BLOCK_LINE_NUMBERS: bool = false;
     pub(crate) const DATA_GRID_EDITABLE: bool = false;
@@ -2743,7 +2745,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2800,6 +2802,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_facet_field {
             f.push(field("facetField", s(x)));
+        }
+        if *m_exportable != defaults::CHART_EXPORTABLE {
+            f.push(field("exportable", boolean(*m_exportable)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -4746,8 +4751,9 @@ pub(super) mod gen_decode {
         let m_path_field = field_opt(path, fields, "pathField", &[], dec_string)?;
         let m_orientation = field_or(path, fields, "orientation", &[], defaults::CHART_ORIENTATION, decode_orientation)?;
         let m_facet_field = field_opt(path, fields, "facetField", &[], dec_string)?;
+        let m_exportable = field_or(path, fields, "exportable", &[], defaults::CHART_EXPORTABLE, as_bool)?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -7528,6 +7534,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart",
     "Kind.Chart.annotations",
     "Kind.Chart.dataLabels",
+    "Kind.Chart.exportable",
     "Kind.Chart.facetField",
     "Kind.Chart.interval",
     "Kind.Chart.kind",
@@ -7964,6 +7971,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "pathField", false),
     ("Chart", "orientation", false),
     ("Chart", "facetField", false),
+    ("Chart", "exportable", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

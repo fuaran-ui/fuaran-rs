@@ -613,6 +613,8 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             // not text; they project through untouched.
             orientation: spec.orientation,
             facet_field: spec.facet_field.clone(),
+            // Phase 2768 — a declaration, not text; it projects through untouched.
+            exportable: spec.exportable,
             on_point_click: spec.on_point_click,
         }),
         NodeKind::Map(spec) => NodeKind::Map(spec.clone()),
