@@ -75,6 +75,45 @@ fn edited_label(i: usize) -> String {
     format!("Edited {i}")
 }
 
+// ─── Fixtures: the chart surface (Phase 3059) ───────────────────────────────
+
+/// Charts on the chart surface: the `sites-24` shape, one Bar chart a site.
+const CHARTS: usize = 24;
+
+/// Rows each chart plots: a month a row, three numeric columns.
+const CHART_ROWS: usize = 12;
+
+/// One chart over static rows whose series it reads off the rows (an empty
+/// `yFields`), the shape a Transform-fed site chart has, so the lowering and
+/// the data table each derive the series.
+fn chart(i: usize) -> String {
+    let rows: Vec<String> = (0..CHART_ROWS)
+        .map(|r| {
+            format!(
+                r#"{{"month":"2026-{m:02}","orders":{o},"returns":{t},"margin":{g}}}"#,
+                m = r + 1,
+                o = (i * 7 + r * 13) % 97,
+                t = (i * 3 + r * 5) % 17,
+                g = (i + r * 11) % 41
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"id":"chart-{i}","kind":{{"$type":"Chart","kind":"Bar","source":{{"$type":"Static","value":[{}]}},"stacked":false,"title":{{"$type":"Literal","text":"Site {i}"}},"xField":"month","yFields":[]}}}}"#,
+        rows.join(",")
+    )
+}
+
+/// The chart surface: `CHARTS` charts under one box.
+fn chart_surface() -> Node {
+    let children: Vec<String> = (0..CHARTS).map(chart).collect();
+    let doc = format!(
+        r#"{{"id":"root","kind":{{"$type":"Box","children":[{}],"layout":{{"$type":"Flex","direction":"Vertical","wrap":false}},"role":"Card"}}}}"#,
+        children.join(",")
+    );
+    decode_node(&doc).expect("the generated chart surface decodes")
+}
+
 // ─── Fixtures: the Transform tables ─────────────────────────────────────────
 
 /// Rows on each side of the join, and in every other table leg.
@@ -243,6 +282,13 @@ fn legs() -> Vec<Leg> {
     });
     assert_eq!(encode_node(&replayed), encode_node(&edited));
 
+    // render_charts (Phase 3059): every chart lowers and offers its data table.
+    let charts = chart_surface();
+    let chart_sources = BindingSources::default();
+    let chart_html = render_to_html(&charts, &chart_sources);
+    assert_eq!(occurrences(&chart_html, "fuaran-chart-table-host"), CHARTS);
+    assert_eq!(occurrences(&chart_html, "<svg"), CHARTS);
+
     let table = orders();
 
     // filter: amount >= 50, counted directly from the generator.
@@ -329,6 +375,10 @@ fn legs() -> Vec<Leg> {
         Leg {
             name: "render.render_to_html",
             run: Box::new(move || fnv1a(render_to_html(&tree_render, &seeded).as_bytes())),
+        },
+        Leg {
+            name: "render.charts_24",
+            run: Box::new(move || fnv1a(render_to_html(&charts, &chart_sources).as_bytes())),
         },
         Leg {
             name: "diff.diff",
