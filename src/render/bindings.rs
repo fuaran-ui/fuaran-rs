@@ -361,6 +361,41 @@ fn jval_to_cell(j: &JVal) -> Option<Cell> {
     }
 }
 
+/// A parameter as an error names it.
+fn param_words(owner: &str, p: &TransformParam) -> String {
+    match &p.field {
+        Some(field) => format!("{owner} param '{}' field '{field}'", p.name),
+        None => format!("{owner} param '{}'", p.name),
+    }
+}
+
+/// Phase 3255 (D93) — what a parameter takes of its source's value: the value, or the
+/// one member its `field` names. No value, no such member, and a null in either place
+/// are all unset; a value that is no object is an error.
+fn param_value<'a>(
+    p: &TransformParam,
+    resolved: Resolution<'a>,
+    whose: &str,
+) -> Result<Resolution<'a>, String> {
+    let (Some(field), Resolution::Resolved(value)) = (&p.field, &resolved) else {
+        return Ok(resolved);
+    };
+    let held = match value {
+        Value::Json(j) => *j,
+        Value::Static(StaticValue::Ast(j)) => j,
+        Value::Static(StaticValue::StringOpt(None)) => &JVal::Null,
+        _ => return Err(format!("{whose} reads a value that is not an object")),
+    };
+    match held {
+        JVal::Null => Ok(Resolution::NotResolved),
+        JVal::Obj(_) => Ok(match held.field(field) {
+            None | Some(JVal::Null) => Resolution::NotResolved,
+            Some(member) => Resolution::Resolved(Value::Json(member)),
+        }),
+        _ => Err(format!("{whose} reads a value that is not an object")),
+    }
+}
+
 /// Coerce a resolved LIST value to the `Vec<Cell>` a `Transform` LIST param
 /// substitutes (Phase 610) — a multi-select chip's selection. Element coercion
 /// is [`jval_to_cell`]'s, so a list element and a scalar param cannot disagree
@@ -525,7 +560,8 @@ fn eval_transform_frame_depth(
     let mut list_env = transform::ListEnv::new();
     let mut unbound: BTreeSet<String> = BTreeSet::new();
     for p in params {
-        match resolve_depth(sources, &p.from, depth + 1) {
+        let whose = param_words("Transform", p);
+        match param_value(p, resolve_depth(sources, &p.from, depth + 1), &whose)? {
             Resolution::Resolved(value) => match value_to_cell(&value) {
                 Some(cell) => {
                     env.insert(p.name.clone(), cell);
@@ -543,10 +579,7 @@ fn eval_transform_frame_depth(
                         list_env.insert(p.name.clone(), cells);
                     }
                     None => {
-                        return Err(format!(
-                            "Transform param '{}' resolved to a non-scalar value",
-                            p.name
-                        ));
+                        return Err(format!("{whose} resolved to a non-scalar value"));
                     }
                 },
             },
@@ -825,7 +858,8 @@ fn eval_binding_expr_depth(
     let mut env = transform::EvalEnv::new();
     let mut list_env = transform::ListEnv::new();
     for p in params.as_deref().unwrap_or(&[]) {
-        match resolve_depth(sources, &p.from, depth + 1) {
+        let whose = param_words("Expr", p);
+        match param_value(p, resolve_depth(sources, &p.from, depth + 1), &whose)? {
             Resolution::Resolved(value) => match value_to_cell(&value) {
                 Some(cell) => {
                     env.insert(p.name.clone(), cell);
@@ -835,10 +869,7 @@ fn eval_binding_expr_depth(
                         list_env.insert(p.name.clone(), cells);
                     }
                     None => {
-                        return Err(format!(
-                            "Expr param '{}' resolved to a non-scalar value",
-                            p.name
-                        ));
+                        return Err(format!("{whose} resolved to a non-scalar value"));
                     }
                 },
             },
@@ -1046,58 +1077,58 @@ pub enum ResolvedRows<'a> {
     NotResolved,
 }
 
-/// The `(min, max)` pair of a `Range` control's value binding: the typed
-/// `Static` pair, a source-supplied `{min, max}` object, or a two-element
-/// array.
-pub fn resolve_float_pair(sources: &BindingSources, binding: &Binding) -> Option<(f64, f64)> {
+/// The ends a range control's slot holds, by the wire's names for them: the typed
+/// `Static` pair, a source-supplied object, or a two-element array. A reader gives them
+/// one at a time (Phase 3255), so either may be missing. They are deliberately NOT
+/// checked for ordering: the spec's ordered-pair rule binds a LITERAL on the wire, and a
+/// resolved value's ordering is a runtime concern.
+fn resolve_ends<T>(
+    sources: &BindingSources,
+    binding: &Binding,
+    [first, last]: [&str; 2],
+    read: impl Fn(&JVal) -> Option<T>,
+    declared: impl Fn(&StaticValue) -> Option<(T, T)>,
+) -> (Option<T>, Option<T>) {
     match resolve(sources, binding) {
-        Resolution::Resolved(Value::Static(StaticValue::FloatPair(a, b))) => Some((*a, *b)),
-        Resolution::Resolved(Value::Json(j)) => match j {
-            JVal::Arr(items) if items.len() == 2 => {
-                match (jval_number(&items[0]), jval_number(&items[1])) {
-                    (Some(a), Some(b)) => Some((a, b)),
-                    _ => None,
-                }
-            }
-            JVal::Obj(_) => match (
-                j.field("min").and_then(jval_number),
-                j.field("max").and_then(jval_number),
-            ) {
-                (Some(a), Some(b)) => Some((a, b)),
-                _ => None,
-            },
-            _ => None,
+        Resolution::Resolved(Value::Static(v)) => {
+            declared(v).map_or((None, None), |(a, b)| (Some(a), Some(b)))
+        }
+        Resolution::Resolved(Value::Json(JVal::Arr(items))) => match items.as_slice() {
+            [a, b] => (read(a), read(b)),
+            _ => (None, None),
         },
-        _ => None,
+        Resolution::Resolved(Value::Json(j)) => (
+            j.field(first).and_then(&read),
+            j.field(last).and_then(&read),
+        ),
+        _ => (None, None),
     }
 }
 
-/// The `(from, to)` pair of a `DateRange` control's value binding: the typed
-/// `Static` pair, a source-supplied `{from, to}` object, or a two-element array.
-/// The [`resolve_float_pair`] twin — a resolved pair is deliberately NOT
-/// re-checked for ordering: the spec's ordered-pair rule binds a LITERAL on the
-/// wire, and a resolved value's ordering is a runtime concern.
-pub fn resolve_string_pair(
+/// The ends of a `Range` control's value binding.
+pub fn resolve_float_ends(
     sources: &BindingSources,
     binding: &Binding,
-) -> Option<(String, String)> {
-    match resolve(sources, binding) {
-        Resolution::Resolved(Value::Static(StaticValue::StringPair(a, b))) => {
-            Some((a.clone(), b.clone()))
-        }
-        Resolution::Resolved(Value::Json(j)) => match j {
-            JVal::Arr(items) if items.len() == 2 => match (&items[0], &items[1]) {
-                (JVal::Str(a), JVal::Str(b)) => Some((a.clone(), b.clone())),
-                _ => None,
-            },
-            JVal::Obj(_) => match (j.field("from"), j.field("to")) {
-                (Some(JVal::Str(a)), Some(JVal::Str(b))) => Some((a.clone(), b.clone())),
-                _ => None,
-            },
-            _ => None,
-        },
+) -> (Option<f64>, Option<f64>) {
+    resolve_ends(sources, binding, ["min", "max"], jval_number, |v| match v {
+        StaticValue::FloatPair(a, b) => Some((*a, *b)),
         _ => None,
-    }
+    })
+}
+
+/// The ends of a `DateTimeRange` control's value binding.
+pub fn resolve_string_ends(
+    sources: &BindingSources,
+    binding: &Binding,
+) -> (Option<String>, Option<String>) {
+    let text = |v: &JVal| match v {
+        JVal::Str(s) => Some(s.clone()),
+        _ => None,
+    };
+    resolve_ends(sources, binding, ["from", "to"], text, |v| match v {
+        StaticValue::StringPair(a, b) => Some((a.clone(), b.clone())),
+        _ => None,
+    })
 }
 
 /// ONE element of a host-fed float sequence, read by the SAME rule the

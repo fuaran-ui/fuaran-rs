@@ -1302,6 +1302,7 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("style-observer", FamilyAnswer::Covered),
     ("teleport-decode", FamilyAnswer::Pending(TELEPORT_UNRUN)),
     ("teleport-reject", FamilyAnswer::Pending(TELEPORT_UNRUN)),
+    ("transform-params", FamilyAnswer::Covered), // tests/transform_params.rs
     // corpus_validate_vectors_raise_the_expected_findings, below. A finding
     // here carries no path, so the leg compares (code, severity, node); the
     // README publishes that limit (WIRE_FORMAT 27.7 gives `covered` none).

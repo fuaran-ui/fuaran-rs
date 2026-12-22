@@ -2335,6 +2335,12 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "a citation list is absent or non-empty, and each name is a token used once (3.6.32)",
     ),
     (
+        "TransformParam",
+        "check_transform_param",
+        Check::Post,
+        "a parameter's `field` names a member, so it is never the empty text (3.3)",
+    ),
+    (
         "FileUpload",
         "check_file_upload",
         Check::Post,

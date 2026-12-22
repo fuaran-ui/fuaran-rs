@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "af97b9d9519a07e9618694d2c6bc218008acef3662e645c2162751d9b7267248";
+pub const IDL_SHA256: &str = "99e29b66b8f7da273ae8a3f6c454b92116c3be706ebf106cc1608622d1814bb6";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -1587,6 +1587,7 @@ pub struct TrackEntry {
 pub struct TransformParam {
     pub from: Binding,
     pub name: String,
+    pub field: Option<String>,
 }
 
 /// Phase 1120 - one `Tree` row (WIRE_FORMAT.md 3.6.12).
@@ -4060,8 +4061,12 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn transform_param(v: &TransformParam) -> String {
-        let TransformParam { from: m_from, name: m_name } = v;
-        obj(vec![field("from", binding(m_from)), field("name", s(m_name))])
+        let TransformParam { from: m_from, name: m_name, field: m_field } = v;
+        let mut f: Vec<Field> = vec![field("from", binding(m_from)), field("name", s(m_name))];
+        if let Some(x) = m_field {
+            f.push(field("field", s(x)));
+        }
+        obj(f)
     }
 
     pub(in super::super) fn tree_item(v: &TreeItem) -> String {
@@ -5941,7 +5946,10 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_from = field_req(path, fields, "from", &["value"], "TransformParam.from: Binding<JSON value>", decode_binding)?;
         let m_name = field_req(path, fields, "name", &[], "TransformParam.name: string", dec_string)?;
-        Ok(TransformParam { from: m_from, name: m_name })
+        let m_field = field_opt(path, fields, "field", &[], dec_string)?;
+        let v = TransformParam { from: m_from, name: m_name, field: m_field };
+        check_transform_param(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_tree_item(path: &str, j: &JVal) -> DResult<TreeItem> {
@@ -8163,6 +8171,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "TrackEntry.label",
     "TrackEntry.src",
     "TrackEntry.srcLang",
+    "TransformParam.field",
     "TransformParam.from",
     "TransformParam.name",
     "TreeItem.children",

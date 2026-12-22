@@ -47,8 +47,8 @@ use crate::wire::{CurveMethod, RangePair};
 use super::bindings::{
     BindingSources, EM_DASH, NumberResolution, Resolution, ResolvedRows, Value,
     accessibility_attributes, display_number, format_number, render_text, resolve,
-    resolve_float_pair, resolve_float_seq, resolve_number, resolve_options, resolve_rows,
-    resolve_scalar_number, resolve_string_pair, static_display_string, try_bool, try_number,
+    resolve_float_ends, resolve_float_seq, resolve_number, resolve_options, resolve_rows,
+    resolve_scalar_number, resolve_string_ends, static_display_string, try_bool, try_number,
     try_scalar_bool, try_scalar_number, try_string,
 };
 use super::class_names::{
@@ -3097,7 +3097,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             // ends are classed `fuaran-field-range-min` / `-max`, the FROM end
             // carries the field's identity (`id` + `data-fuaran-field`), and the
             // ends write no `min` / `max`.
-            let (lo, hi) = resolve_float_pair(ctx.sources, value).unwrap_or((0.0, 0.0));
+            let (lo, hi) = resolve_float_ends(ctx.sources, value);
             el(
                 "span",
                 &[("class", s("fuaran-field-range"))],
@@ -3110,7 +3110,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                             ("id", s(field.id.clone())),
                             ("data-fuaran-field", s(field.id.clone())),
                             ("type", s("number")),
-                            ("value", s(display_number(lo))),
+                            ("value", s(end_text(lo))),
                         ]
                     ),
                     text_el("span", &[("class", s("fuaran-field-range-sep"))], "–"),
@@ -3119,7 +3119,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                         &[
                             ("class", s("fuaran-field-range-max")),
                             ("type", s("number")),
-                            ("value", s(display_number(hi))),
+                            ("value", s(end_text(hi))),
                         ]
                     )
                 ),
@@ -3392,8 +3392,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 crate::wire::DateTimeVariant::DateTime => "datetime-local",
                 crate::wire::DateTimeVariant::Date => "date",
             };
-            let (from_v, to_v) = resolve_string_pair(ctx.sources, value)
-                .unwrap_or_else(|| (String::new(), String::new()));
+            let (from_v, to_v) = resolve_string_ends(ctx.sources, value);
             let end_attrs = |v: &str, class: &'static str, addressable: bool| {
                 let mut attrs: Vec<Attr> = vec![("class", s(class))];
                 if addressable {
@@ -3422,7 +3421,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     void_el(
                         "input",
                         &end_attrs(
-                            &from_v,
+                            from_v.as_deref().unwrap_or_default(),
                             "fuaran-form-input fuaran-form-date fuaran-field-range-min",
                             true
                         )
@@ -3431,7 +3430,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     void_el(
                         "input",
                         &end_attrs(
-                            &to_v,
+                            to_v.as_deref().unwrap_or_default(),
                             "fuaran-form-input fuaran-form-date fuaran-field-range-max",
                             false
                         )
@@ -4091,7 +4090,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
             )
         }
         FormFieldKind::Range { value, .. } => {
-            let (min, max) = resolve_float_pair(ctx.sources, value).unwrap_or((0.0, 0.0));
+            let (min, max) = resolve_float_ends(ctx.sources, value);
             el(
                 "span",
                 &[("class", s("fuaran-filter-range"))],
@@ -4102,7 +4101,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                         &[
                             ("type", s("number")),
                             ("class", s("fuaran-filter-range-min")),
-                            ("value", s(display_number(min))),
+                            ("value", s(end_text(min))),
                         ],
                     ),
                     text_el("span", &[("class", s("fuaran-filter-range-sep"))], "–"),
@@ -4111,7 +4110,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                         &[
                             ("type", s("number")),
                             ("class", s("fuaran-filter-range-max")),
-                            ("value", s(display_number(max))),
+                            ("value", s(end_text(max))),
                         ],
                     )
                 ),
@@ -4150,6 +4149,11 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
 }
 
 // ─── Visualisations ──────────────────────────────────────────────────────────
+
+/// An end of a numeric range as its input shows it: blank where nobody has given one.
+fn end_text(end: Option<f64>) -> String {
+    end.map(display_number).unwrap_or_default()
+}
 
 /// The projected cell value of a column against a row (the row-field
 /// projection contract): the closure wins when present — on a decoded tree it

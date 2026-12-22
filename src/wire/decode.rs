@@ -973,6 +973,7 @@ pub(super) fn decode_binding_params(
                 out.push(TransformParam {
                     name: name.clone(),
                     from,
+                    field: None,
                 });
             }
             Ok(Some(out))
@@ -2009,8 +2010,8 @@ pub(super) fn decode_binding(path: &str, j: &JVal) -> DResult<Binding> {
 /// the slot. A `null` is no default. One the slot cannot read is no default either,
 /// and it is CARRIED (§5, ruled 2026-11-30, Phase 2911): the read log records it, so
 /// the kept-member walk puts it in the node's slot at `defaultValue`, as the document
-/// wrote it. The untyped slot reads anything, but writes back only a scalar or the
-/// `"<opaque>"` stand-in, so an object or an array there is carried as well.
+/// wrote it. The untyped slot reads anything but an object or an array the wire cannot
+/// write back (one that holds a null), so that is carried as well.
 ///
 /// `default_slot` is the type the binding's DEFAULT is read at, which is `slot`
 /// except where the `Static` payload is read untyped while the binding itself is
@@ -2050,7 +2051,9 @@ fn read_default(
         });
     let unread = parsed.is_none()
         || unreadable
-        || (slot == StaticSlot::Untyped && matches!(raw, JVal::Obj(_) | JVal::Arr(_)));
+        || (slot == StaticSlot::Untyped
+            && matches!(raw, JVal::Obj(_) | JVal::Arr(_))
+            && carried_value(raw).is_none());
     if unread {
         if let Some(i) = fields.iter().position(|(_, v)| std::ptr::eq(v, raw)) {
             kept_log::carry(fields, i);
@@ -4554,6 +4557,18 @@ pub(super) fn check_markdown(path: &str, fields: &Fields, spec: &MarkdownSpec) -
         }
     }
     Ok(())
+}
+
+/// `TransformParam` — a parameter's `field` names one member of its source's value
+/// (WIRE_FORMAT 3.3), so it is absent or non-empty.
+pub(super) fn check_transform_param(path: &str, _: &Fields, p: &TransformParam) -> DResult<()> {
+    match p.field.as_deref() {
+        Some("") => Err(wrong_type(
+            &format!("{path}.field"),
+            "a non-empty member name",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `FileUpload` — a named destination is non-empty, and each ceiling positive.
