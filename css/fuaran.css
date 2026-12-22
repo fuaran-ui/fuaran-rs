@@ -381,6 +381,170 @@ body {
   }
 }
 
+/* A drawn chart being read and explored: a layer over the picture, placed and
+   sized by the client to stand exactly on it. The rule, its dots and the card
+   never take the pointer; the plot does, and leaves a vertical drag to the page. */
+.fuaran-chart-explore {
+  position: relative;
+}
+
+.fuaran-chart-explore-layer {
+  position: absolute;
+  pointer-events: none;
+}
+
+.fuaran-chart-plot,
+.fuaran-chart-legend-button {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.fuaran-chart-plot {
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.fuaran-chart-plot[data-fuaran-drags="true"] {
+  cursor: crosshair;
+}
+
+.fuaran-chart-legend-button {
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.fuaran-chart-legend-button[aria-disabled="true"] {
+  cursor: default;
+}
+
+.fuaran-chart-rule {
+  position: absolute;
+  width: 0;
+}
+
+.fuaran-chart-dots {
+  position: absolute;
+  inset: 0;
+}
+
+.fuaran-chart-dot {
+  position: absolute;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+
+.fuaran-chart-selection {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.fuaran-chart-card {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: var(--fuaran-z-popover, 900);
+  width: max-content;
+  max-width: min(20rem, 100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.fuaran-chart-card:empty {
+  display: none;
+}
+
+.fuaran-chart-card-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--fuaran-space-xs, 4px);
+}
+
+.fuaran-chart-card-swatch {
+  flex: none;
+  forced-color-adjust: none;
+}
+
+.fuaran-chart-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fuaran-chart-card-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: var(--fuaran-dir-context-end, end);
+}
+
+.fuaran-chart-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.fuaran-chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fuaran-space-xs, 4px) var(--fuaran-space-sm, 8px);
+  min-height: 1.75rem;
+}
+
+.fuaran-chart-status {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.fuaran-chart-navigator {
+  padding-block: var(--fuaran-space-xs, 4px);
+}
+
+.fuaran-chart-navigator-track {
+  position: relative;
+  height: 40px;
+  touch-action: pan-y;
+}
+
+.fuaran-chart-navigator-lines {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.fuaran-chart-navigator-window,
+.fuaran-chart-navigator-end {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  touch-action: none;
+}
+
+.fuaran-chart-navigator-window {
+  cursor: grab;
+}
+
+/* 24px wide, the least a target may be, about a visible grip. */
+.fuaran-chart-navigator-end {
+  width: 24px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+
 .fuaran-refresh-host {
   position: relative;
 }
@@ -2222,7 +2386,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:c57a89d90c543ff7
+/* fuaran-vocabulary-fingerprint: fv1:8629c6758f8a9b6e
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -2846,6 +3010,143 @@ body {
   outline: var(--fuaran-focus-ring-width, 2px) var(--fuaran-focus-ring-style, solid)
     var(--fuaran-focus-ring-color, #93c5fd);
   outline-offset: var(--fuaran-focus-ring-offset, 2px);
+}
+
+.fuaran-chart-plot,
+.fuaran-chart-legend-button,
+.fuaran-chart-tool,
+.fuaran-chart-navigator-window,
+.fuaran-chart-navigator-end {
+  outline: none;
+  border-radius: var(--fuaran-radius-sm, 4px);
+}
+
+.fuaran-chart-plot:focus-visible,
+.fuaran-chart-legend-button:focus-visible,
+.fuaran-chart-tool:focus-visible,
+.fuaran-chart-navigator-window:focus-visible,
+.fuaran-chart-navigator-end:focus-visible {
+  outline: var(--fuaran-focus-ring-width, 2px) var(--fuaran-focus-ring-style, solid)
+    var(--fuaran-focus-ring-color, #93c5fd);
+  outline-offset: var(--fuaran-focus-ring-offset, 2px);
+}
+
+.fuaran-chart-legend-button:hover:not([aria-disabled="true"]) {
+  box-shadow: 0 0 0 1px var(--fuaran-surface-rule, #e5e7eb);
+}
+
+.fuaran-chart-rule {
+  border-inline-start: 1px solid var(--fuaran-surface-secondary-ink, #636b79);
+}
+
+.fuaran-chart-dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--fuaran-surface-bg, #ffffff);
+  border-radius: 50%;
+}
+
+.fuaran-chart-dot[data-fuaran-active] {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+  box-shadow: 0 0 0 1px var(--fuaran-surface-ink, #1f2937);
+}
+
+.fuaran-chart-selection {
+  background: color-mix(in srgb, var(--fuaran-tone-brand-fg, #1d4ed8) 14%, transparent);
+  border: 1px solid var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-chart-selection[data-fuaran-drawing="true"] {
+  border-style: dashed;
+}
+
+.fuaran-chart-card {
+  padding: var(--fuaran-space-sm, 8px) var(--fuaran-space-md, 12px);
+  color: var(--fuaran-surface-ink, #1f2937);
+  background: var(--fuaran-surface-bg, #ffffff);
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-surface-rule, #e5e7eb);
+  border-radius: var(--fuaran-radius-md, 6px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-size: var(--fuaran-text-sm, 0.875rem);
+}
+
+.fuaran-chart-card-title,
+.fuaran-chart-card-row[data-fuaran-active] .fuaran-chart-card-name,
+.fuaran-chart-card-row[data-fuaran-active] .fuaran-chart-card-value {
+  font-weight: var(--fuaran-font-weight-semibold, 600);
+}
+
+.fuaran-chart-card-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.fuaran-chart-card-value {
+  font-variant-numeric: tabular-nums;
+  padding-inline-start: var(--fuaran-space-sm, 8px);
+}
+
+.fuaran-chart-card-row[data-fuaran-empty] .fuaran-chart-card-value,
+.fuaran-chart-card-more,
+.fuaran-chart-status {
+  color: var(--fuaran-surface-secondary-ink, #636b79);
+}
+
+.fuaran-chart-status {
+  font-size: var(--fuaran-text-sm, 0.875rem);
+}
+
+.fuaran-chart-tool {
+  min-height: 1.75rem;
+  padding: 0 var(--fuaran-space-sm, 8px);
+  font: inherit;
+  font-size: var(--fuaran-text-sm, 0.875rem);
+  color: var(--fuaran-surface-ink, #1f2937);
+  background: var(--fuaran-surface-bg, #ffffff);
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-surface-rule, #e5e7eb);
+  cursor: pointer;
+}
+
+.fuaran-chart-tool:hover {
+  background: color-mix(in srgb, var(--fuaran-surface-ink, #1f2937) 7%, var(--fuaran-surface-bg, #ffffff));
+}
+
+.fuaran-chart-navigator-track {
+  background: color-mix(in srgb, var(--fuaran-surface-ink, #1f2937) 7%, var(--fuaran-surface-bg, #ffffff));
+  border-radius: var(--fuaran-radius-sm, 4px);
+}
+
+.fuaran-chart-navigator-window {
+  background: color-mix(in srgb, var(--fuaran-tone-brand-fg, #1d4ed8) 14%, transparent);
+  border-block: 1px solid var(--fuaran-tone-brand-fg, #1d4ed8);
+}
+
+.fuaran-chart-navigator-end::after {
+  content: "";
+  position: absolute;
+  inset: 0 9px;
+  background: var(--fuaran-tone-brand-fg, #1d4ed8);
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+
+/* A fill is dropped in forced colours, so an edge or a system colour says it. */
+@media (forced-colors: active) {
+  .fuaran-chart-dot {
+    forced-color-adjust: none;
+  }
+
+  .fuaran-chart-selection,
+  .fuaran-chart-navigator-window {
+    border: 1px solid Highlight;
+  }
+
+  .fuaran-chart-navigator-end::after {
+    background: Highlight;
+  }
 }
 
 .fuaran-derivation-panel {

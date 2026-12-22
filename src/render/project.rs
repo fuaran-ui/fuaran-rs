@@ -638,6 +638,11 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             inner_radius: spec.inner_radius,
             centre_label: map_opt_text(sources, &spec.centre_label),
             bin_end_field: spec.bin_end_field.clone(),
+            // Phase 3128 — `State` keys and a flag, acted on by a live page. This host's page is
+            // static: they project through untouched, and the whole axis is drawn.
+            viewport_state_key: spec.viewport_state_key.clone(),
+            brush_state_key: spec.brush_state_key.clone(),
+            show_navigator: spec.show_navigator,
             on_point_click: spec.on_point_click,
         }),
         NodeKind::Map(spec) => NodeKind::Map(spec.clone()),

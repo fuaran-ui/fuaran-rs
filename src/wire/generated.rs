@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "424aa540e41a41d6cd9cb5e3c0c7401d347fab1da1f91ed1b76110c7e38d8398";
+pub const IDL_SHA256: &str = "af97b9d9519a07e9618694d2c6bc218008acef3662e645c2162751d9b7267248";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -612,6 +612,9 @@ pub struct ChartSpec {
     pub inner_radius: Option<f64>,
     pub centre_label: Option<TextSource>,
     pub bin_end_field: Option<String>,
+    pub viewport_state_key: Option<String>,
+    pub brush_state_key: Option<String>,
+    pub show_navigator: bool,
     pub on_point_click: Option<Closure>,
 }
 
@@ -2664,6 +2667,7 @@ pub(crate) mod defaults {
     pub(crate) const CHART_EXPORTABLE: bool = false;
     pub(crate) const CHART_NORMALIZED: bool = false;
     pub(crate) const CHART_MARKERS: bool = false;
+    pub(crate) const CHART_SHOW_NAVIGATOR: bool = false;
     pub(crate) const CODE_BLOCK_COPYABLE: bool = true;
     pub(crate) const CODE_BLOCK_LINE_NUMBERS: bool = false;
     pub(crate) const DATA_GRID_EDITABLE: bool = false;
@@ -2795,7 +2799,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2891,6 +2895,15 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_bin_end_field {
             f.push(field("binEndField", s(x)));
+        }
+        if let Some(x) = m_viewport_state_key {
+            f.push(field("viewportStateKey", s(x)));
+        }
+        if let Some(x) = m_brush_state_key {
+            f.push(field("brushStateKey", s(x)));
+        }
+        if *m_show_navigator != defaults::CHART_SHOW_NAVIGATOR {
+            f.push(field("showNavigator", boolean(*m_show_navigator)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -4900,8 +4913,11 @@ pub(super) mod gen_decode {
         let m_inner_radius = field_opt(path, fields, "innerRadius", &[], as_float)?;
         let m_centre_label = field_opt(path, fields, "centreLabel", &[], decode_text_source)?;
         let m_bin_end_field = field_opt(path, fields, "binEndField", &[], dec_string)?;
+        let m_viewport_state_key = field_opt(path, fields, "viewportStateKey", &[], dec_string)?;
+        let m_brush_state_key = field_opt(path, fields, "brushStateKey", &[], dec_string)?;
+        let m_show_navigator = field_or(path, fields, "showNavigator", &[], defaults::CHART_SHOW_NAVIGATOR, as_bool)?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -7753,6 +7769,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart",
     "Kind.Chart.annotations",
     "Kind.Chart.binEndField",
+    "Kind.Chart.brushStateKey",
     "Kind.Chart.centreLabel",
     "Kind.Chart.curve",
     "Kind.Chart.dataLabels",
@@ -7770,6 +7787,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.pathField",
     "Kind.Chart.scale",
     "Kind.Chart.series",
+    "Kind.Chart.showNavigator",
     "Kind.Chart.sizeField",
     "Kind.Chart.sortBy",
     "Kind.Chart.source",
@@ -7777,6 +7795,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.subtitle",
     "Kind.Chart.title",
     "Kind.Chart.valueFormat",
+    "Kind.Chart.viewportStateKey",
     "Kind.Chart.withheldField",
     "Kind.Chart.xField",
     "Kind.Chart.xScale",
@@ -8215,6 +8234,9 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "innerRadius", false),
     ("Chart", "centreLabel", false),
     ("Chart", "binEndField", false),
+    ("Chart", "viewportStateKey", false),
+    ("Chart", "brushStateKey", false),
+    ("Chart", "showNavigator", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

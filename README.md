@@ -580,6 +580,11 @@ do not all fit. A chart that cannot be drawn says why in its drawing as well as 
 description: a value at or below zero on a logarithmic axis, a cell that is no timestamp,
 or a histogram's bins out of order, overlapping or of unequal width.
 
+**A chart here is drawn whole.** `viewportStateKey`, `brushStateKey` and `showNavigator`
+name the state a live page keeps a reader's zoom and selection in. They round-trip, and
+nothing here reads them: a page this host serves shows the whole axis, whatever window is
+in state.
+
 **Data-addressed annotations** are lowered on the same terms. `ChartSpec.annotations`
 is an optional list over the closed `ChartAnnotation` enum — a horizontal
 `ReferenceLine` at a value, a vertical `EventMarker` at an x address (a category
