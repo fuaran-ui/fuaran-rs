@@ -3961,12 +3961,8 @@ fn bar_caps(data: &SeriesData<'_>) -> Vec<(usize, usize, usize, f64)> {
         if data.normalized && data.plotted[members[0]].stacked {
             continue;
         }
-        for i in 0..data.n {
-            let mut drawn = members.iter().filter_map(|&j| data.spans[j][i]);
-            if let Some((_, end)) = drawn.next_back() {
-                caps.push((members[0], slot, i, end));
-            }
-        }
+        let end = |i: usize| members.iter().rev().find_map(|&j| data.spans[j][i]);
+        caps.extend((0..data.n).filter_map(|i| end(i).map(|(_, to)| (members[0], slot, i, to))));
     }
     caps
 }
@@ -4982,21 +4978,11 @@ fn accessible_summary_of<'a>(
         // revenue and a rate says nothing. The right axis's peak is written as that axis
         // writes a value, and a share is a share.
         let peak = |secondary: bool, axis: &ValueAxis| -> Option<String> {
-            let mut best: Option<(usize, usize, f64)> = None;
-            for i in 0..n {
-                for (j, _) in plotted
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.secondary == secondary)
-                {
-                    if let Some(v) = data.shown[j][i]
-                        && best.is_none_or(|(_, _, top)| v > top)
-                    {
-                        best = Some((i, j, v));
-                    }
-                }
-            }
-            let (i, j, v) = best?;
+            let on_axis = |j: &usize| plotted[*j].secondary == secondary;
+            let (i, j, v) = (0..n)
+                .flat_map(|i| (0..plotted.len()).filter(on_axis).map(move |j| (i, j)))
+                .filter_map(|(i, j)| data.shown[j][i].map(|v| (i, j, v)))
+                .reduce(|top, next| if next.2 > top.2 { next } else { top })?;
             Some(format!(
                 "Peak {} at {}, {}{}",
                 clamp_text(SUMMARY_MAX_NAME_CHARS, &plotted[j].words),
