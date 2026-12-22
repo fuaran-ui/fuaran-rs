@@ -4855,7 +4855,7 @@ pub fn lower_read(
         spec.kind,
         spec.stacked,
         &spec.x_field,
-        &y_fields,
+        y_fields,
         spec.title.as_ref(),
         // The author's axis names, subtitle, legend placement, data labels, x
         // scale and annotations travel with the spec; each label crosses
