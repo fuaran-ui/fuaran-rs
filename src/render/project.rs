@@ -36,13 +36,13 @@ use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::render::bindings::{try_scalar_number, try_scalar_string};
 use crate::wire::{
-    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSpec, DisclosureSpec, DividerSpec,
-    DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField, FormSpec,
-    FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec, LabelValueRowSpec,
-    LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec, MountSpec, Node,
-    NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec, StaticRows,
-    StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation, TabsSpec,
-    TextSource, ToastSpec,
+    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSeriesSpec, ChartSpec, DisclosureSpec,
+    DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField,
+    FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec,
+    LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec,
+    MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec,
+    StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation,
+    TabsSpec, TextSource, ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -615,6 +615,21 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             facet_field: spec.facet_field.clone(),
             // Phase 2768 — a declaration, not text; it projects through untouched.
             exportable: spec.exportable,
+            // Phase 3126 — a stated series' label and the right axis's title are text; the
+            // rest of a series, and the other members, are declarations and column names.
+            series: spec.series.as_ref().map(|series| {
+                series
+                    .iter()
+                    .map(|s| ChartSeriesSpec {
+                        label: map_opt_text(sources, &s.label),
+                        ..s.clone()
+                    })
+                    .collect()
+            }),
+            normalized: spec.normalized,
+            y2_title: map_opt_text(sources, &spec.y2_title),
+            y2_format: spec.y2_format.clone(),
+            fact_field: spec.fact_field.clone(),
             on_point_click: spec.on_point_click,
         }),
         NodeKind::Map(spec) => NodeKind::Map(spec.clone()),

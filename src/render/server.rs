@@ -2327,6 +2327,14 @@ fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> 
     if let Some(v) = style.stroke_width.as_ref().and_then(draw_static_number) {
         out.push_str(&format!(" stroke-width=\"{}\"", draw_num(v)));
     }
+    // Phase 3126 — lengths of ink and of gap: one to eight finite numbers above zero.
+    // Anything else is not a dash and the stroke is whole.
+    if let Some(dash) = style.stroke_dash.as_ref().filter(|dash| {
+        (1..=8).contains(&dash.len()) && dash.iter().all(|n| n.is_finite() && *n > 0.0)
+    }) {
+        let lengths: Vec<String> = dash.iter().map(|n| draw_num(*n)).collect();
+        out.push_str(&format!(" stroke-dasharray=\"{}\"", lengths.join(" ")));
+    }
     if let Some(ta) = &style.text_anchor {
         let anchor = match ta {
             crate::wire::TextAnchor::Start => "start",
@@ -2355,6 +2363,11 @@ fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> 
     // renderer.
     if let Some(m) = &style.mark_id {
         out.push_str(&format!(" data-fuaran-mark=\"{}\"", escape_attr(m)));
+    }
+    // Phase 3126 — the fact a drawn value reads as: an identifier for the page's own
+    // use, never a link or a selector, so it is escaped like the mark beside it.
+    if let Some(fact) = &style.fact_id {
+        out.push_str(&format!(" data-fuaran-fact=\"{}\"", escape_attr(fact)));
     }
     out
 }

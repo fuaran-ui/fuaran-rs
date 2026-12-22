@@ -1053,3 +1053,87 @@ fn a_clean_chart_has_no_finding_and_every_finding_is_raised_by_some_case() {
         ]
     );
 }
+
+// ── Phase 3126 — series stated one by one, and fact ids (`chart-lowering/series/`) ──
+//
+// Each input is a whole chart node and the rows its source gives, with three goldens:
+// the drawing, the diagnostics (or the refusal) and the data table (WIRE_FORMAT
+// §3.6.47).
+
+/// The series cases declaring something this host does not lower, so it draws the chart
+/// without it and measures nothing: the facet grid and the horizontal
+/// bar (Phase 2843), the heatmap grid (Phase 2655), an interval and a declared order
+/// (Phase 2654), and withheld rows (Phase 2809). The test below asserts each still
+/// differs from its drawing's golden and that every other case is all three, so an entry turns
+/// red the moment its reason is gone.
+const SERIES_NOT_LOWERED: &[&str] = &[
+    "bar-normalized-withheld",
+    "facets",
+    "fact-heatmap",
+    "fact-scatter",
+    "horizontal-stack",
+    "interval-by-series",
+    "line-forecast",
+    "sorted-withheld",
+];
+
+/// A series case's chart, its node id and its rows.
+fn series_case(
+    dir: &std::path::Path,
+    name: &str,
+) -> (String, fuaran_rs::wire::ChartSpec, Vec<JVal>) {
+    let input = std::fs::read_to_string(dir.join(format!("{name}.input.json"))).expect("input");
+    let input = parse(input.trim()).expect("input parses");
+    let Some(JVal::Arr(rows)) = input.field("data") else {
+        panic!("{name}: no rows");
+    };
+    let node = input.field("node").expect("a chart node");
+    let node = fuaran_rs::wire::decode_node(&fuaran_rs::canonical::render_canonical(node))
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let NodeKind::Chart(spec) = node.kind else {
+        panic!("{name}: not a Chart");
+    };
+    (node.id, spec, rows.clone())
+}
+
+#[test]
+fn every_series_case_is_its_three_goldens_or_a_listed_absence() {
+    let dir = common::corpus_root().join("chart-lowering").join("series");
+    let names = table_model_cases(&dir);
+    assert!(names.len() >= 26, "series/ holds {} cases", names.len());
+    let mut not_lowered = Vec::new();
+    for name in &names {
+        let golden = |part: &str| {
+            let text = std::fs::read_to_string(dir.join(format!("{name}.{part}.json")));
+            text.expect("golden").trim().to_string()
+        };
+        let (id, spec, rows) = series_case(&dir, name);
+        let table = table_json(table_model(&spec, &rows).as_ref());
+        let lowering = try_lower_with_diagnostics(&spec, &rows, &ChartLowerStyle::default());
+        let (drawing, measured) = match lowering {
+            ChartLowering::Lowered {
+                drawing,
+                diagnostics,
+            } => (drawing, diagnostics.to_json()),
+            ChartLowering::Refused { drawing, refusal } => (drawing, refusal.to_json()),
+            ChartLowering::NotLowered { drawing } => {
+                let drawn = drawing_json(&id, drawing);
+                assert_ne!(drawn, golden("expected"), "{name}: now drawn as its golden");
+                not_lowered.push(name.as_str());
+                continue;
+            }
+        };
+        let drawn = drawing_json(&id, drawing);
+        assert_eq!(drawn, golden("expected"), "{name}: the drawing drifted");
+        assert_eq!(
+            measured,
+            golden("diagnostics"),
+            "{name}: diagnostics drifted"
+        );
+        assert_eq!(table, golden("table"), "{name}: the table drifted");
+    }
+    assert_eq!(
+        not_lowered, SERIES_NOT_LOWERED,
+        "SERIES_NOT_LOWERED is stale"
+    );
+}

@@ -217,6 +217,16 @@ fn chart_schema_grounding_family_fuaran086_089() {
     let found = codes(&chart("Bar", "false", "dept", "\"ghost\""));
     assert_eq!(found, vec!["FUARAN086"], "{found:?}");
 
+    // Phase 3126 — a stated series' column is grounded like a yFields column.
+    let stated = |field: &str| {
+        let plain = chart("Bar", "false", "dept", "");
+        let series = format!(r#""series":[{{"field":"{field}"}}],"source""#);
+        codes(&plain.replacen(r#""source""#, &series, 1))
+    };
+    assert!(stated("amount").is_empty());
+    assert_eq!(stated("ghost"), vec!["FUARAN086"]);
+    assert_eq!(stated("dept"), vec!["FUARAN087"]);
+
     // FUARAN087 — a grounded but non-numeric value field; and Scatter's
     // numeric x requirement.
     let found = codes(&chart("Bar", "false", "dept", "\"dept\""));

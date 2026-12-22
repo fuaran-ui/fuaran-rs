@@ -66,7 +66,8 @@ fn static_collection_len(binding: &Binding) -> u64 {
 pub(crate) fn node_data_cost(node: &Node) -> u64 {
     match &node.kind {
         NodeKind::Chart(spec) => {
-            static_collection_len(&spec.source).saturating_mul((spec.y_fields.len() as u64).max(1))
+            let series = spec.series.as_ref().map_or(spec.y_fields.len(), Vec::len);
+            static_collection_len(&spec.source).saturating_mul((series as u64).max(1))
         }
         NodeKind::DataGrid(spec) => {
             static_collection_len(&spec.source).saturating_mul((spec.columns.len() as u64).max(1))

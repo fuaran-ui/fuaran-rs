@@ -29,6 +29,12 @@
 //! `Scatter` / `Pie`) is ignored — the flag only changes `Bar` / `Area`
 //! geometry.
 //!
+//! **Stated series (Phase 3126).** `Bar`, `Line` and `Area` draw the series a chart
+//! states in `series`, each with its own mark, axis, stack, role and label, and
+//! `normalized` draws the left axis's stacks as shares. A stated series reads a missing
+//! value as a gap; a `y_fields` column still reads one as `0`. A series' `interval` is
+//! not drawn.
+//!
 //! **Legend placement (Phase 880).** ONE legend with four placements
 //! (`legendPosition`: `Top | Right | Bottom | None`), the default `Right` — a
 //! vertical column whose width is the MAX of its entries (bounded, truncated)
@@ -51,8 +57,9 @@
 use crate::canonical::format_number;
 use crate::wire::{
     Binding, ChartAnnotation, ChartAnnotationRange, ChartAnnotationX, ChartDataLabels, ChartKind,
-    ChartLegendPosition, ChartXScale, CurveCommand, DrawPoint, DrawStyle, DrawingSpec, Emphasis,
-    Format, Shape, StaticValue, TextAnchor, TextSource, ViewBox,
+    ChartLegendPosition, ChartSeriesAxis, ChartSeriesKind, ChartSeriesRole, ChartSeriesSpec,
+    ChartXScale, CurveCommand, DrawPoint, DrawStyle, DrawingSpec, Emphasis, Format, Shape,
+    StaticValue, TextAnchor, TextSource, ViewBox,
 };
 
 // ─── Layout constants (the fixed canonical drawing space) ────────────────────
@@ -143,6 +150,9 @@ const LEGEND_SWATCH_Y: f64 = 34.0;
 const LEGEND_LABEL_BASELINE_Y: f64 = 43.0;
 /// COLUMN arms only. Vertical pitch between legend rows.
 const LEGEND_ROW_PITCH_Y: f64 = 20.0;
+/// Phase 3126 — how many rows a band legend may wrap to when its names say a role
+/// or an axis; past them it takes the right-hand column.
+const LEGEND_BAND_MAX_ROWS: usize = 3;
 /// COLUMN arms (and the `Bottom` band). Baseline nudge from a legend row's TOP
 /// to its label's baseline — the relation that lets a row be placed by its top
 /// edge and still read as one line.
@@ -293,6 +303,14 @@ const WEDGE_GAP_DEGREES: f64 = 0.75;
 /// series' full-strength Polyline edge on top carries the categorical colour
 /// at full contrast.
 const AREA_FILL_OPACITY: f64 = 0.12;
+
+/// Phase 3126 — a forecast line: lengths of ink and of gap.
+const FORECAST_DASH: [f64; 2] = [6.0, 6.0];
+/// The opacity of a forecast bar, and the share of an area's own fill opacity a
+/// forecast area takes. No stroke is added.
+const FORECAST_OPACITY: f64 = 0.5;
+/// The opacity of a comparison mark, on the same terms, its line included.
+const COMPARISON_OPACITY: f64 = 0.5;
 
 /// The chart's own font stack — carried in the wire, so a lowered chart is
 /// self-contained + legible on every host without host CSS.
@@ -1397,6 +1415,15 @@ fn with_series_mark(series_field: &str, style: DrawStyle) -> DrawStyle {
     }
 }
 
+/// Phase 3126 — stamp the id of the fact a drawn value reads as, where its series
+/// names a fact column and the row has one.
+fn with_fact(fact_id: Option<&str>, style: DrawStyle) -> DrawStyle {
+    DrawStyle {
+        fact_id: fact_id.map(str::to_string),
+        ..style
+    }
+}
+
 /// Phase 883 — the separator between the three parts of a hover readout. A
 /// middle dot with spaces of its own: not a character a series or category name
 /// is likely to contain (a hyphen, a slash and a comma all are), and it reads as
@@ -1434,11 +1461,7 @@ fn text_style(
         font_size: Some(size),
         emphasis: Some(emphasis),
         font_family: Some(CHART_FONT.to_string()),
-        stroke: None,
-        stroke_width: None,
-        mark_id: None,
-        rotation: None,
-        tip: None,
+        ..DrawStyle::default()
     }
 }
 
@@ -1462,14 +1485,14 @@ fn text_style_rotated(
 
 /// One resolved data row: the x-axis category label, the x value read
 /// NUMERICALLY (the Scatter arm's linear x-scale), and one numeric value per
-/// `y_fields` series (in `y_fields` order). The caller projects the resolved
-/// rows into this shape (a numeric slot missing / non-numeric / non-finite
-/// reads `0.0`, the reference `numericOf` behaviour with the Phase 640
-/// non-finite guard).
+/// series (in series order). The caller projects the resolved rows into this
+/// shape. A value slot missing / non-numeric / non-finite is `None`, which draws
+/// nothing, where the chart states its series or draws shares (Phase 3126), and
+/// `0.0` in a `y_fields` column ([`project_row`]).
 pub struct LowerRow {
     pub category: String,
     pub x_value: f64,
-    pub values: Vec<f64>,
+    pub values: Vec<Option<f64>>,
 }
 
 fn capitalise(sr: &str) -> String {
@@ -1637,29 +1660,213 @@ fn clamp_text(max_chars: usize, s: &str) -> String {
     out
 }
 
-/// The chart's kind in words. `stacked` earns a word only on the two arms where
-/// it changes the geometry — the same rule the lowering itself applies.
-fn summary_kind_words(kind: ChartKind, stacked: bool) -> &'static str {
-    match kind {
-        ChartKind::Bar => {
-            if stacked {
-                "Stacked bar chart"
-            } else {
-                "Bar chart"
-            }
-        }
-        ChartKind::Line => "Line chart",
-        ChartKind::Area => {
-            if stacked {
-                "Stacked area chart"
-            } else {
-                "Area chart"
-            }
-        }
-        ChartKind::Scatter => "Scatter chart",
-        ChartKind::Pie => "Pie chart",
-        ChartKind::Heatmap => "Heatmap chart",
+/// The chart's kind in words. Stacking earns a word only on the marks whose geometry
+/// it changes — the same rule the lowering itself applies.
+///
+/// Phase 3126 — a chart whose series are of more than one kind names each, in the
+/// order they are painted, and a stack of shares says so.
+fn summary_kind_words(kind: ChartKind, normalized: bool, plotted: &[PlottedSeries]) -> String {
+    let painted = [
+        (ChartSeriesKind::Area, "area"),
+        (ChartSeriesKind::Bar, "bar"),
+        (ChartSeriesKind::Line, "line"),
+    ];
+    let marks: Vec<String> = painted
+        .iter()
+        .filter(|(mark, _)| draws_series(kind) && plotted.iter().any(|s| s.kind == *mark))
+        .map(|(mark, word)| {
+            let stacked = plotted.iter().any(|s| s.kind == *mark && s.stacked);
+            let stack = match (stacked, normalized) {
+                (false, _) => "",
+                (true, false) => "stacked ",
+                (true, true) => "100% stacked ",
+            };
+            format!("{stack}{word}")
+        })
+        .collect();
+    match marks.split_last() {
+        None => format!("{} chart", kind.as_str()),
+        Some((last, [])) => format!("{} chart", capitalise(last)),
+        Some((last, rest)) => format!("Combined {} and {last} chart", rest.join(", ")),
     }
+}
+
+// ─── The plotted series (Phase 3126, WIRE_FORMAT §3.6.47) ────────────────────
+//
+// A chart names its series in `y_fields` or states them in `series`. The lowering
+// reads one form: `plotted_series` gives every chart's series as the same records, a
+// `y_fields` column being a series with nothing else said about it. No stage after it
+// asks which of the two the author wrote.
+
+/// One series as every stage reads it.
+#[derive(Debug, Clone)]
+struct PlottedSeries {
+    field: String,
+    /// The author's label, where there is one.
+    label: Option<TextSource>,
+    /// The series in words: its label where that is literal text, else its column,
+    /// then its role and its axis where either needs saying. What the tip, the
+    /// summary, the data table and the legend call it.
+    words: String,
+    /// What `words` says after the name: ` (forecast, right axis)`, or nothing.
+    qualifier: String,
+    kind: ChartSeriesKind,
+    secondary: bool,
+    role: ChartSeriesRole,
+    stacked: bool,
+    stack_group: Option<String>,
+    /// Whether it states an interval, which this lowering does not draw.
+    unread_interval: bool,
+    fact_field: Option<String>,
+}
+
+impl PlottedSeries {
+    fn role_opacity(&self) -> Option<f64> {
+        match self.role {
+            ChartSeriesRole::Actual => None,
+            ChartSeriesRole::Forecast => Some(FORECAST_OPACITY),
+            ChartSeriesRole::Comparison => Some(COMPARISON_OPACITY),
+        }
+    }
+
+    /// A bar's paint, and a legend square's.
+    fn fill_style(&self, colour: &str) -> DrawStyle {
+        self.role_opacity().map_or_else(
+            || style_fill(colour),
+            |opacity| style_fill_opacity(colour, opacity),
+        )
+    }
+
+    /// An area's paint: its role takes its share of the opacity every area has.
+    fn wash_style(&self, colour: &str) -> DrawStyle {
+        let share = self.role_opacity().unwrap_or(1.0);
+        style_fill_opacity(colour, AREA_FILL_OPACITY * share)
+    }
+
+    /// A line's stroke, and an area's edge: a forecast is dashed at full strength, a
+    /// comparison is faint and whole.
+    fn line_style(&self, colour: &str) -> DrawStyle {
+        let stroke = style_stroke(colour, 2.0);
+        match self.role {
+            ChartSeriesRole::Actual => stroke,
+            ChartSeriesRole::Forecast => DrawStyle {
+                stroke_dash: Some(FORECAST_DASH.to_vec()),
+                ..stroke
+            },
+            ChartSeriesRole::Comparison => DrawStyle {
+                opacity: Some(static_num(COMPARISON_OPACITY)),
+                ..stroke
+            },
+        }
+    }
+}
+
+/// Whether a kind draws bars, lines or areas, the marks a series may choose from.
+fn draws_series(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::Bar | ChartKind::Line | ChartKind::Area)
+}
+
+/// The series a chart states, or `None` where it names them in `y_fields`: one series
+/// a column, and what the reference validator refuses by name neutralised rather than
+/// drawn in part. `series` is read on a Bar, Line or Area alone, and the right axis is
+/// drawn beside a left one and never in a facet grid.
+fn stated_series(spec: &crate::wire::ChartSpec) -> Option<Vec<ChartSeriesSpec>> {
+    let stated = spec.series.as_ref().filter(|_| draws_series(spec.kind))?;
+    let mut series: Vec<ChartSeriesSpec> = Vec::with_capacity(stated.len());
+    for s in stated {
+        if series.iter().all(|first| first.field != s.field) {
+            series.push(s.clone());
+        }
+    }
+    let right_alone = series
+        .iter()
+        .all(|s| s.axis == Some(ChartSeriesAxis::Secondary));
+    if spec.facet_field.is_some() || right_alone {
+        for s in &mut series {
+            s.axis = None;
+        }
+    }
+    Some(series)
+}
+
+/// A `y_fields` column as a series with nothing else said about it.
+fn column_series(field: &str) -> ChartSeriesSpec {
+    ChartSeriesSpec {
+        field: field.to_string(),
+        label: None,
+        kind: None,
+        axis: None,
+        stack_group: None,
+        interval: None,
+        role: None,
+        fact_field: None,
+    }
+}
+
+/// The chart's series in the order it states them. On a Pie, a Scatter or a Heatmap
+/// the `kind` is not read.
+fn plotted_series(
+    kind: ChartKind,
+    stacked: bool,
+    fact_field: Option<&String>,
+    stated: Vec<ChartSeriesSpec>,
+) -> Vec<PlottedSeries> {
+    let plotted = |s: ChartSeriesSpec| {
+        let mark = s.kind.unwrap_or(match kind {
+            ChartKind::Bar => ChartSeriesKind::Bar,
+            ChartKind::Area => ChartSeriesKind::Area,
+            _ => ChartSeriesKind::Line,
+        });
+        let role = s.role.unwrap_or(ChartSeriesRole::Actual);
+        let secondary = s.axis == Some(ChartSeriesAxis::Secondary);
+        let stacked = mark != ChartSeriesKind::Line
+            && draws_series(kind)
+            && (stacked || s.stack_group.is_some());
+        let said = match role {
+            ChartSeriesRole::Actual => None,
+            ChartSeriesRole::Forecast => Some("forecast"),
+            ChartSeriesRole::Comparison => Some("comparison"),
+        };
+        let said: Vec<&str> = said
+            .into_iter()
+            .chain(secondary.then_some("right axis"))
+            .collect();
+        let qualifier = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", said.join(", "))
+        };
+        let name = match &s.label {
+            Some(TextSource::Literal(text)) if !text.is_empty() => text,
+            _ => &s.field,
+        };
+        PlottedSeries {
+            words: format!("{name}{qualifier}"),
+            field: s.field,
+            label: s.label,
+            qualifier,
+            kind: mark,
+            secondary,
+            role,
+            stacked,
+            stack_group: s.stack_group,
+            // A stacked mark ends at a running sum, so an interval of the series' own
+            // value would be drawn away from it: no host draws one.
+            unread_interval: s.interval.is_some() && !stacked,
+            fact_field: s.fact_field.or_else(|| fact_field.cloned()),
+        }
+    };
+    stated.into_iter().map(plotted).collect()
+}
+
+/// Whether the left axis measures SHARES: `normalized` on a chart whose every left-axis
+/// series is stacked, with nothing stacked on the right. Anywhere else the chart is
+/// drawn as if the member were absent.
+fn normalized_applies(spec: &crate::wire::ChartSpec, plotted: &[PlottedSeries]) -> bool {
+    spec.normalized
+        && draws_series(spec.kind)
+        && !plotted.is_empty()
+        && plotted.iter().all(|s| s.stacked != s.secondary)
 }
 
 // ─── The staged lowering (Phase 2800) ────────────────────────────────────────
@@ -1673,39 +1880,50 @@ fn summary_kind_words(kind: ChartKind, stacked: bool) -> &'static str {
 // function ran it, so the drawing is byte-identical to the unstaged lowering. The
 // painter's-order assembly (the reference's stage 13) is `lower_chart_with` itself.
 
-/// The declarations a lowering reads: the parameters of [`lower_chart_with`].
+/// The declarations a lowering reads: the parameters of [`lower_chart_with`], and what
+/// the wire chart says beyond them (Phase 3126).
 struct ChartInput<'a> {
     kind: ChartKind,
-    stacked: bool,
     x_field: &'a str,
-    y_fields: &'a [String],
+    plotted: &'a [PlottedSeries],
+    normalized: bool,
+    /// Per series and row, the drawn value's fact id; a series with no fact column has
+    /// none.
+    facts: &'a [Vec<Option<String>>],
     title: Option<&'a TextSource>,
     titles: &'a ChartTitles<'a>,
+    y2_title: Option<&'a TextSource>,
     value_format: Option<&'a Format>,
+    y2_format: Option<&'a Format>,
     style: &'a ChartLowerStyle,
     rows: &'a [LowerRow],
 }
 
-// Per-category running sums across the series, INCLUDING the leading 0
-// baseline: `cums_for(i)` has length m+1.
-fn cums_for_with(series: &[Vec<f64>], m: usize, i: usize) -> Vec<f64> {
-    let mut acc = 0.0;
-    let mut out = Vec::with_capacity(m + 1);
-    out.push(0.0);
-    for s in series {
-        acc += s[i];
-        out.push(acc);
+impl ChartInput<'_> {
+    fn fact(&self, series: usize, row: usize) -> Option<&str> {
+        self.facts.get(series)?.get(row)?.as_deref()
     }
-    out
 }
+
+/// Where a drawn value starts and ends on its axis.
+type Span = (f64, f64);
 
 /// What the series-data stage hands to the stages after it.
 struct SeriesData<'a> {
     categories: Vec<&'a str>,
     n: usize,
     m: usize,
-    series: Vec<Vec<f64>>,
-    stacked: bool,
+    plotted: &'a [PlottedSeries],
+    normalized: bool,
+    /// The bar slots of a category, in first-appearance order: the series of one stack
+    /// share one, and any other bar series has its own.
+    slots: Vec<Vec<usize>>,
+    /// Per series and row, where the value is drawn from and to: zero to the value, or
+    /// its stack's running sums either side of it, a share of the stack's total under
+    /// `normalized`. `None` draws nothing.
+    spans: Vec<Vec<Option<Span>>>,
+    /// Per series and row, the number the value is read out as: itself, or its share.
+    shown: Vec<Vec<Option<f64>>>,
     is_pie: bool,
     declared: &'a [ChartAnnotation],
     reference_lines: Vec<(f64, Option<&'a TextSource>)>,
@@ -1713,36 +1931,92 @@ struct SeriesData<'a> {
     value_bands: Vec<(usize, f64, f64, Option<&'a TextSource>)>,
     data_min: f64,
     data_max: f64,
+    /// The extent of the series read against the right axis, or `None` with no such
+    /// series.
+    right_extent: Option<(f64, f64)>,
 }
 
 /// Stage 1 (`seriesData`): the categories, the series values and their domain, and the declared
 /// annotations.
 fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
     let kind = input.kind;
-    let stacked = input.stacked;
-    let y_fields = input.y_fields;
     let titles = input.titles;
     let rows = input.rows;
+    let plotted = input.plotted;
+    let normalized = input.normalized;
     let categories: Vec<&str> = rows.iter().map(|r| r.category.as_str()).collect();
     let n = rows.len();
-    // series[j][i] — value of series j at row i (in y_fields order).
-    let m = y_fields.len();
-    let series: Vec<Vec<f64>> = (0..m)
+    // shown[j][i] — value of series j at row i (in series order).
+    let m = plotted.len();
+    let mut shown: Vec<Vec<Option<f64>>> = (0..m)
         .map(|j| {
             rows.iter()
-                .map(|r| r.values.get(j).copied().unwrap_or(0.0))
+                .map(|r| r.values.get(j).copied().flatten())
                 .collect()
         })
         .collect();
-    // Stacking applies to Bar + Area only (Phase 637). Values stack as-is by
-    // plain cumulative sum per category — deterministic and total; a negative
-    // value simply lowers the running sum.
-    let stacked = stacked && matches!(kind, ChartKind::Bar | ChartKind::Area);
-    let cums_for = |i: usize| -> Vec<f64> { cums_for_with(&series, m, i) };
+    // Stacking applies to bars and areas only (Phase 637), and a stack is one mark's, on
+    // one axis, in one group (Phase 3126): series that name no group share the unnamed
+    // one. Values stack as-is by plain cumulative sum per category — deterministic and
+    // total; a negative value simply lowers the running sum.
+    let mut slots: Vec<Vec<usize>> = Vec::new();
+    let mut stacks: Vec<Vec<usize>> = Vec::new();
+    let same_stack = |a: &PlottedSeries, b: &PlottedSeries| {
+        a.kind == b.kind && a.secondary == b.secondary && a.stack_group == b.stack_group
+    };
+    for (j, s) in plotted.iter().enumerate() {
+        let joins = |group: &&mut Vec<usize>| {
+            let first = &plotted[group[0]];
+            s.stacked && first.stacked && same_stack(first, s)
+        };
+        if s.stacked {
+            match stacks.iter_mut().find(joins) {
+                Some(stack) => stack.push(j),
+                None => stacks.push(vec![j]),
+            }
+        }
+        if s.kind == ChartSeriesKind::Bar {
+            match slots.iter_mut().find(joins) {
+                Some(slot) => slot.push(j),
+                None => slots.push(vec![j]),
+            }
+        }
+    }
+    let mut spans: Vec<Vec<Option<Span>>> = shown
+        .iter()
+        .map(|values| values.iter().map(|v| v.map(|v| (0.0, v))).collect())
+        .collect();
+    // Per stack and category, the running sums across its series, from 0. A missing
+    // value adds nothing: the stack is a sum of what is drawn. Under `normalized` every
+    // sum is taken over the stack's total, so the last is 1 exactly, and a total of zero
+    // has no shares to draw.
+    for stack in &stacks {
+        for i in 0..n {
+            let total = stack
+                .iter()
+                .fold(0.0, |acc, &j| acc + shown[j][i].unwrap_or(0.0));
+            let mut from = 0.0;
+            for &j in stack {
+                let Some(v) = shown[j][i] else { continue };
+                let to = from + v;
+                (spans[j][i], shown[j][i]) = if !normalized {
+                    (Some((from, to)), Some(v))
+                } else if total > 0.0 {
+                    (Some((from / total, to / total)), Some(v / total))
+                } else {
+                    (None, None)
+                };
+                from = to;
+            }
+        }
+    }
     // Hoisted here (Phase 1490): the annotation slots below are neutralised on the
     // polar arm, so the answer is needed before the value domain rather than after
     // it.
     let is_pie = matches!(kind, ChartKind::Pie);
+    // Phase 3126 — an axis of shares runs from 0 to 1, so an address outside it names no
+    // place on the chart and is dropped with the non-finite ones.
+    let addressable = |v: f64| v.is_finite() && (!normalized || (0.0..=1.0).contains(&v));
     let declared: &[ChartAnnotation] = titles.annotations.unwrap_or(&[]);
     // ── Data-addressed annotations (Phase 1490 — §4l) ────────────────────────
     //
@@ -1764,7 +2038,7 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
         declared
             .iter()
             .filter_map(|a| match a {
-                ChartAnnotation::ReferenceLine { value, label } if value.is_finite() => {
+                ChartAnnotation::ReferenceLine { value, label } if addressable(*value) => {
                     Some((*value, label.as_ref()))
                 }
                 _ => None,
@@ -1803,17 +2077,23 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
     let value_bands: Vec<(usize, f64, f64, Option<&TextSource>)> = range_bands_declared
         .iter()
         .filter_map(|(i, range, label)| match range {
-            ChartAnnotationRange::ValueRange { from, to } if from.is_finite() && to.is_finite() => {
+            ChartAnnotationRange::ValueRange { from, to }
+                if addressable(*from) && addressable(*to) =>
+            {
                 Some((*i, from.min(*to), from.max(*to), *label))
             }
             _ => None,
         })
         .collect();
-    let mut all_values: Vec<f64> = if stacked {
-        (0..n).flat_map(&cums_for).collect()
-    } else {
-        series.iter().flatten().copied().collect()
+    // What the series of one axis are drawn across: both ends of every value.
+    let drawn_on = |secondary: bool| {
+        plotted
+            .iter()
+            .zip(&spans)
+            .filter(move |(s, _)| s.secondary == secondary)
+            .flat_map(|(_, spans)| spans.iter().flatten().flat_map(|&(a, b)| [a, b]))
     };
+    let mut all_values: Vec<f64> = drawn_on(false).collect();
     // §4l rule 3 — AN ADDRESS PARTICIPATES IN THE DOMAIN IT ADDRESSES, on the same
     // terms the series data does, and BEFORE `nice_domain` runs. A threshold above
     // every bar is still drawn, and the axis says so; clamping the line to the
@@ -1835,12 +2115,20 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
     // throw-on-empty case is unreachable and the fallbacks are never taken.
     let data_min = reference_min(&all_values).unwrap_or(0.0);
     let data_max = reference_max(&all_values).unwrap_or(0.0);
+    // The right axis spans its own series alone: an annotation addresses the left.
+    let right_extent = plotted
+        .iter()
+        .any(|s| s.secondary)
+        .then(|| drawn_on(true).fold((0.0f64, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v))));
     SeriesData {
         categories,
         n,
         m,
-        series,
-        stacked,
+        plotted,
+        normalized,
+        slots,
+        spans,
+        shown,
         is_pie,
         declared,
         reference_lines,
@@ -1848,64 +2136,20 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
         value_bands,
         data_min,
         data_max,
+        right_extent,
     }
 }
 
-fn y_tick_text_with(
-    value_format: Option<&Format>,
-    y_display_unit: &DisplayUnit,
-    y_step: f64,
-    v: f64,
-) -> String {
-    format!(
-        "{}{}",
-        format_value(
-            value_format,
-            y_display_unit.divisor,
-            y_display_unit.drop_symbol,
-            y_step,
-            v
-        ),
-        y_display_unit.tick_suffix
-    )
-}
-
-// The readout for a PER-DATUM mark (bar, stack segment, wedge, scatter
-// point). Both leading parts are untrusted strings straight off the data
-// feed — the renderer's XML escape is what makes that safe. The series name
-// is the FIELD name, matching the legend and the mark id rather than the
-// capitalised axis title.
-fn datum_tip_with(
-    value_format: Option<&Format>,
-    series_field: &str,
-    category_key: &str,
-    v: f64,
-    style: DrawStyle,
-) -> DrawStyle {
-    // ── Hover readout (Phase 883) ────────────────────────────────────────────
-    //
-    // THE TIP IS WHERE FULL PRECISION LIVES. A printed data label (Phase 881)
-    // goes through `y_tick_text` — the axis's own formatter, step precision and
-    // display unit — and reads ROUGHLY WHERE. The tip answers the other
-    // question, WHAT EXACTLY IS THIS, so it takes the opposite three decisions:
-    // UNSCALED by the display unit (a tooltip has no unit slot beside it), the
-    // DATUM's own precision rather than the tick step's (an author's EXPLICIT
-    // `Number` / `Percent` precision still wins — a declared precision is a
-    // statement about the data, not about the axis), and the currency symbol
-    // KEPT (the ticks drop it because the axis-unit label states it once).
-    //
-    // Passing `v` as the step is what selects the datum's own precision:
-    // `format_value` derives its decimals from the step when no explicit
-    // precision is declared, so step = value gives the fewest decimals that
-    // reproduce the value exactly.
-    let tip_value_text = |v: f64| -> String { format_value(value_format, 1.0, false, v, v) };
-    with_tip(
-        format!(
-            "{series_field}{TIP_SEPARATOR}{category_key}{TIP_SEPARATOR}{}",
-            tip_value_text(v)
-        ),
-        style,
-    )
+/// The runs of consecutive rows that have a value, as row ranges.
+fn present_runs<T>(values: &[Option<T>]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, _) in values.iter().enumerate().filter(|(_, v)| v.is_some()) {
+        match runs.last_mut() {
+            Some(run) if run.end == i => run.end = i + 1,
+            _ => runs.push(i..i + 1),
+        }
+    }
+    runs
 }
 
 // The readout for a SERIES-LEVEL mark (a line, an area band or its edge).
@@ -1924,18 +2168,141 @@ struct ValueAxis {
     y_step: f64,
     ticks: Vec<f64>,
     y_display_unit: DisplayUnit,
+    format: Option<Format>,
+    tip_format: Option<Format>,
+    /// The right axis, where a series is read against one.
+    right: Option<Box<ValueAxis>>,
 }
 
-/// Stage 2 (`valueAxis`): the nice value domain, its ticks and its display unit.
+impl ValueAxis {
+    /// The axis a series is read against.
+    fn of(&self, series: &PlottedSeries) -> &ValueAxis {
+        match &self.right {
+            Some(right) if series.secondary => right,
+            _ => self,
+        }
+    }
+
+    /// A value as this axis writes it.
+    fn tick_text(&self, v: f64) -> String {
+        let unit = &self.y_display_unit;
+        let number = format_value(
+            self.format.as_ref(),
+            unit.divisor,
+            unit.drop_symbol,
+            self.y_step,
+            v,
+        );
+        format!("{number}{}", unit.tick_suffix)
+    }
+
+    /// The axis's display unit as a suffix to a value in words, or nothing.
+    fn unit_suffix(&self) -> String {
+        if self.y_display_unit.label.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", self.y_display_unit.label)
+        }
+    }
+
+    /// The readout for a PER-DATUM mark (bar, stack segment, wedge, scatter point). Both
+    /// leading parts are untrusted strings straight off the data feed — the renderer's
+    /// XML escape is what makes that safe. The series name is the one the LEGEND gives
+    /// it ([`PlottedSeries::words`]), not the capitalised axis title.
+    fn datum_tip(&self, series: &str, category_key: &str, v: f64, style: DrawStyle) -> DrawStyle {
+        // ── Hover readout (Phase 883) ────────────────────────────────────────────
+        //
+        // THE TIP IS WHERE FULL PRECISION LIVES. A printed data label (Phase 881)
+        // goes through `tick_text` — the axis's own formatter, step precision and
+        // display unit — and reads ROUGHLY WHERE. The tip answers the other
+        // question, WHAT EXACTLY IS THIS, so it takes the opposite three decisions:
+        // UNSCALED by the display unit (a tooltip has no unit slot beside it), the
+        // DATUM's own precision rather than the tick step's (an author's EXPLICIT
+        // `Number` / `Percent` precision still wins — a declared precision is a
+        // statement about the data, not about the axis), and the currency symbol
+        // KEPT (the ticks drop it because the axis-unit label states it once).
+        //
+        // Passing `v` as the step is what selects the datum's own precision:
+        // `format_value` derives its decimals from the step when no explicit
+        // precision is declared, so step = value gives the fewest decimals that
+        // reproduce the value exactly.
+        let value = format_value(self.tip_format.as_ref(), 1.0, false, v, v);
+        with_tip(
+            format!("{series}{TIP_SEPARATOR}{category_key}{TIP_SEPARATOR}{value}"),
+            style,
+        )
+    }
+}
+
+/// A nice domain: its ends, its step and its ticks.
+type Domain = (f64, f64, f64, Vec<f64>);
+
+/// Phase 3126 — two axes on one set of gridlines. Each keeps its own nice step, and both
+/// take the larger count of steps above zero and the larger count below it, so zero is at
+/// one height and every tick of either is level with a tick of the other. The ticks are
+/// whole steps, unrounded: a rate's step is often finer than the two decimals
+/// `nice_domain` rounds its own to.
+fn levelled_domains(left: &Domain, right: &Domain) -> (Domain, Domain) {
+    let steps = |end: f64, step: f64| (end / step + 0.5).floor() as i64;
+    let below = steps(-left.0, left.2).max(steps(-right.0, right.2));
+    let above = steps(left.1, left.2).max(steps(right.1, right.2));
+    let levelled = |step: f64| {
+        let at = |k: i64| k as f64 * step;
+        (
+            at(-below),
+            at(above),
+            step,
+            (-below..=above).map(at).collect(),
+        )
+    };
+    (levelled(left.2), levelled(right.2))
+}
+
+/// Stage 2 (`valueAxis`): the nice value domain, its ticks and its display unit; and the same
+/// again for the right axis, where a series is read against one.
 fn value_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> ValueAxis {
-    let value_format = input.value_format;
-    let style = input.style;
-    let data_min = data.data_min;
-    let data_max = data.data_max;
     // Bars + lines share a zero-anchored domain — deterministic + honest for
     // bars. Stacked domains come from the cumulative partial sums, so the axis
-    // covers the stack totals, never a single series' range.
-    let (nice_lo, nice_hi, y_step, ticks) = nice_domain(data_min.min(0.0), data_max.max(0.0));
+    // covers the stack totals, never a single series' range. An axis of shares is 0 to 1
+    // whatever was drawn on it.
+    let nice = |lo: f64, hi: f64| nice_domain(lo.min(0.0), hi.max(0.0));
+    let shares = data.normalized;
+    let domain = if shares {
+        nice(0.0, 1.0)
+    } else {
+        nice(data.data_min, data.data_max)
+    };
+    // A SHARE is a quotient, with no precision of its own to give, so its readout states
+    // one: a tenth of a percent.
+    let percent = |decimals| Some(Format::Percent { decimals });
+    let (format, tip_format) = if shares {
+        (percent(None), percent(Some(1)))
+    } else {
+        (input.value_format.cloned(), input.value_format.cloned())
+    };
+    let Some((right_lo, right_hi)) = data.right_extent else {
+        return axis_over(input.style, format, tip_format, domain);
+    };
+    let (mut left, right) = levelled_domains(&domain, &nice(right_lo, right_hi));
+    if shares {
+        // No tick, and so no gridline, stands for a share that cannot be.
+        left.3.retain(|t| (0.0..=1.0).contains(t));
+    }
+    let y2_format = input.y2_format.cloned();
+    let right = axis_over(input.style, y2_format.clone(), y2_format, right);
+    ValueAxis {
+        right: Some(Box::new(right)),
+        ..axis_over(input.style, format, tip_format, left)
+    }
+}
+
+/// One value axis over a settled domain, writing through `format`.
+fn axis_over(
+    style: &ChartLowerStyle,
+    format: Option<Format>,
+    tip_format: Option<Format>,
+    (nice_lo, nice_hi, y_step, ticks): Domain,
+) -> ValueAxis {
     // ── Value-axis number formatting (Phase 876) ──
     // The declared meaning (`value_format`) chooses the arms; the style chooses
     // whether a large magnitude is stated once as a display unit; the tick STEP
@@ -1944,8 +2311,8 @@ fn value_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> ValueAxis
     let y_display_unit = resolve_display_unit(
         style.axis_unit_mode,
         style.display_unit_min_exponent,
-        value_format,
-        nice_lo.abs().max(nice_hi.abs()) * format_value_scale(value_format),
+        format.as_ref(),
+        nice_lo.abs().max(nice_hi.abs()) * format_value_scale(format.as_ref()),
     );
     ValueAxis {
         nice_lo,
@@ -1953,6 +2320,9 @@ fn value_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> ValueAxis
         y_step,
         ticks,
         y_display_unit,
+        format,
+        tip_format,
+        right: None,
     }
 }
 
@@ -2193,7 +2563,7 @@ fn widest_of_with(tick_size: f64, texts: &[String]) -> f64 {
 }
 
 /// What the frame stage hands to the stages after it.
-struct Frame<'a> {
+struct Frame {
     tick_size: f64,
     title_size: f64,
     line_height: f64,
@@ -2203,9 +2573,31 @@ struct Frame<'a> {
     margin_top: f64,
     tick_text_budget: f64,
     plot_x0: f64,
-    pie_values: &'a [f64],
+    /// The right axis's title, its tick text's budget and its band's width: absent and
+    /// nothing where no series is read against a right axis.
+    y2_title: Option<TextSource>,
+    y2_tick_text_budget: f64,
+    y2_band: f64,
+    pie_values: Vec<f64>,
     pie_refused: bool,
     pie_fractions: Vec<f64>,
+}
+
+impl Frame {
+    /// The margin-bounded tick text (Phase 879): whatever the margin was sized for is
+    /// exactly what gets drawn.
+    fn tick_label_text(&self, axis: &ValueAxis, v: f64) -> String {
+        truncate_to_width(self.tick_size, self.tick_text_budget, &axis.tick_text(v))
+    }
+
+    /// The same for the right axis.
+    fn y2_tick_label_text(&self, right: &ValueAxis, v: f64) -> String {
+        truncate_to_width(
+            self.tick_size,
+            self.y2_tick_text_budget,
+            &right.tick_text(v),
+        )
+    }
 }
 
 /// Stage 4 (`frame`): the title band, the axis names, the left margin and the pie shares.
@@ -2214,20 +2606,12 @@ fn frame<'a>(
     data: &'a SeriesData<'a>,
     v_axis: &ValueAxis,
     x_axis: &'a CategoryAxis<'a>,
-) -> Frame<'a> {
+) -> Frame {
     let x_field = input.x_field;
-    let y_fields = input.y_fields;
     let titles = input.titles;
-    let value_format = input.value_format;
     let m = data.m;
-    let series = &data.series;
     let is_pie = data.is_pie;
-    let y_step = v_axis.y_step;
-    let ticks = &v_axis.ticks;
-    let y_display_unit = &v_axis.y_display_unit;
     let is_temporal = x_axis.is_temporal;
-    let y_tick_text =
-        |v: f64| -> String { y_tick_text_with(value_format, y_display_unit, y_step, v) };
     let tick_size = TICK_FONT_SIZE;
     let title_size = 18.0;
     // ── Text-metric layout (Phase 879) ───────────────────────────────────────
@@ -2280,8 +2664,23 @@ fn frame<'a>(
     // rather than a rule for x and a constant for y. The multi-series chart is
     // the case it serves least well; there the legend already names every
     // series, and an author plotting genuinely different measures should
-    // declare `yTitle`, which is precisely why the field exists.
-    let y_title = axis_title_of(titles.y_title, y_fields.first().map_or("", String::as_str));
+    // declare `yTitle`, which is precisely why the field exists. Phase 3126: the first
+    // series read against that axis, by its label where it has one; and on an axis of
+    // shares, which measures no series, what it does measure.
+    let title_on = |secondary: bool, declared: Option<&TextSource>| {
+        let first = data.plotted.iter().find(|s| s.secondary == secondary);
+        axis_title_of(
+            declared.or_else(|| first?.label.as_ref()),
+            first.map_or("", |s| &s.field),
+        )
+    };
+    let y_title = if data.normalized {
+        axis_title_of(titles.y_title, "Share of total")
+    } else {
+        title_on(false, titles.y_title)
+    };
+    let right = v_axis.right.as_deref();
+    let y2_title = right.and_then(|_| title_on(true, input.y2_title));
     // ── Top margin ──
     // A subtitle takes one line under the visible title, and EVERYTHING below
     // it in the top band moves down by exactly that line: the legend row, the
@@ -2304,20 +2703,36 @@ fn frame<'a>(
     // and is bounded against the plot height further down. That is what keeps
     // this acyclic — exactly the shape Phase 879 gave the x-axis title's line in
     // the bottom margin.
-    let y_title_band = if y_title.is_some() {
-        line_height + AXIS_LABEL_PADDING
-    } else {
-        0.0
+    let title_band_of = |title: &Option<TextSource>| {
+        if title.is_some() {
+            line_height + AXIS_LABEL_PADDING
+        } else {
+            0.0
+        }
     };
-    let tick_text_budget =
-        (left_ceiling - TICK_LABEL_GAP - AXIS_LABEL_PADDING - y_title_band).max(0.0);
-    let y_tick_label_text =
-        |v: f64| -> String { truncate_to_width(tick_size, tick_text_budget, &y_tick_text(v)) };
-    let tick_label_texts: Vec<String> = ticks.iter().map(|t| y_tick_label_text(*t)).collect();
-    let required_left =
-        TICK_LABEL_GAP + widest_of(&tick_label_texts) + AXIS_LABEL_PADDING + y_title_band;
+    // The width a column of tick labels takes beside its title: what each label is
+    // truncated to, and the widest of them as drawn.
+    let tick_column = |axis: &ValueAxis, title_band: f64| {
+        let budget = (left_ceiling - TICK_LABEL_GAP - AXIS_LABEL_PADDING - title_band).max(0.0);
+        let texts: Vec<String> = axis
+            .ticks
+            .iter()
+            .map(|&t| truncate_to_width(tick_size, budget, &axis.tick_text(t)))
+            .collect();
+        let required = TICK_LABEL_GAP + widest_of(&texts) + AXIS_LABEL_PADDING + title_band;
+        (budget, required)
+    };
+    let (tick_text_budget, required_left) = tick_column(v_axis, title_band_of(&y_title));
     let margin_left = r2(MARGIN_LEFT.max(left_ceiling.min(required_left)));
     let plot_x0 = margin_left;
+    // ── The right axis's band (Phase 3126) ──
+    // The left margin's own rule turned: the ticks clear the spine and the outer edge by
+    // the same constants, the title takes one line outboard of them, and the same ceiling
+    // truncates a column that would eat the plot.
+    let (y2_tick_text_budget, y2_band) = right.map_or((0.0, 0.0), |right| {
+        let (budget, required) = tick_column(right, title_band_of(&y2_title));
+        (budget, r2(left_ceiling.min(required)))
+    });
     // ── Legend placement (Phase 880; BAND overflow fallback 2026-08-18) ──────
     //
     // ONE legend with four placements, resolved HERE — AFTER the left margin,
@@ -2334,7 +2749,11 @@ fn frame<'a>(
     // The pie arm's guard + shares are resolved here for the same reason: its
     // legend labels carry them ("name (NN%)"), so they are layout input, not
     // output.
-    let pie_values: &[f64] = if is_pie && m == 1 { &series[0] } else { &[] };
+    let pie_values: Vec<f64> = if is_pie && m == 1 {
+        data.shown[0].iter().map(|v| v.unwrap_or(0.0)).collect()
+    } else {
+        vec![]
+    };
     let pie_total: f64 = pie_values.iter().sum();
     // The Phase-638 bounded-v1 guard, unchanged and merely lifted: exactly one
     // series, no negative value, a positive total. A refused pie draws no
@@ -2356,24 +2775,27 @@ fn frame<'a>(
         margin_top,
         tick_text_budget,
         plot_x0,
+        y2_title,
+        y2_tick_text_budget,
+        y2_band,
         pie_values,
         pie_refused,
         pie_fractions,
     }
 }
 
-// A BAND entry's PITCH: the swatch's label offset, the label's own natural
-// width, and the gap before the next entry. Read by the overflow predicate
-// AND by the band emitter far below — one expression, so the rule can never
-// decide against geometry the drawing does not use. The name is the
-// untruncated one, because a band never truncates.
-fn band_entry_width_with(tick_size: f64, t: &str) -> f64 {
-    LEGEND_LABEL_OFFSET_X + text_width(tick_size, t) + LEGEND_ENTRY_GAP
-}
-
 /// What the legend-layout stage hands to the stages after it.
 struct LegendLayout {
     legend_entries: Vec<(&'static str, String)>,
+    /// Each entry's swatch paint, and whether the swatch is a line.
+    legend_swatches: Vec<(DrawStyle, bool)>,
+    /// What each entry's label draws: `legend_texts`, or a label whose text is not known
+    /// here (a bound or a translated one), as authored.
+    legend_labels: Vec<TextSource>,
+    /// Each entry's row and x in a band.
+    band_places: Vec<(usize, f64)>,
+    /// The height a `Top` band's rows past the first take.
+    legend_top_rows_h: f64,
     /// The entries' packed width and the width there was, when a band overflowed.
     band_overflow: Option<(f64, f64)>,
     legend_pos: ChartLegendPosition,
@@ -2386,13 +2808,12 @@ struct LegendLayout {
 fn legend_layout<'a>(
     input: &ChartInput<'a>,
     data: &'a SeriesData<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
 ) -> LegendLayout {
-    let y_fields = input.y_fields;
     let titles = input.titles;
     let style = input.style;
     let categories = &data.categories;
-    let m = data.m;
+    let plotted = data.plotted;
     let is_pie = data.is_pie;
     let tick_size = frm.tick_size;
     let line_height = frm.line_height;
@@ -2420,13 +2841,35 @@ fn legend_layout<'a>(
                 (colour_for(i), format!("{} ({pct}%)", categories[i]))
             })
             .collect()
-    } else if m > 1 {
-        (0..m)
-            .map(|j| (colour_for(j), y_fields[j].clone()))
+    } else if plotted.len() > 1 || plotted.iter().any(|s| !s.qualifier.is_empty()) {
+        // Phase 3126 — a series is legended when there is another beside it, or when its
+        // name must say a role or an axis.
+        plotted
+            .iter()
+            .enumerate()
+            .map(|(j, s)| (colour_for(j), s.words.clone()))
             .collect()
     } else {
         vec![]
     };
+    // Where the chart draws more than one kind of mark, or a role a line shows by its
+    // stroke, a line's swatch is a line.
+    let lines_told = plotted
+        .iter()
+        .any(|s| s.kind != plotted[0].kind || s.role != ChartSeriesRole::Actual);
+    let legend_swatches: Vec<(DrawStyle, bool)> = legend_entries
+        .iter()
+        .enumerate()
+        .map(|(j, (colour, _))| {
+            if is_pie {
+                (style_fill(colour), false)
+            } else if lines_told && plotted[j].kind == ChartSeriesKind::Line {
+                (plotted[j].line_style(colour), true)
+            } else {
+                (plotted[j].fill_style(colour), false)
+            }
+        })
+        .collect();
     // The placement the author ASKED FOR: their explicit `ChartSpec` value where
     // there is one, else the host style's default. With no entries at all the
     // answer is `None` whatever either of them said — so an explicit position on
@@ -2437,7 +2880,10 @@ fn legend_layout<'a>(
     } else {
         titles.legend_position.unwrap_or(style.legend_position)
     };
-    let band_entry_width = |t: &str| band_entry_width_with(tick_size, t);
+    // A BAND entry's PITCH: the swatch's label offset, the label's own natural width, and
+    // the gap before the next entry.
+    let band_entry_width =
+        |t: &str| LEGEND_LABEL_OFFSET_X + text_width(tick_size, t) + LEGEND_ENTRY_GAP;
     // The width a BAND has to pack into: from the plot's left edge, where the
     // band starts, to the plot's right edge — which on a band arm is the canvas
     // less the right margin, since a band reserves no column and
@@ -2445,7 +2891,19 @@ fn legend_layout<'a>(
     // and it is the PLOT's width rather than canvas-minus-declared-margins: the
     // band packs from `plot_x0`, the AUTOSIZED left margin, not from
     // `MARGIN_LEFT`.
-    let band_available_w = W - MARGIN_RIGHT - plot_x0;
+    let band_available_w = W - MARGIN_RIGHT.max(frm.y2_band) - plot_x0;
+    let qualifier_of = |j: usize| if is_pie { "" } else { &plotted[j].qualifier };
+    // A name cut to `budget`. Phase 3126 — it is the NAME that is cut: what follows it says
+    // which axis or role the colour stands for, and nothing else in the legend does.
+    let bounded_name = |budget: f64, j: usize, t: &str| -> String {
+        let qualifier = qualifier_of(j);
+        if qualifier.is_empty() || text_width(tick_size, t) <= budget {
+            return truncate_to_width(tick_size, budget, t);
+        }
+        let name = t.strip_suffix(qualifier).unwrap_or(t);
+        let name_budget = (budget - text_width(tick_size, qualifier)).max(0.0);
+        truncate_to_width(tick_size, name_budget, name) + qualifier
+    };
     // **The BAND overflow rule (operator decision, 2026-08-18).** An explicit
     // `Top` or `Bottom` legend whose entries do not pack into one band row FALLS
     // BACK TO THE RIGHT-HAND COLUMN. A band's width is the SUM of its entries,
@@ -2466,17 +2924,44 @@ fn legend_layout<'a>(
     // exactly as the emitter computes it — that gap is the clearance to the
     // right margin. Strict `>`, so an exact fit stays a band. And the fallback
     // is UNIFORM: the whole legend moves, never a split across two edges.
-    let band_overflow = matches!(
+    //
+    // Phase 3126 — a legend whose names say a role or an axis wraps before it falls back:
+    // such names are long, and the column they would need takes the room a right axis has
+    // already taken from the plot. The entries fill each row in turn, up to
+    // `LEGEND_BAND_MAX_ROWS`; a name longer than a row is cut to it.
+    let wraps = (0..legend_entries.len()).any(|j| !qualifier_of(j).is_empty());
+    let band_names: Vec<String> = legend_entries
+        .iter()
+        .enumerate()
+        .map(|(j, (_, t))| {
+            if wraps {
+                bounded_name(band_available_w - LEGEND_LABEL_OFFSET_X, j, t)
+            } else {
+                t.clone()
+            }
+        })
+        .collect();
+    let (mut band_row, mut band_x) = (0usize, 0.0f64);
+    let mut band_places: Vec<(usize, f64)> = Vec::with_capacity(band_names.len());
+    for t in &band_names {
+        let entry_w = band_entry_width(t);
+        if wraps && band_x > 0.0 && band_x + entry_w > band_available_w {
+            (band_row, band_x) = (band_row + 1, 0.0);
+        }
+        band_places.push((band_row, plot_x0 + band_x));
+        band_x += entry_w;
+    }
+    let band_overflow = (matches!(
         requested_pos,
         ChartLegendPosition::Top | ChartLegendPosition::Bottom
-    )
-    .then(|| {
-        legend_entries
-            .iter()
-            .fold(0.0f64, |acc, (_, t)| acc + band_entry_width(t))
-    })
-    .filter(|packed| *packed > band_available_w)
-    .map(|packed| (packed, band_available_w));
+    ) && !(wraps && band_row < LEGEND_BAND_MAX_ROWS))
+        .then(|| {
+            legend_entries
+                .iter()
+                .fold(0.0f64, |acc, (_, t)| acc + band_entry_width(t))
+        })
+        .filter(|packed| *packed > band_available_w)
+        .map(|packed| (packed, band_available_w));
     // The placement actually used.
     let legend_pos = if band_overflow.is_some() {
         ChartLegendPosition::Right
@@ -2490,17 +2975,19 @@ fn legend_layout<'a>(
     // by shrinking the picture.
     let legend_name_budget =
         (LEGEND_COLUMN_MAX_SHARE * W - LEGEND_LABEL_OFFSET_X - LEGEND_COLUMN_GAP).max(0.0);
-    let legend_texts: Vec<String> = legend_entries
-        .iter()
-        .map(|(_, t)| match legend_pos {
-            ChartLegendPosition::Right => truncate_to_width(tick_size, legend_name_budget, t),
-            // A BAND arm packs at NATURAL width and never truncates: its
-            // overflow is in the SUM, not in one name, so truncating would cost
-            // information without fixing anything — a band that cannot pack
-            // falls back to the column above.
-            _ => t.clone(),
-        })
-        .collect();
+    let legend_texts: Vec<String> = match legend_pos {
+        ChartLegendPosition::Right => legend_entries
+            .iter()
+            .enumerate()
+            .map(|(j, (_, t))| bounded_name(legend_name_budget, j, t))
+            .collect(),
+        // A BAND arm packs at NATURAL width and never truncates: its overflow is in the
+        // SUM, not in one name, so truncating would cost information without fixing
+        // anything — a band that cannot pack falls back to the column above.
+        _ => band_names,
+    };
+    // The height of a band's rows past the first.
+    let band_rows_h = LEGEND_ROW_PITCH_Y * band_row as f64;
     let legend_column_w = match legend_pos {
         ChartLegendPosition::Right => {
             r2(LEGEND_COLUMN_GAP + LEGEND_LABEL_OFFSET_X + widest_of(&legend_texts))
@@ -2513,11 +3000,32 @@ fn legend_layout<'a>(
     // pixels. The exact mirror of `subtitle_band` at the top: one term that
     // shifts the whole band, present only when the arm is.
     let legend_band_h = match legend_pos {
-        ChartLegendPosition::Bottom => r2(line_height + AXIS_LABEL_PADDING),
+        ChartLegendPosition::Bottom => r2(line_height + AXIS_LABEL_PADDING + band_rows_h),
         _ => 0.0,
     };
+    let legend_labels = legend_texts
+        .iter()
+        .enumerate()
+        .map(|(j, text)| match plotted.get(j).map(|s| &s.label) {
+            Some(Some(label))
+                if !is_pie
+                    && qualifier_of(j).is_empty()
+                    && !matches!(label, TextSource::Literal(_)) =>
+            {
+                label.clone()
+            }
+            _ => TextSource::Literal(text.clone()),
+        })
+        .collect();
     LegendLayout {
         legend_entries,
+        legend_swatches,
+        legend_labels,
+        band_places,
+        legend_top_rows_h: match legend_pos {
+            ChartLegendPosition::Top => band_rows_h,
+            _ => 0.0,
+        },
         band_overflow,
         legend_pos,
         legend_texts,
@@ -2549,13 +3057,21 @@ struct PlotArea {
     plot_h: f64,
 }
 
+impl PlotArea {
+    /// A value's height on the axis it is read against.
+    fn y_on(&self, axis: &ValueAxis, v: f64) -> f64 {
+        let share = (v - axis.nice_lo) / (axis.nice_hi - axis.nice_lo);
+        r2(self.plot_y1 - share * self.plot_h)
+    }
+}
+
 /// Stage 6 (`plotArea`): the plot rectangle, the band pitch and the category labels' tilt and
 /// budget.
 fn plot_area<'a>(
     input: &ChartInput<'a>,
     data: &'a SeriesData<'a>,
     x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     legend_box: &LegendLayout,
 ) -> PlotArea {
     let kind = input.kind;
@@ -2581,7 +3097,13 @@ fn plot_area<'a>(
     // label and the canvas edge, exactly as it was the clearance to the plot
     // before. Every other placement leaves `legend_column_w = 0`, so the pre-880
     // rectangle is recovered term-for-term.
-    let plot_x1 = W - MARGIN_RIGHT - legend_column_w;
+    //
+    // Phase 3126 — a right axis's band sits between the plot and that column, or, with
+    // no column, takes the place of the margin it is wider than.
+    let plot_x1 = match legend_box.legend_pos {
+        ChartLegendPosition::Right => W - MARGIN_RIGHT - frm.y2_band - legend_column_w,
+        _ => W - MARGIN_RIGHT.max(frm.y2_band),
+    };
     let plot_w = plot_x1 - plot_x0;
     let band_w = if n > 0 { plot_w / n as f64 } else { plot_w };
     // ── The x-axis-label ANGLE LADDER (Phase 903, correcting Phase 879) ──
@@ -2702,7 +3224,7 @@ fn plot_area<'a>(
     // eating the plot, and the legend is not a label. So the picture shrinks by
     // the band, and the tilt escalation still sees the budget it had.
     let margin_bottom = r2(legend_band_h + MARGIN_BOTTOM.max(bottom_ceiling.min(required_bottom)));
-    let plot_y0 = margin_top;
+    let plot_y0 = r2(margin_top + legend_box.legend_top_rows_h);
     let plot_y1 = H - margin_bottom;
     let plot_h = plot_y1 - plot_y0;
     PlotArea {
@@ -2715,10 +3237,6 @@ fn plot_area<'a>(
         plot_y1,
         plot_h,
     }
-}
-
-fn y_scale_with(nice_lo: f64, nice_hi: f64, plot_y1: f64, plot_h: f64, v: f64) -> f64 {
-    r2(plot_y1 - (v - nice_lo) / (nice_hi - nice_lo) * plot_h)
 }
 
 // The x-scale before rounding. Split out by Phase 882 so the bar arms can
@@ -2742,20 +3260,22 @@ fn axis_chrome<'a>(
     data: &'a SeriesData<'a>,
     v_axis: &ValueAxis,
     x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     legend_box: &LegendLayout,
     plot: &PlotArea,
     shapes: &mut Vec<Shape>,
 ) -> AxisChrome<'a> {
     let titles = input.titles;
-    let value_format = input.value_format;
     let n = data.n;
     let value_bands = &data.value_bands;
     let nice_lo = v_axis.nice_lo;
     let nice_hi = v_axis.nice_hi;
-    let y_step = v_axis.y_step;
     let ticks = &v_axis.ticks;
     let y_display_unit = &v_axis.y_display_unit;
+    let right = v_axis.right.as_deref();
+    let right_ticks = right
+        .iter()
+        .flat_map(|&axis| axis.ticks.iter().map(move |&t| (axis, t)));
     let is_scatter = x_axis.is_scatter;
     let is_temporal = x_axis.is_temporal;
     let x_bands = &x_axis.x_bands;
@@ -2768,7 +3288,6 @@ fn axis_chrome<'a>(
     let tick_size = frm.tick_size;
     let x_title = &frm.x_title;
     let y_title = &frm.y_title;
-    let tick_text_budget = frm.tick_text_budget;
     let plot_x0 = frm.plot_x0;
     let legend_band_h = legend_box.legend_band_h;
     let plot_x1 = plot.plot_x1;
@@ -2779,14 +3298,10 @@ fn axis_chrome<'a>(
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
     let plot_h = plot.plot_h;
-    let y_tick_text =
-        |v: f64| -> String { y_tick_text_with(value_format, y_display_unit, y_step, v) };
     let x_tick_text = |v: f64| -> String { x_tick_text_with(temporal_step, x_step, v) };
-    let y_tick_label_text =
-        |v: f64| -> String { truncate_to_width(tick_size, tick_text_budget, &y_tick_text(v)) };
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
     let boundary_x = |i: usize| -> f64 { boundary_x_with(plot_x0, band_w, i) };
-    let y_scale = |v: f64| -> f64 { y_scale_with(nice_lo, nice_hi, plot_y1, plot_h, v) };
+    let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
     let x_scale_raw =
         |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
     let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
@@ -2914,6 +3429,18 @@ fn axis_chrome<'a>(
         y2: r2(plot_y1),
         style: style_stroke_ink(AXIS_OPACITY, 1.0),
     });
+    // Phase 3126 — the right axis has a spine, ticks, labels and a title of its own, and no
+    // gridline: a reader traces every mark on the left axis's, and the two sets of ticks
+    // are level (`levelled_domains`).
+    if right.is_some() {
+        shapes.push(Shape::Line {
+            x1: r2(plot_x1),
+            y1: r2(plot_y0),
+            x2: r2(plot_x1),
+            y2: r2(plot_y1),
+            style: style_stroke_ink(AXIS_OPACITY, 1.0),
+        });
+    }
     // Outside tick marks (Phase 875) — outside the plot on both axes, so the
     // plot area stays ink-free and the marks tie each label to its position.
     // y marks first, then x marks; suppressed entirely when the length is
@@ -2958,18 +3485,39 @@ fn axis_chrome<'a>(
                 shapes.push(x_mark(boundary_x(i)));
             }
         }
+        for (axis, t) in right_ticks.clone() {
+            let y = plot.y_on(axis, t);
+            shapes.push(Shape::Line {
+                x1: r2(plot_x1),
+                y1: y,
+                x2: r2(plot_x1 + TICK_MARK_LENGTH),
+                y2: y,
+                style: style_stroke_ink(AXIS_OPACITY, 1.0),
+            });
+        }
     }
     // ── y-axis tick labels — right-anchored (End) ──
     for &t in ticks {
         shapes.push(Shape::Label {
             x: r2(plot_x0 - TICK_LABEL_GAP),
             y: r2(y_scale(t) + 4.0),
-            // The margin-bounded text (Phase 879): whatever the margin was
-            // sized for is exactly what gets drawn.
-            text: TextSource::Literal(y_tick_label_text(t)),
+            text: TextSource::Literal(frm.tick_label_text(v_axis, t)),
             style: text_style(
                 Some(LABEL_OPACITY),
                 TextAnchor::End,
+                tick_size,
+                Emphasis::Normal,
+            ),
+        });
+    }
+    for (axis, t) in right_ticks {
+        shapes.push(Shape::Label {
+            x: r2(plot_x1 + TICK_LABEL_GAP),
+            y: r2(plot.y_on(axis, t) + 4.0),
+            text: TextSource::Literal(frm.y2_tick_label_text(axis, t)),
+            style: text_style(
+                Some(LABEL_OPACITY),
+                TextAnchor::Start,
                 tick_size,
                 Emphasis::Normal,
             ),
@@ -3120,6 +3668,39 @@ fn axis_chrome<'a>(
             style: text_style(None, TextAnchor::Start, tick_size, Emphasis::Normal),
         });
     }
+    // Phase 3126 — the right axis's title and unit mirror the left's about the plot: the
+    // title turned the other way, so its glyphs stand towards the canvas edge as the left's
+    // do, and the unit ending where the left's begins. A subtitle does not suppress THIS
+    // unit: it states the chart's one unit, and a chart with a right axis has two.
+    let outer_x = match legend_box.legend_pos {
+        ChartLegendPosition::Right => plot_x1 + frm.y2_band,
+        _ => W,
+    };
+    if let Some(t) = &frm.y2_title {
+        shapes.push(Shape::Label {
+            x: r2(outer_x - Y_AXIS_TITLE_OFFSET_X),
+            y: r2((plot_y0 + plot_y1) / 2.0),
+            text: bound_text(tick_size, plot_h, t),
+            style: text_style_rotated(
+                None,
+                TextAnchor::Middle,
+                tick_size,
+                Emphasis::Normal,
+                r2(Y_AXIS_TITLE_DEGREES),
+            ),
+        });
+    }
+    if let Some(unit) = right
+        .map(|axis| &axis.y_display_unit.label)
+        .filter(|unit| !unit.is_empty())
+    {
+        shapes.push(Shape::Label {
+            x: r2(outer_x - 8.0),
+            y: r2(plot_y0 - 12.0),
+            text: TextSource::Literal(unit.clone()),
+            style: text_style(None, TextAnchor::End, tick_size, Emphasis::Normal),
+        });
+    }
     AxisChrome { range_band_rects }
 }
 
@@ -3138,293 +3719,267 @@ fn axis_chrome<'a>(
 // data's, not the layout's. `BAR_MAX_THICKNESS` already bounds the other
 // direction.
 
-// The x a datum's mark centres on.
-fn x_centre_with(
-    is_temporal: bool,
-    x_values: &[f64],
-    x_scale: impl Fn(f64) -> f64,
-    centre_x: impl Fn(usize) -> f64,
-    i: usize,
-) -> f64 {
-    if is_temporal {
-        x_scale(x_values[i])
-    } else {
-        centre_x(i)
-    }
+/// Where a datum's marks stand along x, stated once because the cap labels have to land
+/// on the SAME caps the rectangles draw (Phase 881).
+struct DatumPlaces<'a> {
+    x_axis: &'a CategoryAxis<'a>,
+    plot_x0: f64,
+    plot_w: f64,
+    band_w: f64,
+    /// Whether the chart's bars are one stack to a category, which takes the band's
+    /// middle rather than a slot of a group.
+    one_stack: bool,
+    /// The distance between two slots' centres: the band's own for `one_stack`.
+    slot_pitch: f64,
+    slot_w: f64,
 }
 
-// The UNROUNDED left edge of the slot a datum's bar geometry lays out in.
-// Unrounded because the bar arms round once, at the end — the band form is
-// `plot_x0 + band_w·i` character-for-character, so every band golden is
-// unmoved.
-fn slot_origin_x_with(
-    is_temporal: bool,
-    x_values: &[f64],
-    band_w: f64,
-    plot_x0: f64,
-    x_scale_raw: impl Fn(f64) -> f64,
-    i: usize,
-) -> f64 {
-    if is_temporal {
-        x_scale_raw(x_values[i]) - band_w / 2.0
-    } else {
-        plot_x0 + band_w * i as f64
+impl<'a> DatumPlaces<'a> {
+    /// A category's bars stand in SLOTS ([`SeriesData::slots`]), the group's width split
+    /// between them; a chart whose only slot is a stack has no group to split.
+    fn of(
+        data: &SeriesData<'_>,
+        x_axis: &'a CategoryAxis<'a>,
+        frm: &Frame,
+        plot: &PlotArea,
+    ) -> DatumPlaces<'a> {
+        let band_w = plot.band_w;
+        let one_stack = matches!(&data.slots[..], [slot] if data.plotted[slot[0]].stacked);
+        let slot_sub_w = band_w * 0.7 / data.slots.len().max(1) as f64;
+        DatumPlaces {
+            x_axis,
+            plot_x0: frm.plot_x0,
+            plot_w: plot.plot_w,
+            band_w,
+            one_stack,
+            slot_pitch: if one_stack { band_w } else { slot_sub_w },
+            slot_w: r2((slot_sub_w * 0.9).min(BAR_MAX_THICKNESS)),
+        }
+    }
+
+    fn x_scale_raw(&self, v: f64) -> f64 {
+        let x_axis = self.x_axis;
+        x_scale_raw_with(
+            self.plot_x0,
+            x_axis.x_nice_lo,
+            x_axis.x_nice_hi,
+            self.plot_w,
+            v,
+        )
+    }
+
+    /// The x a datum's mark centres on.
+    fn x_centre(&self, i: usize) -> f64 {
+        if self.x_axis.is_temporal {
+            r2(self.x_scale_raw(self.x_axis.x_values[i]))
+        } else {
+            centre_x_with(self.plot_x0, self.band_w, i)
+        }
+    }
+
+    /// The left edge of a bar slot. The slot's origin is UNROUNDED, because the bars round
+    /// once, at the end.
+    fn slot_x(&self, i: usize, slot: usize) -> f64 {
+        let band_w = self.band_w;
+        let origin = if self.x_axis.is_temporal {
+            self.x_scale_raw(self.x_axis.x_values[i]) - band_w / 2.0
+        } else {
+            self.plot_x0 + band_w * i as f64
+        };
+        if self.one_stack {
+            return r2(origin + (band_w - self.slot_w) / 2.0);
+        }
+        // Centre the (possibly capped) bar in its own sub-slot, so a cap takes air off
+        // BOTH sides and the group stays symmetric about the band centre (Phase 875).
+        let slot_origin = origin + (band_w - band_w * 0.7) / 2.0 + slot as f64 * self.slot_pitch;
+        r2(slot_origin + (self.slot_pitch - self.slot_w) / 2.0)
     }
 }
 
 /// Stage 8 (`seriesMarks`): the marks of every series, for each cartesian kind.
-fn series_marks<'a>(
-    input: &ChartInput<'a>,
-    data: &'a SeriesData<'a>,
+fn series_marks(
+    input: &ChartInput<'_>,
+    data: &SeriesData<'_>,
     v_axis: &ValueAxis,
-    x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    places: &DatumPlaces<'_>,
     plot: &PlotArea,
     shapes: &mut Vec<Shape>,
 ) {
-    let kind = input.kind;
-    let y_fields = input.y_fields;
-    let value_format = input.value_format;
     let categories = &data.categories;
-    let n = data.n;
-    let m = data.m;
-    let series = &data.series;
-    let stacked = data.stacked;
-    let nice_lo = v_axis.nice_lo;
-    let nice_hi = v_axis.nice_hi;
-    let is_temporal = x_axis.is_temporal;
-    let x_values = &x_axis.x_values;
-    let x_nice_lo = x_axis.x_nice_lo;
-    let x_nice_hi = x_axis.x_nice_hi;
-    let plot_x0 = frm.plot_x0;
-    let plot_w = plot.plot_w;
-    let band_w = plot.band_w;
-    let plot_y1 = plot.plot_y1;
-    let plot_h = plot.plot_h;
-    let cums_for = |i: usize| -> Vec<f64> { cums_for_with(series, m, i) };
-    let datum_tip =
-        |series_field: &str, category_key: &str, v: f64, style: DrawStyle| -> DrawStyle {
-            datum_tip_with(value_format, series_field, category_key, v, style)
-        };
-    let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
-    let y_scale = |v: f64| -> f64 { y_scale_with(nice_lo, nice_hi, plot_y1, plot_h, v) };
-    let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
-    let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
-    let x_centre = |i: usize| -> f64 { x_centre_with(is_temporal, x_values, x_scale, centre_x, i) };
-    let slot_origin_x = |i: usize| -> f64 {
-        slot_origin_x_with(is_temporal, x_values, band_w, plot_x0, x_scale_raw, i)
-    };
+    let plotted = data.plotted;
+    let spans = &data.spans;
     // ── Series geometry ──
-    match kind {
-        ChartKind::Bar if stacked => {
-            // One capped bar per category, centred in its band; series stack
-            // as segments between consecutive cumulative sums (Phase 637),
-            // each shortened by `STACK_SEGMENT_GAP` on the side facing the
-            // next segment (Phase 875). Category-major emit order (i outer),
-            // matching the reference.
-            let group_w = band_w * 0.7;
-            let bw = r2((group_w * 0.9).min(BAR_MAX_THICKNESS));
-            for (i, category) in categories.iter().enumerate() {
-                let bx = r2(slot_origin_x(i) + (band_w - bw) / 2.0);
-                let cums = cums_for(i);
-                for j in 0..m {
-                    let y0 = y_scale(cums[j]);
-                    let y1 = y_scale(cums[j + 1]);
-                    // The gap comes off the far side from the baseline, and
-                    // only where another segment follows — so the stack's
-                    // outer tip keeps its full height and the total stays
-                    // honest.
-                    let gap = if j < m - 1 { STACK_SEGMENT_GAP } else { 0.0 };
-                    let top = r2(y0.min(y1) + if y1 < y0 { gap } else { 0.0 });
-                    let hgt = r2(((y1 - y0).abs() - gap).max(0.0));
-                    shapes.push(Shape::Rectangle {
-                        x: bx,
-                        y: top,
-                        width: bw,
-                        height: hgt,
-                        corner_radius: None,
-                        // Phase 883 — a stack SEGMENT's tip carries its
-                        // OWN series value, never the running total. This is
-                        // where an interior segment gets its readout: Phase
-                        // 881 prints the stack TOTAL at the cap and nothing
-                        // else, and pointed here for the rest.
-                        style: datum_tip(
-                            &y_fields[j],
-                            category,
-                            series[j][i],
-                            with_mark(&y_fields[j], category, style_fill(colour_for(j))),
-                        ),
-                    });
-                }
-            }
-        }
-        ChartKind::Bar => {
-            let group_w = band_w * 0.7;
-            let sub_w = if m > 0 { group_w / m as f64 } else { group_w };
-            let bw = r2((sub_w * 0.9).min(BAR_MAX_THICKNESS));
-            let base_y = y_scale(0.0);
-            for (j, values) in series.iter().enumerate() {
-                let colour = colour_for(j);
-                for (i, &v) in values.iter().enumerate() {
-                    // Centre the (possibly capped) bar in its own sub-slot, so
-                    // a cap takes air off BOTH sides and the group stays
-                    // symmetric about the band centre (Phase 875).
-                    let slot_x = slot_origin_x(i) + (band_w - group_w) / 2.0 + j as f64 * sub_w;
-                    let bx = r2(slot_x + (sub_w - bw) / 2.0);
-                    let vy = y_scale(v);
-                    let top = vy.min(base_y);
-                    let hgt = r2((vy - base_y).abs());
-                    shapes.push(Shape::Rectangle {
-                        x: bx,
-                        y: top,
-                        width: bw,
-                        height: hgt,
-                        corner_radius: None,
-                        style: datum_tip(
-                            &y_fields[j],
-                            categories[i],
-                            v,
-                            with_mark(&y_fields[j], categories[i], style_fill(colour)),
-                        ),
-                    });
-                }
-            }
-        }
-        ChartKind::Area if stacked => {
-            // Cumulative bands, bottom band first (painter's order): band j
-            // fills between boundary j (below) and boundary j+1 (above); its
-            // upper boundary carries the full-strength series edge (Phase 637).
-            if n > 0 {
-                let cums: Vec<Vec<f64>> = (0..n).map(&cums_for).collect();
-                for j in 0..m {
-                    let colour = colour_for(j);
-                    let yf = &y_fields[j];
-                    let upper: Vec<DrawPoint> = (0..n)
-                        .map(|i| DrawPoint {
-                            x: x_centre(i),
-                            y: y_scale(cums[i][j + 1]),
-                        })
-                        .collect();
-                    let lower = (0..n).rev().map(|i| DrawPoint {
-                        x: x_centre(i),
-                        y: y_scale(cums[i][j]),
-                    });
-                    let mut band = upper.clone();
-                    band.extend(lower);
-                    shapes.push(Shape::Polygon {
-                        points: band,
-                        style: series_tip(
-                            yf,
-                            with_series_mark(yf, style_fill_opacity(colour, AREA_FILL_OPACITY)),
-                        ),
-                    });
-                    shapes.push(Shape::Polyline {
-                        points: upper,
-                        style: series_tip(yf, with_series_mark(yf, style_stroke(colour, 2.0))),
-                    });
-                }
-            }
-        }
-        ChartKind::Area => {
-            // Overlaid baseline-closed bands in palette order (painter's
-            // order: later series draw over earlier); the translucent fill
-            // keeps the overlap legible, the Polyline edge keeps each series
-            // distinct.
-            if n > 0 {
-                let base_y = y_scale(0.0);
-                for (j, values) in series.iter().enumerate() {
-                    let colour = colour_for(j);
-                    let yf = &y_fields[j];
-                    let points: Vec<DrawPoint> = values
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &v)| DrawPoint {
-                            x: x_centre(i),
-                            y: y_scale(v),
-                        })
-                        .collect();
-                    let mut band = vec![DrawPoint {
-                        x: x_centre(0),
-                        y: base_y,
-                    }];
-                    band.extend(points.iter().cloned());
-                    band.push(DrawPoint {
-                        x: x_centre(n - 1),
-                        y: base_y,
-                    });
-                    shapes.push(Shape::Polygon {
-                        points: band,
-                        style: series_tip(
-                            yf,
-                            with_series_mark(yf, style_fill_opacity(colour, AREA_FILL_OPACITY)),
-                        ),
-                    });
-                    shapes.push(Shape::Polyline {
-                        points,
-                        style: series_tip(yf, with_series_mark(yf, style_stroke(colour, 2.0))),
-                    });
-                }
-            }
-        }
-        ChartKind::Line => {
-            for (j, values) in series.iter().enumerate() {
-                let colour = colour_for(j);
-                let points = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| DrawPoint {
-                        x: x_centre(i),
-                        y: y_scale(v),
-                    })
-                    .collect();
-                shapes.push(Shape::Polyline {
-                    points,
-                    style: series_tip(
-                        &y_fields[j],
-                        with_series_mark(&y_fields[j], style_stroke(colour, 2.0)),
+    if matches!(input.kind, ChartKind::Scatter) {
+        // Fixed-radius point marks per datum (Phase 636). A non-numeric
+        // x/y cell reads 0.0 (`numericOf`'s posture, shared with the
+        // other arms) — grounded validation makes that loud upstream,
+        // not here.
+        let x_values = &places.x_axis.x_values;
+        for (j, s) in plotted.iter().enumerate() {
+            let colour = colour_for(j);
+            for (i, v) in data.shown[j].iter().enumerate() {
+                let Some(v) = *v else { continue };
+                let mark = with_mark(&s.field, &format_num(x_values[i]), style_fill(colour));
+                shapes.push(Shape::Circle {
+                    cx: r2(places.x_scale_raw(x_values[i])),
+                    cy: plot.y_on(v_axis, v),
+                    r: SCATTER_POINT_RADIUS,
+                    // The tip's middle part is the x cell as
+                    // PROJECTED (`categories[i]`), not the mark id's
+                    // canonical numeric form: the id is for object
+                    // constancy, the tip is for a human, and on a temporal
+                    // axis the projection is the ISO date, not a day count.
+                    style: v_axis.datum_tip(
+                        &s.words,
+                        categories[i],
+                        v,
+                        with_fact(input.fact(j, i), mark),
                     ),
                 });
             }
         }
-        ChartKind::Scatter => {
-            // Fixed-radius point marks per datum (Phase 636). A non-numeric
-            // x/y cell reads 0.0 (`numericOf`'s posture, shared with the
-            // other arms) — grounded validation makes that loud upstream,
-            // not here.
-            for (j, values) in series.iter().enumerate() {
-                let colour = colour_for(j);
-                let yf = &y_fields[j];
-                for (i, &v) in values.iter().enumerate() {
-                    shapes.push(Shape::Circle {
-                        cx: x_scale(x_values[i]),
-                        cy: y_scale(v),
-                        r: SCATTER_POINT_RADIUS,
-                        // The tip's middle part is the x cell as
-                        // PROJECTED (`categories[i]`), not the mark id's
-                        // canonical numeric form: the id is for object
-                        // constancy, the tip is for a human, and on a temporal
-                        // axis the projection is the ISO date, not a day count.
-                        style: datum_tip(
-                            yf,
-                            categories[i],
-                            values[i],
-                            with_mark(yf, &format_num(x_values[i]), style_fill(colour)),
-                        ),
-                    });
-                }
+    }
+    if !draws_series(input.kind) {
+        return;
+    }
+    // Phase 3126 — ONE painter's order whatever the chart draws: areas, then bars, then
+    // lines. A bar never hides a line and an area never washes over a bar, however the
+    // list was written; within a kind the list's own order holds.
+    let of_kind = |kind: ChartSeriesKind| {
+        plotted
+            .iter()
+            .enumerate()
+            .filter(move |(_, s)| s.kind == kind)
+    };
+    // One end of a run of spans on their series' axis.
+    let boundary = |j: usize, run: &std::ops::Range<usize>, end: fn(Span) -> f64| {
+        let axis = v_axis.of(&plotted[j]);
+        let points = run.clone().filter_map(|i| {
+            spans[j][i].map(|span| DrawPoint {
+                x: places.x_centre(i),
+                y: plot.y_on(axis, end(span)),
+            })
+        });
+        points.collect::<Vec<_>>()
+    };
+    let series_line = |j: usize, points: Vec<DrawPoint>| {
+        let s = &plotted[j];
+        let style = with_series_mark(&s.field, s.line_style(colour_for(j)));
+        Shape::Polyline {
+            points,
+            style: series_tip(&s.words, style),
+        }
+    };
+    // ── Areas (Phase 637) ──
+    //
+    // One band per run of present values under a full-strength edge: closed on the
+    // baseline, or in a stack on the boundary below it. Painted in series order, later
+    // over earlier; the translucent fill keeps an overlap legible, and the edge keeps
+    // each series distinct.
+    for (j, s) in of_kind(ChartSeriesKind::Area) {
+        for run in present_runs(&spans[j]) {
+            let edge = boundary(j, &run, |(_, to)| to);
+            let band = if s.stacked {
+                let below = boundary(j, &run, |(from, _)| from);
+                edge.iter()
+                    .cloned()
+                    .chain(below.into_iter().rev())
+                    .collect()
+            } else {
+                let base = |i: usize| DrawPoint {
+                    x: places.x_centre(i),
+                    y: plot.y_on(v_axis, 0.0),
+                };
+                let (first, last) = (base(run.start), base(run.end - 1));
+                [vec![first], edge.clone(), vec![last]].concat()
+            };
+            let wash = with_series_mark(&s.field, s.wash_style(colour_for(j)));
+            shapes.push(Shape::Polygon {
+                points: band,
+                style: series_tip(&s.words, wash),
+            });
+            shapes.push(series_line(j, edge));
+        }
+    }
+    // ── Bars (Phase 637, 875; by slot since Phase 3126) ──
+    //
+    // A bar runs from its span's start to its end: zero to the value, or a stack's running
+    // sums either side of it. In a stack each segment is shortened by `STACK_SEGMENT_GAP`
+    // on the side facing the next one, so the boundaries read as gaps rather than colour
+    // changes (Phase 875) — and only where another DRAWN segment follows, so the stack's
+    // outer tip keeps its full height and the total stays honest.
+    for (slot, members) in data.slots.iter().enumerate() {
+        for (i, category) in categories.iter().enumerate() {
+            for (k, &j) in members.iter().enumerate() {
+                let s = &plotted[j];
+                let (Some((from, to)), Some(value)) = (spans[j][i], data.shown[j][i]) else {
+                    continue;
+                };
+                let axis = v_axis.of(s);
+                let (y0, y1) = (plot.y_on(axis, from), plot.y_on(axis, to));
+                let followed = members[k + 1..]
+                    .iter()
+                    .any(|&later| spans[later][i].is_some());
+                let gap = if followed { STACK_SEGMENT_GAP } else { 0.0 };
+                let mark = with_mark(&s.field, category, s.fill_style(colour_for(j)));
+                shapes.push(Shape::Rectangle {
+                    x: places.slot_x(i, slot),
+                    y: r2(y0.min(y1) + if y1 < y0 { gap } else { 0.0 }),
+                    width: places.slot_w,
+                    height: r2(((y1 - y0).abs() - gap).max(0.0)),
+                    corner_radius: None,
+                    // Phase 883 — a stack SEGMENT's tip carries its
+                    // OWN series value, never the running total. This is
+                    // where an interior segment gets its readout: Phase
+                    // 881 prints the stack TOTAL at the cap and nothing
+                    // else, and pointed here for the rest.
+                    style: axis.datum_tip(
+                        &s.words,
+                        category,
+                        value,
+                        with_fact(input.fact(j, i), mark),
+                    ),
+                });
             }
         }
-        ChartKind::Pie | ChartKind::Heatmap => {}
     }
+    // ── Lines ── one polyline per run of present values: a gap BREAKS the line rather
+    // than dropping it to zero.
+    for (j, _) in of_kind(ChartSeriesKind::Line) {
+        for run in present_runs(&spans[j]) {
+            shapes.push(series_line(j, boundary(j, &run, |(_, to)| to)));
+        }
+    }
+}
+
+/// Every bar's cap: its series, its slot and row, and the value it ends at. A stack has
+/// one, its TOTAL — the value the whole bar's height means — and a category with no drawn
+/// segment has none. A stack of shares always ends at 100%, so it has no cap to write.
+fn bar_caps(data: &SeriesData<'_>) -> Vec<(usize, usize, usize, f64)> {
+    let mut caps = Vec::new();
+    for (slot, members) in data.slots.iter().enumerate() {
+        if data.normalized && data.plotted[members[0]].stacked {
+            continue;
+        }
+        for i in 0..data.n {
+            let mut drawn = members.iter().filter_map(|&j| data.spans[j][i]);
+            if let Some((_, end)) = drawn.next_back() {
+                caps.push((members[0], slot, i, end));
+            }
+        }
+    }
+    caps
 }
 
 /// What the annotation stage hands to the data labels and to the assembly.
 struct AnnotationMarks {
     event_marker_xs: Vec<f64>,
     annotation_label_shapes: Vec<Shape>,
-    annotation_label_boxes: Vec<(f64, f64, f64, f64)>,
+    annotation_label_boxes: Vec<LabelBox>,
 }
+
+/// The box a drawn label occupies: `(x0, y0, x1, y1)`.
+type LabelBox = (f64, f64, f64, f64);
 
 /// Stage 9 (`annotationMarks`): the annotation labels and the boxes they occupy, which the data
 /// labels avoid.
@@ -3432,13 +3987,11 @@ fn annotation_marks<'a>(
     data: &'a SeriesData<'a>,
     v_axis: &ValueAxis,
     x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     plot: &PlotArea,
     chrome: &'a AxisChrome<'a>,
 ) -> AnnotationMarks {
     let reference_lines = &data.reference_lines;
-    let nice_lo = v_axis.nice_lo;
-    let nice_hi = v_axis.nice_hi;
     let is_temporal = x_axis.is_temporal;
     let event_markers = &x_axis.event_markers;
     let x_nice_lo = x_axis.x_nice_lo;
@@ -3449,10 +4002,9 @@ fn annotation_marks<'a>(
     let band_w = plot.band_w;
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
-    let plot_h = plot.plot_h;
     let range_band_rects = &chrome.range_band_rects;
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
-    let y_scale = |v: f64| -> f64 { y_scale_with(nice_lo, nice_hi, plot_y1, plot_h, v) };
+    let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
     let x_scale_raw =
         |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
     let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
@@ -3646,56 +4198,32 @@ fn annotation_marks<'a>(
 }
 
 /// Stage 10 (`dataLabels`): the values written onto the picture, clear of the annotation labels.
+/// `shapes` holds the series' marks from `marks_from` on.
 #[allow(clippy::too_many_arguments)]
-fn data_labels<'a>(
-    input: &ChartInput<'a>,
-    data: &'a SeriesData<'a>,
+fn data_labels(
+    input: &ChartInput<'_>,
+    data: &SeriesData<'_>,
     v_axis: &ValueAxis,
-    x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    places: &DatumPlaces<'_>,
+    frm: &Frame,
     legend_box: &LegendLayout,
     plot: &PlotArea,
     annotations: &AnnotationMarks,
+    marks_from: usize,
     shapes: &mut Vec<Shape>,
 ) {
-    let kind = input.kind;
     let title = input.title;
     let titles = input.titles;
-    let value_format = input.value_format;
     let n = data.n;
-    let m = data.m;
-    let series = &data.series;
-    let stacked = data.stacked;
-    let nice_lo = v_axis.nice_lo;
-    let nice_hi = v_axis.nice_hi;
-    let y_step = v_axis.y_step;
+    let plotted = data.plotted;
     let y_display_unit = &v_axis.y_display_unit;
-    let is_temporal = x_axis.is_temporal;
-    let x_values = &x_axis.x_values;
-    let x_nice_lo = x_axis.x_nice_lo;
-    let x_nice_hi = x_axis.x_nice_hi;
     let subtitle_band = frm.subtitle_band;
     let plot_x0 = frm.plot_x0;
     let legend_pos = legend_box.legend_pos;
     let plot_x1 = plot.plot_x1;
-    let plot_w = plot.plot_w;
-    let band_w = plot.band_w;
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
-    let plot_h = plot.plot_h;
     let annotation_label_boxes = &annotations.annotation_label_boxes;
-    let cums_for = |i: usize| -> Vec<f64> { cums_for_with(series, m, i) };
-    let y_tick_text =
-        |v: f64| -> String { y_tick_text_with(value_format, y_display_unit, y_step, v) };
-    let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
-    let y_scale = |v: f64| -> f64 { y_scale_with(nice_lo, nice_hi, plot_y1, plot_h, v) };
-    let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
-    let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
-    let x_centre = |i: usize| -> f64 { x_centre_with(is_temporal, x_values, x_scale, centre_x, i) };
-    let slot_origin_x = |i: usize| -> f64 {
-        slot_origin_x_with(is_temporal, x_values, band_w, plot_x0, x_scale_raw, i)
-    };
     // ── Data labels (Phase 881) — the values, written selectively ────────────
     //
     // Two states and no third: `Off` (the default, and what an absent field means)
@@ -3717,7 +4245,7 @@ fn data_labels<'a>(
     //     reading of the chart.
     //   * PIE is unchanged — its legend already carries `name (NN%)`.
     //
-    // Every value goes through `y_tick_text`, so a label and a tick agree by
+    // Every value goes through its own axis's `tick_text`, so a label and a tick agree by
     // construction. NO LABEL EVER MOVES A MARGIN: the plot rectangle is decided
     // long before this point, so a label either fits the room the picture already
     // has or it is SUPPRESSED — never clipped, never overlapped, never relocated
@@ -3733,7 +4261,7 @@ fn data_labels<'a>(
     //   3. ONE WIDTH DECISION for a grouped bar's caps.
     // And a data label never overlaps an annotation label: one whose box, grown
     // by the padding, meets an admitted annotation label's box is suppressed.
-    if titles.data_labels.unwrap_or(ChartDataLabels::Off) == ChartDataLabels::Ends {
+    if titles.data_labels == Some(ChartDataLabels::Ends) && draws_series(input.kind) {
         let data_label_line = text_line_height(DATA_LABEL_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR);
 
         let mut top_band_edges: Vec<f64> = Vec::new();
@@ -3744,56 +4272,97 @@ fn data_labels<'a>(
             top_band_edges.push(SUBTITLE_BASELINE_Y);
         }
         if legend_pos == ChartLegendPosition::Top {
-            top_band_edges.push(
-                (LEGEND_SWATCH_Y + subtitle_band + LEGEND_SWATCH_SIZE)
-                    .max(LEGEND_LABEL_BASELINE_Y + subtitle_band),
-            );
+            let first_row = (LEGEND_SWATCH_Y + LEGEND_SWATCH_SIZE).max(LEGEND_LABEL_BASELINE_Y);
+            top_band_edges.push(legend_box.legend_top_rows_h + subtitle_band + first_row);
         }
-        if !y_display_unit.label.is_empty() && titles.subtitle.is_none() {
+        let right_unit = v_axis.right.as_ref().map(|axis| &axis.y_display_unit.label);
+        if (!y_display_unit.label.is_empty() && titles.subtitle.is_none())
+            || right_unit.is_some_and(|unit| !unit.is_empty())
+        {
             top_band_edges.push(plot_y0 - 12.0);
         }
         let top_band_bottom = top_band_edges.iter().fold(0.0f64, |acc, e| acc.max(*e));
         let ceiling = r2(top_band_bottom.min(plot_y0) + DATA_LABEL_PADDING);
 
-        // Whether a label's box, grown by the padding, meets an annotation label's.
-        let meets_annotation = |anchor: TextAnchor, x: f64, baseline: f64, text: &str| -> bool {
+        // The box a label occupies, grown by the padding.
+        let padded_box = |anchor: TextAnchor, x: f64, baseline: f64, text: &str| -> LabelBox {
             let w = text_width(DATA_LABEL_FONT_SIZE, text);
             let x0 = match anchor {
                 TextAnchor::Middle => x - w / 2.0,
                 TextAnchor::End => x - w,
-                _ => x,
+                TextAnchor::Start => x,
             };
             let pad = DATA_LABEL_PADDING;
-            let (bx0, bx1) = (x0 - pad, x0 + w + pad);
-            let (by0, by1) = (baseline - data_label_line - pad, baseline + pad);
-            annotation_label_boxes
+            (
+                x0 - pad,
+                baseline - data_label_line - pad,
+                x0 + w + pad,
+                baseline + pad,
+            )
+        };
+        let meets_any = |obstacles: &[LabelBox], (x0, y0, x1, y1): LabelBox| {
+            obstacles
                 .iter()
-                .any(|&(ax0, ay0, ax1, ay1)| bx0 < ax1 && ax0 < bx1 && by0 < ay1 && ay0 < by1)
+                .any(|&(bx0, by0, bx1, by1)| x0 < bx1 && bx0 < x1 && y0 < by1 && by0 < y1)
+        };
+        // Phase 3126 — on a chart that draws more than one kind of mark, or measures
+        // against two axes, a label yields in the same way to every line, and an END label
+        // to every bar and every cap label too.
+        let mixed = plotted
+            .iter()
+            .any(|s| s.kind != plotted[0].kind || s.secondary);
+        let mut segments: Vec<(DrawPoint, DrawPoint)> = Vec::new();
+        let mut bars: Vec<LabelBox> = Vec::new();
+        for shape in &shapes[marks_from..] {
+            match shape {
+                Shape::Polyline { points, .. } if mixed => {
+                    segments.extend(points.windows(2).map(|p| (p[0].clone(), p[1].clone())));
+                }
+                Shape::Rectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } => bars.push((*x, *y, x + width, y + height)),
+                _ => {}
+            }
+        }
+        // Whether a line or an area edge runs through the box: its height at the two ends
+        // of the box's width, or of its own where it is the shorter, spans it.
+        let crossed = |(x0, y0, x1, y1): LabelBox| {
+            segments.iter().any(|(a, b)| {
+                let (lo, hi) = (a.x.min(b.x).max(x0), a.x.max(b.x).min(x1));
+                let at = |x: f64| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+                lo < hi && at(lo).min(at(hi)) < y1 && at(lo).max(at(hi)) > y0
+            })
         };
 
         // The single fit gate: `text_fits_box` against the room the placement
-        // actually has, and no annotation label met. Returns whether the label was
-        // admitted, which the endpoint arm needs so a suppressed label does not
-        // claim a separation slot.
+        // actually has, no obstacle met and no line crossed. Answers the box of a label
+        // drawn.
         let push_data_label = |shapes: &mut Vec<Shape>,
+                               clear_of: &[LabelBox],
                                anchor: TextAnchor,
                                x: f64,
                                baseline: f64,
                                max_width: f64,
                                max_height: f64,
                                text: String|
-         -> bool {
+         -> Option<LabelBox> {
             let lx = r2(x);
             let lb = r2(baseline);
+            let label_box = padded_box(anchor, lx, lb, &text);
             if !text_fits_box(
                 DATA_LABEL_FONT_SIZE,
                 TEXT_LINE_HEIGHT_FACTOR,
                 max_width,
                 max_height,
                 &text,
-            ) || meets_annotation(anchor, lx, lb, &text)
+            ) || meets_any(clear_of, label_box)
+                || crossed(label_box)
             {
-                return false;
+                return None;
             }
             // Label-role ink at the chrome opacity — NEVER the series colour: a
             // value is a reading of the mark, not a second copy of its identity.
@@ -3808,156 +4377,137 @@ fn data_labels<'a>(
                     Emphasis::Normal,
                 ),
             });
-            true
+            Some(label_box)
         };
 
-        // A value at a bar's cap, centred on `cx`. `pitch` is the distance to the
-        // NEXT label's centre — the neighbouring bar's slot — so the budget is what
-        // separates two labels rather than what fits one bar: a label may
-        // legitimately be wider than the bar it caps, and may not be wider than the
-        // room beside it.
-        let push_cap_label = |shapes: &mut Vec<Shape>, cx: f64, pitch: f64, v: f64| {
-            let cap_y = y_scale(v);
-            let max_width = (pitch - 2.0 * DATA_LABEL_PADDING).max(0.0);
-            if v < 0.0 {
-                push_data_label(
-                    shapes,
-                    TextAnchor::Middle,
-                    cx,
-                    cap_y + DATA_LABEL_OFFSET_Y + DATA_LABEL_FONT_SIZE,
-                    max_width,
-                    plot_y1 - cap_y - DATA_LABEL_OFFSET_Y - DATA_LABEL_PADDING,
-                    y_tick_text(v),
-                );
-            } else {
-                push_data_label(
-                    shapes,
-                    TextAnchor::Middle,
-                    cx,
-                    cap_y - DATA_LABEL_OFFSET_Y,
-                    max_width,
-                    cap_y - DATA_LABEL_OFFSET_Y - ceiling,
-                    y_tick_text(v),
-                );
-            }
-        };
-
-        match kind {
-            ChartKind::Bar if stacked => {
-                // The TOTAL at the stack cap, once per category.
-                let bar_group_w = band_w * 0.7;
-                let bw = r2((bar_group_w * 0.9).min(BAR_MAX_THICKNESS));
-                for i in 0..n {
-                    let bx = r2(slot_origin_x(i) + (band_w - bw) / 2.0);
-                    push_cap_label(shapes, bx + bw / 2.0, band_w, cums_for(i)[m]);
-                }
-            }
-            ChartKind::Bar => {
-                let bar_group_w = band_w * 0.7;
-                let sub_w = if m > 0 {
-                    bar_group_w / m as f64
-                } else {
-                    bar_group_w
-                };
-                let bw = r2((sub_w * 0.9).min(BAR_MAX_THICKNESS));
-                // Rule 3 — ONE WIDTH DECISION for the grouped caps, on the widest
-                // label of the chart against the slot pitch: every cap label passes
-                // the width test, or none is drawn. The height test stays per label.
-                let widest = series.iter().flatten().fold(0.0f64, |acc, &v| {
-                    acc.max(text_width(DATA_LABEL_FONT_SIZE, &y_tick_text(v)))
-                });
-                if widest <= (sub_w - 2.0 * DATA_LABEL_PADDING).max(0.0) {
-                    for (j, values) in series.iter().enumerate() {
-                        for (i, &v) in values.iter().enumerate() {
-                            let slot_x =
-                                slot_origin_x(i) + (band_w - bar_group_w) / 2.0 + j as f64 * sub_w;
-                            let bx = r2(slot_x + (sub_w - bw) / 2.0);
-                            push_cap_label(shapes, bx + bw / 2.0, sub_w, v);
-                        }
-                    }
-                }
-            }
-            ChartKind::Line | ChartKind::Area if n > 0 => {
-                // The series-endpoint labels, in series order. Two gates, the second
-                // the vertical analogue of the cap labels' pitch: every endpoint
-                // label shares one x, so the thing they collide with is each other.
-                // A label is admitted only when its line clears every
-                // ALREADY-ADMITTED one — series order decides who yields, which
-                // makes the outcome deterministic and identical on every host.
-                //
-                // A stacked area's labelled value is the CUMULATIVE boundary,
-                // because that is the edge that was drawn; the series' own datum is
-                // nowhere on the picture.
-                let last_cums = cums_for(n - 1);
-                let px = x_centre(n - 1);
-                let stacked_area = stacked && kind == ChartKind::Area;
-                let values: Vec<f64> = (0..m)
-                    .map(|j| {
-                        if stacked_area {
-                            last_cums[j + 1]
-                        } else {
-                            series[j][n - 1]
-                        }
-                    })
-                    .collect();
-                let admit_in_order = |admit: &mut dyn FnMut(f64, String) -> bool| {
-                    let mut admitted: Vec<f64> = Vec::new();
-                    for &v in &values {
-                        let baseline = y_scale(v) - DATA_LABEL_END_NUDGE_Y;
-                        if admitted
-                            .iter()
-                            .all(|b| (b - baseline).abs() >= data_label_line + DATA_LABEL_PADDING)
-                            && admit(baseline, y_tick_text(v))
-                        {
-                            admitted.push(baseline);
-                        }
-                    }
-                };
-                // Rule 2 — THE SIDE, one decision per chart, on the widest label
-                // the vertical gates (separation, the height to the ceiling) admit:
-                // right of the last point where it fits, as before, else every
-                // label LEFT of it, end-anchored, the mirror of the right-hand
-                // placement. On a date axis the last point IS the plot's right
-                // edge, so nothing fits to its right.
-                let mut widest = 0.0f64;
-                admit_in_order(&mut |baseline, text| {
-                    if data_label_line <= baseline - ceiling {
-                        widest = widest.max(text_width(DATA_LABEL_FONT_SIZE, &text));
-                        true
-                    } else {
-                        false
-                    }
-                });
-                // The budget on the right runs to the PLOT's right edge, not the
-                // canvas's: beyond it lies the legend column, and running into it
-                // is the collision the gate refuses. On the left it runs to the
-                // plot's left edge.
-                let right_x = px + DATA_LABEL_END_OFFSET_X;
-                let right_room = (plot_x1 - right_x - DATA_LABEL_PADDING).max(0.0);
-                let (anchor, label_x, max_width) = if widest <= right_room {
-                    (TextAnchor::Start, right_x, right_room)
-                } else {
-                    let left_x = px - DATA_LABEL_END_OFFSET_X;
+        // Rule 3 — ONE WIDTH DECISION for the grouped caps, on the widest label of the
+        // chart against the slot pitch: every cap label passes the width test, or none is
+        // drawn. The height test stays per label. One stack to a category is not a group:
+        // its labels are a band apart, and each is tested. The pitch is the distance to the
+        // NEXT label's centre, so the budget is what separates two labels rather than what
+        // fits one bar: a label may legitimately be wider than the bar it caps, and may not
+        // be wider than the room beside it.
+        let mut obstacles = annotation_label_boxes.clone();
+        let max_width = (places.slot_pitch - 2.0 * DATA_LABEL_PADDING).max(0.0);
+        let caps = bar_caps(data);
+        let widest = caps.iter().fold(0.0f64, |acc, &(j, _, _, v)| {
+            let text = v_axis.of(&plotted[j]).tick_text(v);
+            acc.max(text_width(DATA_LABEL_FONT_SIZE, &text))
+        });
+        if places.one_stack || widest <= max_width {
+            for (j, slot, i, v) in caps {
+                let axis = v_axis.of(&plotted[j]);
+                let cap_y = plot.y_on(axis, v);
+                let (baseline, room) = if v < 0.0 {
                     (
-                        TextAnchor::End,
-                        left_x,
-                        (left_x - plot_x0 - DATA_LABEL_PADDING).max(0.0),
+                        cap_y + DATA_LABEL_OFFSET_Y + DATA_LABEL_FONT_SIZE,
+                        plot_y1 - cap_y - DATA_LABEL_OFFSET_Y - DATA_LABEL_PADDING,
                     )
+                } else {
+                    let baseline = cap_y - DATA_LABEL_OFFSET_Y;
+                    (baseline, baseline - ceiling)
                 };
-                admit_in_order(&mut |baseline, text| {
-                    push_data_label(
-                        shapes,
-                        anchor,
-                        label_x,
-                        baseline,
-                        max_width,
-                        baseline - ceiling,
-                        text,
-                    )
-                });
+                obstacles.extend(push_data_label(
+                    shapes,
+                    annotation_label_boxes,
+                    TextAnchor::Middle,
+                    places.slot_x(i, slot) + places.slot_w / 2.0,
+                    baseline,
+                    max_width,
+                    room,
+                    axis.tick_text(v),
+                ));
             }
-            _ => {}
         }
+        obstacles.extend(bars);
+
+        // Each line's and each area's label at the last row, on its own drawn edge, as its
+        // baseline and its text. A stacked area's is the CUMULATIVE value there, because
+        // that is the edge that was drawn; the series' own datum is nowhere on the picture.
+        // A share's is the share itself, at the middle of its band (Phase 3126). A series
+        // whose LAST value is missing has no endpoint to label.
+        let ends: Vec<(f64, String)> = plotted
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind != ChartSeriesKind::Bar)
+            .filter_map(|(j, s)| {
+                let (from, to) = (*data.spans[j].last()?)?;
+                let axis = v_axis.of(s);
+                Some(if data.normalized && s.stacked {
+                    let middle = plot.y_on(axis, (from + to) / 2.0);
+                    (middle + 4.0, axis.tick_text((*data.shown[j].last()?)?))
+                } else {
+                    (
+                        plot.y_on(axis, to) - DATA_LABEL_END_NUDGE_Y,
+                        axis.tick_text(to),
+                    )
+                })
+            })
+            .collect();
+        if ends.is_empty() {
+            return;
+        }
+        // The series-endpoint labels, in series order. Two gates, the second the vertical
+        // analogue of the cap labels' pitch: every endpoint label shares one x, so the thing
+        // they collide with is each other. A label is admitted only when its line clears
+        // every ALREADY-ADMITTED one — series order decides who yields, which makes the
+        // outcome deterministic and identical on every host.
+        let px = places.x_centre(n - 1);
+        let admit_in_order = |admit: &mut dyn FnMut(f64, &str) -> bool| {
+            let mut admitted: Vec<f64> = Vec::new();
+            for (baseline, text) in &ends {
+                if admitted
+                    .iter()
+                    .all(|b| (b - baseline).abs() >= data_label_line + DATA_LABEL_PADDING)
+                    && admit(*baseline, text)
+                {
+                    admitted.push(*baseline);
+                }
+            }
+        };
+        // Rule 2 — THE SIDE, one decision per chart, on the widest label
+        // the vertical gates (separation, the height to the ceiling) admit:
+        // right of the last point where it fits, as before, else every
+        // label LEFT of it, end-anchored, the mirror of the right-hand
+        // placement. On a date axis the last point IS the plot's right
+        // edge, so nothing fits to its right.
+        let mut widest = 0.0f64;
+        admit_in_order(&mut |baseline, text| {
+            let fits = data_label_line <= baseline - ceiling;
+            if fits {
+                widest = widest.max(text_width(DATA_LABEL_FONT_SIZE, text));
+            }
+            fits
+        });
+        // The budget on the right runs to the PLOT's right edge, not the
+        // canvas's: beyond it lies the legend column, and running into it
+        // is the collision the gate refuses. On the left it runs to the
+        // plot's left edge.
+        let right_x = px + DATA_LABEL_END_OFFSET_X;
+        let right_room = (plot_x1 - right_x - DATA_LABEL_PADDING).max(0.0);
+        let (anchor, label_x, max_width) = if widest <= right_room {
+            (TextAnchor::Start, right_x, right_room)
+        } else {
+            let left_x = px - DATA_LABEL_END_OFFSET_X;
+            (
+                TextAnchor::End,
+                left_x,
+                (left_x - plot_x0 - DATA_LABEL_PADDING).max(0.0),
+            )
+        };
+        admit_in_order(&mut |baseline, text| {
+            push_data_label(
+                shapes,
+                &obstacles,
+                anchor,
+                label_x,
+                baseline,
+                max_width,
+                baseline - ceiling,
+                text.to_string(),
+            )
+            .is_some()
+        });
     }
 }
 
@@ -3965,21 +4515,18 @@ fn data_labels<'a>(
 fn annotation_lines<'a>(
     data: &'a SeriesData<'a>,
     v_axis: &ValueAxis,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     plot: &PlotArea,
     annotations: &AnnotationMarks,
     shapes: &mut Vec<Shape>,
 ) {
     let reference_lines = &data.reference_lines;
-    let nice_lo = v_axis.nice_lo;
-    let nice_hi = v_axis.nice_hi;
     let plot_x0 = frm.plot_x0;
     let plot_x1 = plot.plot_x1;
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
-    let plot_h = plot.plot_h;
     let event_marker_xs = &annotations.event_marker_xs;
-    let y_scale = |v: f64| -> f64 { y_scale_with(nice_lo, nice_hi, plot_y1, plot_h, v) };
+    let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
     // ── Annotation MARKS (Phase 1490/1491 — §4l rung 3) ──────────────────────
     //
     // In FRONT of the series. A threshold drawn under the bars it measures is a
@@ -4029,7 +4576,7 @@ fn bound_text(font_size: f64, extent: f64, t: &TextSource) -> TextSource {
 /// Stage 11 (`legendAndTitles`): the legend, then the title, then the subtitle.
 fn legend_and_titles<'a>(
     input: &ChartInput<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     legend_box: &LegendLayout,
     plot: &PlotArea,
     shapes: &mut Vec<Shape>,
@@ -4040,14 +4587,11 @@ fn legend_and_titles<'a>(
     let title_size = frm.title_size;
     let subtitle_band = frm.subtitle_band;
     let plot_x0 = frm.plot_x0;
-    let legend_entries = &legend_box.legend_entries;
     let legend_pos = legend_box.legend_pos;
-    let legend_texts = &legend_box.legend_texts;
     let legend_band_h = legend_box.legend_band_h;
     let plot_x1 = plot.plot_x1;
     let plot_w = plot.plot_w;
     let plot_y0 = plot.plot_y0;
-    let band_entry_width = |t: &str| band_entry_width_with(tick_size, t);
     // ── Visible title (a Label — bigger + emphasised) ──
     let push_title = |shapes: &mut Vec<Shape>| {
         if let Some(t) = title {
@@ -4112,18 +4656,30 @@ fn legend_and_titles<'a>(
         // its label one `LEGEND_LABEL_OFFSET_X` to the right on `baseline_y`.
         let legend_row =
             |shapes: &mut Vec<Shape>, x: f64, swatch_y: f64, baseline_y: f64, j: usize| {
-                shapes.push(Shape::Rectangle {
-                    x: r2(x),
-                    y: r2(swatch_y),
-                    width: LEGEND_SWATCH_SIZE,
-                    height: LEGEND_SWATCH_SIZE,
-                    corner_radius: Some(LEGEND_SWATCH_CORNER_RADIUS),
-                    style: style_fill(legend_entries[j].0),
-                });
+                let (style, is_line) = legend_box.legend_swatches[j].clone();
+                if is_line {
+                    let middle = r2(r2(swatch_y) + LEGEND_SWATCH_SIZE / 2.0);
+                    shapes.push(Shape::Line {
+                        x1: r2(x),
+                        y1: middle,
+                        x2: r2(r2(x) + LEGEND_SWATCH_SIZE),
+                        y2: middle,
+                        style,
+                    });
+                } else {
+                    shapes.push(Shape::Rectangle {
+                        x: r2(x),
+                        y: r2(swatch_y),
+                        width: LEGEND_SWATCH_SIZE,
+                        height: LEGEND_SWATCH_SIZE,
+                        corner_radius: Some(LEGEND_SWATCH_CORNER_RADIUS),
+                        style,
+                    });
+                }
                 shapes.push(Shape::Label {
                     x: r2(x + LEGEND_LABEL_OFFSET_X),
                     y: r2(baseline_y),
-                    text: TextSource::Literal(legend_texts[j].clone()),
+                    text: legend_box.legend_labels[j].clone(),
                     style: text_style(
                         Some(LABEL_OPACITY),
                         TextAnchor::Start,
@@ -4135,8 +4691,8 @@ fn legend_and_titles<'a>(
         match legend_pos {
             ChartLegendPosition::None => {}
             ChartLegendPosition::Right => {
-                let swatch_x = plot_x1 + LEGEND_COLUMN_GAP;
-                for j in 0..legend_entries.len() {
+                let swatch_x = plot_x1 + frm.y2_band + LEGEND_COLUMN_GAP;
+                for j in 0..legend_box.legend_labels.len() {
                     let row_top = plot_y0 + LEGEND_ROW_PITCH_Y * j as f64;
                     legend_row(
                         shapes,
@@ -4163,14 +4719,9 @@ fn legend_and_titles<'a>(
                         LEGEND_LABEL_BASELINE_Y + subtitle_band,
                     ),
                 };
-                // Prefix sums — entry j starts where every earlier entry ended,
-                // at the same `band_entry_width` the overflow rule measured
-                // against.
-                let mut lx_acc = plot_x0;
-                for (j, text) in legend_texts.iter().enumerate() {
-                    let lx = r2(lx_acc);
-                    lx_acc += band_entry_width(text);
-                    legend_row(shapes, lx, swatch_y, baseline_y, j);
+                for (j, &(row, x)) in legend_box.band_places.iter().enumerate() {
+                    let down = LEGEND_ROW_PITCH_Y * row as f64;
+                    legend_row(shapes, r2(x), swatch_y + down, baseline_y + down, j);
                 }
             }
         }
@@ -4183,25 +4734,20 @@ fn legend_and_titles<'a>(
 /// Stage 12 (`pieMarks`): the polar arm's wedges and their labels, or the refusal note.
 fn pie_marks<'a>(
     input: &ChartInput<'a>,
+    v_axis: &ValueAxis,
     data: &'a SeriesData<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
     plot: &PlotArea,
     shapes: &mut Vec<Shape>,
 ) {
-    let y_fields = input.y_fields;
-    let value_format = input.value_format;
     let categories = &data.categories;
     let plot_x0 = frm.plot_x0;
-    let pie_values = frm.pie_values;
+    let pie_values = &frm.pie_values;
     let pie_refused = frm.pie_refused;
     let pie_fractions = &frm.pie_fractions;
     let plot_x1 = plot.plot_x1;
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
-    let datum_tip =
-        |series_field: &str, category_key: &str, v: f64, style: DrawStyle| -> DrawStyle {
-            datum_tip_with(value_format, series_field, category_key, v, style)
-        };
     // ── Pie (Phase 638) — the polar arm: no cartesian chrome ──
     //
     // Bounded v1: exactly ONE series (multi-series pie is a grounded-validation
@@ -4275,7 +4821,7 @@ fn pie_marks<'a>(
         // which a stroked wedge border could not be.
         let half_gap = WEDGE_GAP_DEGREES * std::f64::consts::PI / 360.0;
 
-        let yf = &y_fields[0];
+        let pie = &data.plotted[0];
         for (i, &f) in pie_fractions.iter().enumerate() {
             if f > 0.0 {
                 // The wedge's own VALUE, not its share. The share is
@@ -4283,11 +4829,12 @@ fn pie_marks<'a>(
                 // (`name (NN%)`); restating it here would leave the
                 // magnitude behind the slice the one number still
                 // unreachable.
-                let mark_style = datum_tip(
-                    yf,
+                let mark = with_mark(&pie.field, categories[i], style_fill(colour_for(i)));
+                let mark_style = v_axis.datum_tip(
+                    &pie.words,
                     categories[i],
                     pie_values[i],
-                    with_mark(yf, categories[i], style_fill(colour_for(i))),
+                    with_fact(input.fact(0, i), mark),
                 );
                 if f >= 1.0 - 1e-9 {
                     // A lone 100% category is a circle — there is no
@@ -4329,20 +4876,15 @@ fn accessible_summary_of<'a>(
     data: &'a SeriesData<'a>,
     v_axis: &ValueAxis,
     x_axis: &'a CategoryAxis<'a>,
-    frm: &'a Frame<'a>,
+    frm: &Frame,
 ) -> Option<TextSource> {
     let kind = input.kind;
-    let y_fields = input.y_fields;
-    let value_format = input.value_format;
+    let plotted = data.plotted;
     let categories = &data.categories;
     let n = data.n;
     let m = data.m;
-    let series = &data.series;
-    let stacked = data.stacked;
     let reference_lines = &data.reference_lines;
     let value_bands = &data.value_bands;
-    let y_step = v_axis.y_step;
-    let y_display_unit = &v_axis.y_display_unit;
     let is_temporal = x_axis.is_temporal;
     let event_markers = &x_axis.event_markers;
     let x_bands = &x_axis.x_bands;
@@ -4352,8 +4894,7 @@ fn accessible_summary_of<'a>(
     let x_nice_hi = x_axis.x_nice_hi;
     let x_step = x_axis.x_step;
     let pie_refused = frm.pie_refused;
-    let y_tick_text =
-        |v: f64| -> String { y_tick_text_with(value_format, y_display_unit, y_step, v) };
+    let y_tick_text = |v: f64| -> String { v_axis.tick_text(v) };
     let x_tick_text = |v: f64| -> String { x_tick_text_with(temporal_step, x_step, v) };
     // ── The accessible summary (Phase 921) ───────────────────────────────────
     //
@@ -4366,10 +4907,10 @@ fn accessible_summary_of<'a>(
     if pie_refused {
         None
     } else {
-        let named_series = y_fields
+        let named_series = plotted
             .iter()
             .take(SUMMARY_MAX_SERIES_NAMED)
-            .map(|f| clamp_text(SUMMARY_MAX_NAME_CHARS, f))
+            .map(|s| clamp_text(SUMMARY_MAX_NAME_CHARS, &s.words))
             .collect::<Vec<_>>()
             .join(", ");
 
@@ -4418,7 +4959,7 @@ fn accessible_summary_of<'a>(
         };
 
         let mut clauses = vec![
-            summary_kind_words(kind, stacked).to_string(),
+            summary_kind_words(kind, data.normalized, plotted),
             series_clause,
             extent_clause,
         ];
@@ -4426,11 +4967,7 @@ fn accessible_summary_of<'a>(
         // The unit suffix is hoisted out of the peak clause (Phase 1494) because
         // the annotation clauses below print numbers on the same axis and must
         // say the same thing about their magnitude.
-        let unit_suffix = if y_display_unit.label.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", y_display_unit.label)
-        };
+        let unit_suffix = v_axis.unit_suffix();
 
         // The peak is the largest SINGLE DATUM — never a stacked total, because
         // the clause names one series at one category and a total belongs to
@@ -4440,28 +4977,36 @@ fn accessible_summary_of<'a>(
         // Phase-876 formatter at the axis's step precision, plus the axis's
         // display unit in its own words); the category is the datum's OWN label,
         // verbatim, even on a temporal axis.
-        if n > 0 && m > 0 {
-            let (mut bi, mut bj, mut bv) = (0usize, 0usize, series[0][0]);
-            // `series` is indexed [series][category] but scanned CATEGORY-major
-            // (the tie-break rule), so neither loop iterates the collection it
-            // indexes and the iterator rewrite clippy suggests cannot express it.
-            #[allow(clippy::needless_range_loop)]
+        //
+        // Phase 3126 — one peak an AXIS: two axes measure two things, and the larger of a
+        // revenue and a rate says nothing. The right axis's peak is written as that axis
+        // writes a value, and a share is a share.
+        let peak = |secondary: bool, axis: &ValueAxis| -> Option<String> {
+            let mut best: Option<(usize, usize, f64)> = None;
             for i in 0..n {
-                for j in 0..m {
-                    if series[j][i] > bv {
-                        bv = series[j][i];
-                        bi = i;
-                        bj = j;
+                for (j, _) in plotted
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.secondary == secondary)
+                {
+                    if let Some(v) = data.shown[j][i]
+                        && best.is_none_or(|(_, _, top)| v > top)
+                    {
+                        best = Some((i, j, v));
                     }
                 }
             }
-            clauses.push(format!(
-                "Peak {} at {}, {}{unit_suffix}",
-                clamp_text(SUMMARY_MAX_NAME_CHARS, &y_fields[bj]),
-                clamp_text(SUMMARY_MAX_NAME_CHARS, categories[bi]),
-                y_tick_text(bv)
-            ));
-        }
+            let (i, j, v) = best?;
+            Some(format!(
+                "Peak {} at {}, {}{}",
+                clamp_text(SUMMARY_MAX_NAME_CHARS, &plotted[j].words),
+                clamp_text(SUMMARY_MAX_NAME_CHARS, categories[i]),
+                axis.tick_text(v),
+                axis.unit_suffix()
+            ))
+        };
+        clauses.extend(peak(false, v_axis));
+        clauses.extend(v_axis.right.as_ref().and_then(|right| peak(true, right)));
 
         // ── The annotation clauses (Phase 1494 — §4i, extended) ──────────────
         //
@@ -4641,14 +5186,18 @@ pub fn lower_chart_with(
     style: &ChartLowerStyle,
     rows: &[LowerRow],
 ) -> DrawingSpec {
+    let columns = y_fields.iter().map(|field| column_series(field)).collect();
     let input = ChartInput {
         kind,
-        stacked,
         x_field,
-        y_fields,
+        plotted: &plotted_series(kind, stacked, None, columns),
+        normalized: false,
+        facts: &[],
         title,
         titles,
+        y2_title: None,
         value_format,
+        y2_format: None,
         style,
         rows,
     };
@@ -4684,7 +5233,7 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
     };
     let mut shapes: Vec<Shape> = Vec::new();
     if data.is_pie {
-        pie_marks(input, &data, &frm, &plot, &mut shapes);
+        pie_marks(input, &v_axis, &data, &frm, &plot, &mut shapes);
         // Painter's order on the polar arm since Phase 880: wedges, then the
         // shared legend, then the titles — the same slot the legend takes on
         // every cartesian arm.
@@ -4705,18 +5254,20 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
         &mut shapes,
     );
     let marks_from = shapes.len();
-    series_marks(input, &data, &v_axis, &x_axis, &frm, &plot, &mut shapes);
+    let places = DatumPlaces::of(&data, &x_axis, &frm, &plot);
+    series_marks(input, &data, &v_axis, &places, &plot, &mut shapes);
     let labels_from = shapes.len();
     let annotations = annotation_marks(&data, &v_axis, &x_axis, &frm, &plot, &chrome);
     data_labels(
         input,
         &data,
         &v_axis,
-        &x_axis,
+        &places,
         &frm,
         &legend_box,
         &plot,
         &annotations,
+        marks_from,
         &mut shapes,
     );
     let measures = measure(
@@ -4735,33 +5286,28 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
     (drawing(title, shapes, accessible_summary), measures)
 }
 
-/// Project a resolved data row (`JVal::Obj`) into a [`LowerRow`]: the `x_field`
-/// as a category string, the x value numerically (the Scatter arm), each
-/// `y_fields` slot as a number (missing / non-numeric / non-finite reads
-/// `0.0`, the reference `numericOf` with the Phase 640 non-finite guard). The
-/// category mirrors the reference `projectRowFieldString` (string as-is,
-/// number canonicalised, else empty).
-pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[String]) -> LowerRow {
+/// A row's cell as text: a string as it is, a number canonicalised, a boolean as its
+/// word, else empty — the reference `projectRowFieldString`.
+fn text_of(row: &crate::canonical::JVal, field: &str) -> String {
     use crate::canonical::JVal;
-    let numeric_of = |field: &str| -> f64 {
-        match row.field(field) {
-            Some(JVal::Num(v)) if v.is_finite() => *v,
-            Some(JVal::Bool(true)) => 1.0,
-            _ => 0.0,
-        }
-    };
-    let category = match row.field(x_field) {
+    match row.field(field) {
         Some(JVal::Str(v)) => v.clone(),
         Some(JVal::Num(v)) => format_num(*v),
         Some(JVal::Bool(v)) => v.to_string(),
         _ => String::new(),
-    };
-    let x_value = numeric_of(x_field);
-    let values = y_fields.iter().map(|yf| numeric_of(yf)).collect();
+    }
+}
+
+/// Project a resolved data row (`JVal::Obj`) into a [`LowerRow`]: the `x_field`
+/// as a category string, the x value numerically (the Scatter arm), each
+/// `y_fields` slot as a number (missing / non-numeric / non-finite reads
+/// `0.0`, the reference `numericOf` with the Phase 640 non-finite guard).
+pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[String]) -> LowerRow {
+    let numeric_of = |field: &str| present_value_of(row, field).unwrap_or(0.0);
     LowerRow {
-        category,
-        x_value,
-        values,
+        category: text_of(row, x_field),
+        x_value: numeric_of(x_field),
+        values: y_fields.iter().map(|yf| Some(numeric_of(yf))).collect(),
     }
 }
 
@@ -4816,12 +5362,15 @@ pub fn derived_series_fields(x_field: &str, rows: &[crate::canonical::JVal]) -> 
 }
 
 /// The series a chart plots over `rows`: its authored `y_fields`, or — when the
-/// list is empty — the columns [`derived_series_fields`] reads off the rows.
+/// list is empty — the columns [`derived_series_fields`] reads off the rows. A chart
+/// that states its series in `series` (Phase 3126) plots those columns.
 pub fn series_fields_of(
     spec: &crate::wire::ChartSpec,
     rows: &[crate::canonical::JVal],
 ) -> Vec<String> {
-    if spec.y_fields.is_empty() {
+    if let Some(stated) = stated_series(spec) {
+        stated.into_iter().map(|s| s.field).collect()
+    } else if spec.y_fields.is_empty() {
         derived_series_fields(&spec.x_field, rows)
     } else {
         spec.y_fields.clone()
@@ -4832,10 +5381,20 @@ pub fn series_fields_of(
 /// refusal as the accessible description — the reference host's refusal drawing.
 fn refusal_drawing(title: Option<&TextSource>, refusal: &ChartRefusal) -> DrawingSpec {
     let ChartRefusal {
-        observed, limit, ..
+        code,
+        observed,
+        limit,
     } = refusal;
-    let description =
-        format!("Chart not rendered: {observed} series exceeds the limit of {limit}.");
+    let reason = match (*code, observed) {
+        ("negative-shares", 1) => {
+            "1 negative value; a share of a total has no meaning below zero".to_string()
+        }
+        ("negative-shares", _) => {
+            format!("{observed} negative values; a share of a total has no meaning below zero")
+        }
+        _ => format!("{observed} series exceeds the limit of {limit}"),
+    };
+    let description = format!("Chart not rendered: {reason}.");
     drawing(title, Vec::new(), Some(TextSource::Literal(description)))
 }
 
@@ -4862,23 +5421,88 @@ pub struct ChartReading {
     pub y_fields: Vec<String>,
     /// Each row projected onto `y_fields`; empty past the series cap.
     pub rows: Vec<LowerRow>,
+    /// What is said about each of `y_fields` (Phase 3126).
+    plotted: Vec<PlottedSeries>,
+    /// Whether the left axis measures shares.
+    normalized: bool,
+    /// How many of the values a share would be read from are below zero.
+    negative_shares: usize,
+    /// Per series and row, the fact id of a present value; empty for a series with no
+    /// fact column.
+    facts: Vec<Vec<Option<String>>>,
 }
 
 /// Read a chart's rows once ([`ChartReading`]).
 pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]) -> ChartReading {
-    let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
-        spec.y_fields.clone()
-    } else {
-        series_fields_of(spec, rows)
+    use crate::canonical::JVal;
+    let stated = stated_series(spec);
+    // Phase 3126 — a stated series, and a chart of shares, read a missing value as
+    // missing: nothing is drawn for it and it is no part of a total. A withheld row's
+    // values (which this lowering does not mark) are never read there either.
+    let reads_gaps = stated.is_some();
+    let series = stated.unwrap_or_else(|| {
+        let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
+            spec.y_fields.clone()
+        } else {
+            series_fields_of(spec, rows)
+        };
+        y_fields.iter().map(|field| column_series(field)).collect()
+    });
+    let y_fields: Vec<String> = series.iter().map(|s| s.field.clone()).collect();
+    let plotted = plotted_series(spec.kind, spec.stacked, spec.fact_field.as_ref(), series);
+    let normalized = normalized_applies(spec, &plotted);
+    let withheld = |row: &JVal| {
+        let cell = spec.withheld_field.as_ref().and_then(|f| row.field(f));
+        matches!(cell, Some(JVal::Bool(true)))
     };
-    let rows = if y_fields.len() > MAX_SERIES {
-        Vec::new()
+    let released =
+        |row: &JVal, field: &str| present_value_of(row, field).filter(|_| !withheld(row));
+    let within_cap = y_fields.len() <= MAX_SERIES;
+    let rows = if within_cap { rows } else { &[] };
+    let read: Vec<LowerRow> = rows
+        .iter()
+        .map(|row| {
+            if reads_gaps || normalized {
+                LowerRow {
+                    values: y_fields.iter().map(|f| released(row, f)).collect(),
+                    ..project_row(row, &spec.x_field, &[])
+                }
+            } else {
+                project_row(row, &spec.x_field, &y_fields)
+            }
+        })
+        .collect();
+    let negative_shares = if normalized {
+        let shares = |r: &LowerRow| {
+            let stacked = plotted.iter().zip(&r.values).filter(|(s, _)| s.stacked);
+            stacked.filter(|(_, v)| v.is_some_and(|v| v < 0.0)).count()
+        };
+        read.iter().map(shares).sum()
     } else {
-        rows.iter()
-            .map(|row| project_row(row, &spec.x_field, &y_fields))
-            .collect()
+        0
     };
-    ChartReading { y_fields, rows }
+    let facts = plotted
+        .iter()
+        .map(|s| {
+            let Some(fact_field) = &s.fact_field else {
+                return Vec::new();
+            };
+            let fact = |row: &JVal| {
+                released(row, &s.field)
+                    .map(|_| text_of(row, fact_field))
+                    .filter(|id| !id.is_empty())
+            };
+            rows.iter().map(fact).collect()
+        })
+        .collect();
+    ChartReading {
+        y_fields,
+        rows: read,
+        plotted,
+        normalized,
+        negative_shares,
+        facts,
+    }
 }
 
 /// The drawing of a chart read once, under `style`: [`lower_spec`]'s bytes.
@@ -4893,13 +5517,22 @@ pub fn lower_read(
     }
 }
 
-/// The refusal of a chart plotting more series than [`MAX_SERIES`], or `None`.
+/// The refusal of a chart plotting more series than [`MAX_SERIES`], or of a chart of
+/// shares holding a negative value (Phase 3126): a share of a total is read off values
+/// that add up to it.
 fn refusal_of(reading: &ChartReading) -> Option<ChartRefusal> {
     let observed = reading.y_fields.len();
-    (observed > MAX_SERIES).then_some(ChartRefusal {
-        code: "too-many-series",
-        limit: MAX_SERIES,
-        observed,
+    if observed > MAX_SERIES {
+        return Some(ChartRefusal {
+            code: "too-many-series",
+            limit: MAX_SERIES,
+            observed,
+        });
+    }
+    (reading.negative_shares > 0).then_some(ChartRefusal {
+        code: "negative-shares",
+        limit: 0,
+        observed: reading.negative_shares,
     })
 }
 
@@ -4924,12 +5557,15 @@ fn lower_admitted(
     };
     let input = ChartInput {
         kind: spec.kind,
-        stacked: spec.stacked,
         x_field: &spec.x_field,
-        y_fields: &reading.y_fields,
+        plotted: &reading.plotted,
+        normalized: reading.normalized,
+        facts: &reading.facts,
         title: spec.title.as_ref(),
         titles: &titles,
+        y2_title: spec.y2_title.as_ref(),
         value_format: spec.value_format.as_ref(),
+        y2_format: spec.y2_format.as_ref(),
         style,
         rows: &reading.rows,
     };
@@ -5006,9 +5642,9 @@ pub struct ChartLayoutDiagnostics {
 /// magnitude observed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartRefusal {
-    /// The stable code of the cap breached: `too-many-series`.
+    /// The stable code of the refusal: `too-many-series`, or `negative-shares`.
     pub code: &'static str,
-    /// The cap.
+    /// The cap; 0 where the refusal is of the values themselves.
     pub limit: usize,
     /// What the chart held.
     pub observed: usize,
@@ -5025,11 +5661,12 @@ pub enum ChartLowering {
         /// Its diagnostics.
         diagnostics: ChartLayoutDiagnostics,
     },
-    /// A chart past a cost cap: it has no layout to measure.
+    /// A chart past a cost cap, or of shares holding a negative value: it has no layout
+    /// to measure.
     Refused {
         /// The refusal drawing.
         drawing: DrawingSpec,
-        /// The cap it breached.
+        /// Why.
         refusal: ChartRefusal,
     },
     /// A chart declaring something this host does not lower, drawn without it: a
@@ -5124,7 +5761,7 @@ pub fn try_lower_with_diagnostics(
         };
     }
     let lowers_all_of_it =
-        !declares_an_unread_field(spec, &reading.y_fields) && !declares_an_unread_layout(spec);
+        !declares_an_unread_field(spec, &reading) && !declares_an_unread_layout(spec, &reading);
     match lower_admitted(spec, &reading, style, lowers_all_of_it) {
         (drawing, Some(measures)) => ChartLowering::Lowered {
             drawing,
@@ -5135,16 +5772,21 @@ pub fn try_lower_with_diagnostics(
 }
 
 /// Whether a chart declares, where it applies, a layout this host does not lower: a
-/// horizontal Bar over a category axis, or a facet grid (WIRE_FORMAT §3.6.43).
-fn declares_an_unread_layout(spec: &crate::wire::ChartSpec) -> bool {
+/// horizontal Bar over a category axis whose every series is a bar on the left axis, or a
+/// facet grid (WIRE_FORMAT §3.6.43, §3.6.47).
+fn declares_an_unread_layout(spec: &crate::wire::ChartSpec, reading: &ChartReading) -> bool {
     let bar = matches!(spec.kind, ChartKind::Bar);
+    let all_bars = reading
+        .plotted
+        .iter()
+        .all(|s| s.kind == ChartSeriesKind::Bar && !s.secondary);
     let horizontal = matches!(spec.orientation, crate::wire::Orientation::Horizontal);
     let faceting_kind = bar
         || matches!(
             spec.kind,
             ChartKind::Line | ChartKind::Area | ChartKind::Scatter
         );
-    (bar && horizontal && spec.x_scale != Some(ChartXScale::Temporal))
+    (bar && horizontal && all_bars && spec.x_scale != Some(ChartXScale::Temporal))
         || (faceting_kind && spec.facet_field.is_some())
 }
 
@@ -5168,18 +5810,16 @@ struct LayoutMeasures {
     scatter_cells: usize,
 }
 
-/// The data labels `Ends` declares: a value per bar, a total per stack, the last
-/// value of each line or area.
+/// The data labels `Ends` declares: a value per bar, a total per stack (none for a stack
+/// of shares, which ends at 100%), the last value of each line or area.
 fn declared_data_labels(input: &ChartInput<'_>, data: &SeriesData<'_>) -> usize {
-    if input.titles.data_labels != Some(ChartDataLabels::Ends) || data.m == 0 {
+    if input.titles.data_labels != Some(ChartDataLabels::Ends) || !draws_series(input.kind) {
         return 0;
     }
-    match input.kind {
-        ChartKind::Bar if data.stacked => data.n,
-        ChartKind::Bar => data.n * data.m,
-        ChartKind::Line | ChartKind::Area if data.n > 0 => data.m,
-        _ => 0,
-    }
+    let ends = data.plotted.iter().zip(&data.spans).filter(|(s, spans)| {
+        s.kind != ChartSeriesKind::Bar && matches!(spans.last(), Some(Some(_)))
+    });
+    bar_caps(data).len() + ends.count()
 }
 
 /// The annotation labels a chart declares: one per labelled annotation that
@@ -5234,7 +5874,7 @@ fn layout_measures(
     data: &SeriesData<'_>,
     v_axis: &ValueAxis,
     x_axis: &CategoryAxis<'_>,
-    frm: &Frame<'_>,
+    frm: &Frame,
     legend_box: &LegendLayout,
     plot: &PlotArea,
     series_shapes: &[Shape],
@@ -5264,15 +5904,20 @@ fn layout_measures(
     if data.is_pie {
         return shared;
     }
-    let value_tick_texts = || {
-        v_axis.ticks.iter().map(|&t| {
-            y_tick_text_with(input.value_format, &v_axis.y_display_unit, v_axis.y_step, t)
-        })
-    };
-    let value_ticks = truncated_count(
-        value_tick_texts(),
-        value_tick_texts().map(|t| truncate_to_width(frm.tick_size, frm.tick_text_budget, &t)),
+    let left_ticks = truncated_count(
+        v_axis.ticks.iter().map(|&t| v_axis.tick_text(t)),
+        v_axis.ticks.iter().map(|&t| frm.tick_label_text(v_axis, t)),
     );
+    let right_ticks = v_axis.right.as_ref().map_or(0, |right| {
+        truncated_count(
+            right.ticks.iter().map(|&t| right.tick_text(t)),
+            right
+                .ticks
+                .iter()
+                .map(|&t| frm.y2_tick_label_text(right, t)),
+        )
+    });
+    let value_ticks = left_ticks + right_ticks;
     if !x_axis.is_continuous_x {
         return LayoutMeasures {
             x_label_degrees: (data.n > 0).then_some(plot.tilt_degrees),
@@ -5454,7 +6099,7 @@ pub struct ChartTable {
 
 /// Whether a chart declares, where it applies, a field this lowering does not
 /// read (see the section comment): such a chart offers no table.
-fn declares_an_unread_field(spec: &crate::wire::ChartSpec, y_fields: &[String]) -> bool {
+fn declares_an_unread_field(spec: &crate::wire::ChartSpec, reading: &ChartReading) -> bool {
     let one_series_kind = matches!(
         spec.kind,
         ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter
@@ -5466,7 +6111,11 @@ fn declares_an_unread_field(spec: &crate::wire::ChartSpec, y_fields: &[String]) 
     let scatter = matches!(spec.kind, ChartKind::Scatter);
     matches!(spec.kind, ChartKind::Heatmap)
         || spec.withheld_field.is_some()
-        || (spec.interval.is_some() && y_fields.len() == 1 && one_series_kind)
+        || (spec.interval.is_some()
+            && stated_series(spec).is_none()
+            && reading.y_fields.len() == 1
+            && one_series_kind)
+        || reading.plotted.iter().any(|s| s.unread_interval)
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
         || (spec.sort_by.is_some() && sortable_kind && spec.x_scale != Some(ChartXScale::Temporal))
 }
@@ -5503,18 +6152,19 @@ pub fn table_of_read(
     if rows.is_empty() || rows.len() > TABLE_MAX_POINTS {
         return None;
     }
-    let y_fields = &reading.y_fields;
-    if y_fields.len() > MAX_SERIES || declares_an_unread_field(spec, y_fields) {
+    if refusal_of(reading).is_some() || declares_an_unread_field(spec, reading) {
         return None;
     }
-    let fmt = spec.value_format.as_ref();
-    let stacked = spec.stacked && matches!(spec.kind, ChartKind::Bar | ChartKind::Area);
+    let plotted = &reading.plotted;
     let caption = spec.title.clone().unwrap_or_else(|| {
-        TextSource::Literal(format!("{} data", summary_kind_words(spec.kind, stacked)))
+        let words = summary_kind_words(spec.kind, reading.normalized, plotted);
+        TextSource::Literal(format!("{words} data"))
     });
-    let mut columns = Vec::with_capacity(y_fields.len() + 1);
+    let mut columns = Vec::with_capacity(plotted.len() + 1);
     columns.push(spec.x_field.clone());
-    columns.extend(y_fields.iter().cloned());
+    // Phase 3126 — each series is headed in the words the legend uses, and its values are
+    // the rows' own (never a share of a total) in its own axis's format.
+    columns.extend(plotted.iter().map(|s| s.words.clone()));
     let table_rows = rows
         .iter()
         .zip(&reading.rows)
@@ -5522,9 +6172,15 @@ pub fn table_of_read(
         .map(|(row, read)| {
             let mut cells = Vec::with_capacity(columns.len());
             cells.push(read.category.clone());
-            cells.extend(y_fields.iter().map(|f| {
-                present_value_of(row, f)
-                    .map_or_else(String::new, |v| format_value(fmt, 1.0, false, v, v))
+            cells.extend(plotted.iter().map(|s| {
+                let format = if s.secondary {
+                    &spec.y2_format
+                } else {
+                    &spec.value_format
+                };
+                present_value_of(row, &s.field).map_or_else(String::new, |v| {
+                    format_value(format.as_ref(), 1.0, false, v, v)
+                })
             }));
             cells
         })

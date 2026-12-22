@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "0c215e544ca2db51bfcfaf9130105dcddc05121f27d8f033cf2c65d8191d8d58";
+pub const IDL_SHA256: &str = "56dcdb804418572a8dcacb3369b4561baa877975d01f5cb008bd246c9adfc5b3";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -29,6 +29,9 @@ bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
 bare_enum!(ChartDataLabels { Off => "Off", Ends => "Ends" });
 bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap" });
 bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None" });
+bare_enum!(ChartSeriesAxis { Primary => "Primary", Secondary => "Secondary" });
+bare_enum!(ChartSeriesKind { Bar => "Bar", Line => "Line", Area => "Area" });
+bare_enum!(ChartSeriesRole { Actual => "Actual", Forecast => "Forecast", Comparison => "Comparison" });
 bare_enum!(ChartXScale { Category => "Category", Temporal => "Temporal" });
 bare_enum!(CompareOp { Eq => "eq", Neq => "neq", Lt => "lt", Lte => "lte", Gt => "gt", Gte => "gte" });
 bare_enum!(CurveMethod { Linear => "linear", Step => "step", MonotoneCubic => "monotoneCubic" });
@@ -589,6 +592,11 @@ pub struct ChartSpec {
     pub orientation: Orientation,
     pub facet_field: Option<String>,
     pub exportable: bool,
+    pub series: Option<Vec<ChartSeriesSpec>>,
+    pub normalized: bool,
+    pub y2_title: Option<TextSource>,
+    pub y2_format: Option<Format>,
+    pub fact_field: Option<String>,
     pub on_point_click: Option<Closure>,
 }
 
@@ -1169,6 +1177,18 @@ pub struct ChartInterval {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ChartSeriesSpec {
+    pub field: String,
+    pub label: Option<TextSource>,
+    pub kind: Option<ChartSeriesKind>,
+    pub axis: Option<ChartSeriesAxis>,
+    pub stack_group: Option<String>,
+    pub interval: Option<ChartInterval>,
+    pub role: Option<ChartSeriesRole>,
+    pub fact_field: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChartSort {
     pub field: String,
     pub direction: SortDirection,
@@ -1235,6 +1255,7 @@ pub struct DrawPoint {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DrawStyle {
     pub emphasis: Option<Emphasis>,
+    pub fact_id: Option<String>,
     pub fill: Option<Binding>,
     pub font_family: Option<String>,
     pub font_size: Option<f64>,
@@ -1259,6 +1280,7 @@ pub struct DrawStyle {
     /// and a different wire shape from `None` — never collapse the two.
     pub rotation: Option<f64>,
     pub stroke: Option<Binding>,
+    pub stroke_dash: Option<Vec<f64>>,
     pub stroke_width: Option<Binding>,
     pub text_anchor: Option<TextAnchor>,
     /// Phase 883 — the mark's hover-readable text. Renderers emit it as an SVG
@@ -2614,6 +2636,7 @@ pub(crate) mod defaults {
     pub(crate) const CHART_STACKED: bool = false;
     pub(crate) const CHART_ORIENTATION: Orientation = Orientation::Vertical;
     pub(crate) const CHART_EXPORTABLE: bool = false;
+    pub(crate) const CHART_NORMALIZED: bool = false;
     pub(crate) const CODE_BLOCK_COPYABLE: bool = true;
     pub(crate) const CODE_BLOCK_LINE_NUMBERS: bool = false;
     pub(crate) const DATA_GRID_EDITABLE: bool = false;
@@ -2745,7 +2768,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2805,6 +2828,21 @@ pub(super) mod gen_encode {
         }
         if *m_exportable != defaults::CHART_EXPORTABLE {
             f.push(field("exportable", boolean(*m_exportable)));
+        }
+        if let Some(x) = m_series {
+            f.push(field("series", enc_list(x, chart_series_spec)));
+        }
+        if *m_normalized != defaults::CHART_NORMALIZED {
+            f.push(field("normalized", boolean(*m_normalized)));
+        }
+        if let Some(x) = m_y2_title {
+            f.push(field("y2Title", text_source(x)));
+        }
+        if let Some(x) = m_y2_format {
+            f.push(field("y2Format", format(x)));
+        }
+        if let Some(x) = m_fact_field {
+            f.push(field("factField", s(x)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -3520,6 +3558,33 @@ pub(super) mod gen_encode {
         obj(vec![field("low", s(m_low)), field("high", s(m_high))])
     }
 
+    pub(in super::super) fn chart_series_spec(v: &ChartSeriesSpec) -> String {
+        let ChartSeriesSpec { field: m_field, label: m_label, kind: m_kind, axis: m_axis, stack_group: m_stack_group, interval: m_interval, role: m_role, fact_field: m_fact_field } = v;
+        let mut f: Vec<Field> = vec![field("field", s(m_field))];
+        if let Some(x) = m_label {
+            f.push(field("label", text_source(x)));
+        }
+        if let Some(x) = m_kind {
+            f.push(field("kind", s(x.as_str())));
+        }
+        if let Some(x) = m_axis {
+            f.push(field("axis", s(x.as_str())));
+        }
+        if let Some(x) = m_stack_group {
+            f.push(field("stackGroup", s(x)));
+        }
+        if let Some(x) = m_interval {
+            f.push(field("interval", chart_interval(x)));
+        }
+        if let Some(x) = m_role {
+            f.push(field("role", s(x.as_str())));
+        }
+        if let Some(x) = m_fact_field {
+            f.push(field("factField", s(x)));
+        }
+        obj(f)
+    }
+
     pub(in super::super) fn chart_sort(v: &ChartSort) -> String {
         let ChartSort { field: m_field, direction: m_direction } = v;
         obj(vec![field("field", s(m_field)), field("direction", s(m_direction.as_str()))])
@@ -3572,10 +3637,13 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn draw_style(v: &DrawStyle) -> String {
-        let DrawStyle { emphasis: m_emphasis, fill: m_fill, font_family: m_font_family, font_size: m_font_size, mark_id: m_mark_id, opacity: m_opacity, rotation: m_rotation, stroke: m_stroke, stroke_width: m_stroke_width, text_anchor: m_text_anchor, tip: m_tip } = v;
+        let DrawStyle { emphasis: m_emphasis, fact_id: m_fact_id, fill: m_fill, font_family: m_font_family, font_size: m_font_size, mark_id: m_mark_id, opacity: m_opacity, rotation: m_rotation, stroke: m_stroke, stroke_dash: m_stroke_dash, stroke_width: m_stroke_width, text_anchor: m_text_anchor, tip: m_tip } = v;
         let mut f: Vec<Field> = vec![];
         if let Some(x) = m_emphasis {
             f.push(field("emphasis", s(x.as_str())));
+        }
+        if let Some(x) = m_fact_id {
+            f.push(field("factId", s(x)));
         }
         if let Some(x) = m_fill {
             f.push(field("fill", binding(x)));
@@ -3597,6 +3665,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_stroke {
             f.push(field("stroke", binding(x)));
+        }
+        if let Some(x) = m_stroke_dash {
+            f.push(field("strokeDash", enc_list(x, |v| num(*v))));
         }
         if let Some(x) = m_stroke_width {
             f.push(field("strokeWidth", binding(x)));
@@ -4752,8 +4823,13 @@ pub(super) mod gen_decode {
         let m_orientation = field_or(path, fields, "orientation", &[], defaults::CHART_ORIENTATION, decode_orientation)?;
         let m_facet_field = field_opt(path, fields, "facetField", &[], dec_string)?;
         let m_exportable = field_or(path, fields, "exportable", &[], defaults::CHART_EXPORTABLE, as_bool)?;
+        let m_series = field_opt(path, fields, "series", &[], |p, j| dec_list(p, j, decode_chart_series_spec))?;
+        let m_normalized = field_or(path, fields, "normalized", &[], defaults::CHART_NORMALIZED, as_bool)?;
+        let m_y2_title = field_opt(path, fields, "y2Title", &[], decode_text_source)?;
+        let m_y2_format = field_opt(path, fields, "y2Format", &[], decode_format)?;
+        let m_fact_field = field_opt(path, fields, "factField", &[], dec_string)?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -5450,6 +5526,19 @@ pub(super) mod gen_decode {
         Ok(ChartInterval { low: m_low, high: m_high })
     }
 
+    pub(in super::super) fn decode_chart_series_spec(path: &str, j: &JVal) -> DResult<ChartSeriesSpec> {
+        let fields = as_obj(path, j)?;
+        let m_field = field_req(path, fields, "field", &[], "ChartSeriesSpec.field: string", dec_string)?;
+        let m_label = field_opt(path, fields, "label", &[], decode_text_source)?;
+        let m_kind = field_opt(path, fields, "kind", &[], decode_chart_series_kind)?;
+        let m_axis = field_opt(path, fields, "axis", &[], decode_chart_series_axis)?;
+        let m_stack_group = field_opt(path, fields, "stackGroup", &[], dec_string)?;
+        let m_interval = field_opt(path, fields, "interval", &[], decode_chart_interval)?;
+        let m_role = field_opt(path, fields, "role", &[], decode_chart_series_role)?;
+        let m_fact_field = field_opt(path, fields, "factField", &[], dec_string)?;
+        Ok(ChartSeriesSpec { field: m_field, label: m_label, kind: m_kind, axis: m_axis, stack_group: m_stack_group, interval: m_interval, role: m_role, fact_field: m_fact_field })
+    }
+
     pub(in super::super) fn decode_chart_sort(path: &str, j: &JVal) -> DResult<ChartSort> {
         let fields = as_obj(path, j)?;
         let m_field = field_req(path, fields, "field", &[], "ChartSort.field: string", dec_string)?;
@@ -5505,6 +5594,7 @@ pub(super) mod gen_decode {
     pub(in super::super) fn decode_draw_style(path: &str, j: &JVal) -> DResult<DrawStyle> {
         let fields = as_obj(path, j)?;
         let m_emphasis = field_opt(path, fields, "emphasis", &[], decode_emphasis)?;
+        let m_fact_id = field_opt(path, fields, "factId", &[], dec_string)?;
         let m_fill = field_opt(path, fields, "fill", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
         let m_font_family = field_opt(path, fields, "fontFamily", &[], dec_string)?;
         let m_font_size = field_opt(path, fields, "fontSize", &[], as_float)?;
@@ -5512,10 +5602,11 @@ pub(super) mod gen_decode {
         let m_opacity = field_opt(path, fields, "opacity", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_rotation = field_opt(path, fields, "rotation", &[], as_float)?;
         let m_stroke = field_opt(path, fields, "stroke", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Str))?;
+        let m_stroke_dash = field_opt(path, fields, "strokeDash", &[], |p, j| dec_list(p, j, as_float))?;
         let m_stroke_width = field_opt(path, fields, "strokeWidth", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Float))?;
         let m_text_anchor = field_opt(path, fields, "textAnchor", &[], decode_text_anchor)?;
         let m_tip = field_opt(path, fields, "tip", &[], decode_text_source)?;
-        Ok(DrawStyle { emphasis: m_emphasis, fill: m_fill, font_family: m_font_family, font_size: m_font_size, mark_id: m_mark_id, opacity: m_opacity, rotation: m_rotation, stroke: m_stroke, stroke_width: m_stroke_width, text_anchor: m_text_anchor, tip: m_tip })
+        Ok(DrawStyle { emphasis: m_emphasis, fact_id: m_fact_id, fill: m_fill, font_family: m_font_family, font_size: m_font_size, mark_id: m_mark_id, opacity: m_opacity, rotation: m_rotation, stroke: m_stroke, stroke_dash: m_stroke_dash, stroke_width: m_stroke_width, text_anchor: m_text_anchor, tip: m_tip })
     }
 
     pub(in super::super) fn decode_drawing_axis_binding(path: &str, j: &JVal) -> DResult<DrawingAxisBinding> {
@@ -6886,6 +6977,18 @@ pub(super) mod gen_decode {
         decode_enum(path, j, "ChartLegendPosition", ChartLegendPosition::from_wire, ChartLegendPosition::WIRE_NAMES, &[])
     }
 
+    pub(in super::super) fn decode_chart_series_axis(path: &str, j: &JVal) -> DResult<ChartSeriesAxis> {
+        decode_enum(path, j, "ChartSeriesAxis", ChartSeriesAxis::from_wire, ChartSeriesAxis::WIRE_NAMES, &[])
+    }
+
+    pub(in super::super) fn decode_chart_series_kind(path: &str, j: &JVal) -> DResult<ChartSeriesKind> {
+        decode_enum(path, j, "ChartSeriesKind", ChartSeriesKind::from_wire, ChartSeriesKind::WIRE_NAMES, &[])
+    }
+
+    pub(in super::super) fn decode_chart_series_role(path: &str, j: &JVal) -> DResult<ChartSeriesRole> {
+        decode_enum(path, j, "ChartSeriesRole", ChartSeriesRole::from_wire, ChartSeriesRole::WIRE_NAMES, &[])
+    }
+
     pub(in super::super) fn decode_chart_x_scale(path: &str, j: &JVal) -> DResult<ChartXScale> {
         decode_enum(path, j, "ChartXScale", ChartXScale::from_wire, ChartXScale::WIRE_NAMES, &[])
     }
@@ -7283,6 +7386,14 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ChartScale.Sequential",
     "ChartScale.Sequential.max",
     "ChartScale.Sequential.min",
+    "ChartSeriesSpec.axis",
+    "ChartSeriesSpec.factField",
+    "ChartSeriesSpec.field",
+    "ChartSeriesSpec.interval",
+    "ChartSeriesSpec.kind",
+    "ChartSeriesSpec.label",
+    "ChartSeriesSpec.role",
+    "ChartSeriesSpec.stackGroup",
     "ChartSort.direction",
     "ChartSort.field",
     "ColumnErased.editable",
@@ -7322,6 +7433,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawPoint.x",
     "DrawPoint.y",
     "DrawStyle.emphasis",
+    "DrawStyle.factId",
     "DrawStyle.fill",
     "DrawStyle.fontFamily",
     "DrawStyle.fontSize",
@@ -7329,6 +7441,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawStyle.opacity",
     "DrawStyle.rotation",
     "DrawStyle.stroke",
+    "DrawStyle.strokeDash",
     "DrawStyle.strokeWidth",
     "DrawStyle.textAnchor",
     "DrawStyle.tip",
@@ -7536,13 +7649,16 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.dataLabels",
     "Kind.Chart.exportable",
     "Kind.Chart.facetField",
+    "Kind.Chart.factField",
     "Kind.Chart.interval",
     "Kind.Chart.kind",
     "Kind.Chart.legendPosition",
+    "Kind.Chart.normalized",
     "Kind.Chart.onPointClick",
     "Kind.Chart.orientation",
     "Kind.Chart.pathField",
     "Kind.Chart.scale",
+    "Kind.Chart.series",
     "Kind.Chart.sizeField",
     "Kind.Chart.sortBy",
     "Kind.Chart.source",
@@ -7554,6 +7670,8 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.xField",
     "Kind.Chart.xScale",
     "Kind.Chart.xTitle",
+    "Kind.Chart.y2Format",
+    "Kind.Chart.y2Title",
     "Kind.Chart.yFields",
     "Kind.Chart.yTitle",
     "Kind.CodeBlock",
@@ -7972,6 +8090,11 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "orientation", false),
     ("Chart", "facetField", false),
     ("Chart", "exportable", false),
+    ("Chart", "series", false),
+    ("Chart", "normalized", false),
+    ("Chart", "y2Title", false),
+    ("Chart", "y2Format", false),
+    ("Chart", "factField", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

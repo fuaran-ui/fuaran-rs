@@ -1464,7 +1464,9 @@ impl Walker {
         // On a Heatmap, yFields[0] is the categorical row field and only yFields[1]
         // is the numeric value field: ground both (FUARAN086), exempting yFields[0]
         // from FUARAN087's numeric requirement.
-        for (i, yf) in s.y_fields.iter().enumerate() {
+        // Phase 3126 — a stated series names a value column the same way.
+        let stated = s.series.iter().flatten().map(|series| &series.field);
+        for (i, yf) in s.y_fields.iter().chain(stated).enumerate() {
             match col_type(yf) {
                 None => ungrounded(self, yf),
                 Some(t) => {

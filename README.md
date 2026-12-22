@@ -555,6 +555,18 @@ cubic-approximated wedges); every data-bearing shape carries a derivation-based
 `markId` (emitted as `data-fuaran-mark` in the SVG) for object constancy.
 `Heatmap` yields an empty (but titled) drawing region, never a silent blank.
 
+**Series stated one by one** (`ChartSpec.series`) are lowered for a `Bar`, `Line` or
+`Area`: each series has its own mark, axis, stack group, role and label, a right
+axis has its own ticks and title on the left axis's gridlines, and `normalized`
+draws the left axis's stacks as shares, refusing one that holds a negative value
+(`negative-shares`). A bar, a point and a slice carry the id their `factField`
+column holds, emitted as `data-fuaran-fact`. A stated series reads a missing value
+as a gap; a `yFields` column still reads one as `0`. Not lowered here, and answered
+by `try_lower_with_diagnostics` as `NotLowered`: a series' `interval`, and with any
+series the facet grid, the horizontal bar, a declared order, withheld rows and the
+heatmap. `tests/chart_lowering.rs` lists the `chart-lowering/series/` cases these
+account for and fails when one of them starts to match.
+
 **Data-addressed annotations** are lowered on the same terms. `ChartSpec.annotations`
 is an optional list over the closed `ChartAnnotation` enum — a horizontal
 `ReferenceLine` at a value, a vertical `EventMarker` at an x address (a category
