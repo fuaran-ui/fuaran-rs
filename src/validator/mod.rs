@@ -1358,7 +1358,7 @@ impl Walker {
                 "FUARAN088",
                 id,
                 format!(
-                    "{kind} chart '{id}' declares {} series — the {kind} lowering refuses anything but exactly one (no silent truncation; Phase 638/640)",
+                    "{kind} chart '{id}' declares {} series — a pie or a donut is drawn from exactly one (no silent truncation; Phase 638/640)",
                     s.y_fields.len()
                 ),
             );
