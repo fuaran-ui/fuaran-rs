@@ -176,7 +176,7 @@ name = "fuaran-ui"
 # `NotLowered`. Every drawing renders as before. No signature moves.
 # Phase 3255 rides it, BREAKING in surface (the class the draft already
 # carries): `TransformParam` gains `field: Option<String>`, the one member of its
-# source's value a parameter takes (WIRE_FORMAT 24.4), so a struct literal needs
+# source's value a parameter takes (WIRE_FORMAT 3.3), so a struct literal needs
 # `field: None`. `render::bindings::{resolve_float_ends, resolve_string_ends}`
 # answer each end of a range on its own and replace `resolve_float_pair` and
 # `resolve_string_pair`, since a range in state may hold one end. BEHAVIOUR: an
