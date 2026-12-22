@@ -4803,11 +4803,44 @@ pub fn lower_spec(
     rows: &[crate::canonical::JVal],
     style: &ChartLowerStyle,
 ) -> DrawingSpec {
+    lower_read(spec, &read_chart(spec, rows), style)
+}
+
+/// Phase 3059 — a chart's rows READ ONCE: the series it plots and, when they are
+/// within [`MAX_SERIES`], each row projected onto them. The drawing
+/// ([`lower_read`]) and the data table ([`table_of_read`]) are both built from
+/// one reading, so the server renderer reads a chart's rows once.
+pub struct ChartReading {
+    /// The series the chart plots (a heatmap's row and value fields as written).
+    pub y_fields: Vec<String>,
+    /// Each row projected onto `y_fields`; empty past the series cap.
+    pub rows: Vec<LowerRow>,
+}
+
+/// Read a chart's rows once ([`ChartReading`]).
+pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]) -> ChartReading {
     let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
         spec.y_fields.clone()
     } else {
         series_fields_of(spec, rows)
     };
+    let rows = if y_fields.len() > MAX_SERIES {
+        Vec::new()
+    } else {
+        rows.iter()
+            .map(|row| project_row(row, &spec.x_field, &y_fields))
+            .collect()
+    };
+    ChartReading { y_fields, rows }
+}
+
+/// The drawing of a chart read once, under `style`: [`lower_spec`]'s bytes.
+pub fn lower_read(
+    spec: &crate::wire::ChartSpec,
+    reading: &ChartReading,
+    style: &ChartLowerStyle,
+) -> DrawingSpec {
+    let y_fields = &reading.y_fields;
     if y_fields.len() > MAX_SERIES {
         return refusal_drawing(
             spec.title.as_ref(),
@@ -4817,10 +4850,7 @@ pub fn lower_spec(
             ),
         );
     }
-    let lowered_rows: Vec<LowerRow> = rows
-        .iter()
-        .map(|row| project_row(row, &spec.x_field, &y_fields))
-        .collect();
+    let lowered_rows = &reading.rows;
     lower_chart_with(
         spec.kind,
         spec.stacked,
@@ -4841,7 +4871,7 @@ pub fn lower_spec(
         },
         spec.value_format.as_ref(),
         style,
-        &lowered_rows,
+        lowered_rows,
     )
 }
 
@@ -4930,11 +4960,22 @@ pub fn table_model(
     spec: &crate::wire::ChartSpec,
     rows: &[crate::canonical::JVal],
 ) -> Option<ChartTable> {
+    table_of_read(spec, rows, &read_chart(spec, rows))
+}
+
+/// The data table of a chart read once ([`read_chart`]) over the same `rows`:
+/// [`table_model`]'s value. A heatmap's fields are read as written, not derived,
+/// which changes nothing here: a heatmap offers no table on this host.
+pub fn table_of_read(
+    spec: &crate::wire::ChartSpec,
+    rows: &[crate::canonical::JVal],
+    reading: &ChartReading,
+) -> Option<ChartTable> {
     if rows.is_empty() || rows.len() > TABLE_MAX_POINTS {
         return None;
     }
-    let y_fields = series_fields_of(spec, rows);
-    if y_fields.len() > MAX_SERIES || declares_an_unread_field(spec, &y_fields) {
+    let y_fields = &reading.y_fields;
+    if y_fields.len() > MAX_SERIES || declares_an_unread_field(spec, y_fields) {
         return None;
     }
     let fmt = spec.value_format.as_ref();
@@ -4947,10 +4988,11 @@ pub fn table_model(
     columns.extend(y_fields.iter().cloned());
     let table_rows = rows
         .iter()
+        .zip(&reading.rows)
         .take(TABLE_ROW_LIMIT)
-        .map(|row| {
+        .map(|(row, read)| {
             let mut cells = Vec::with_capacity(columns.len());
-            cells.push(project_row(row, &spec.x_field, &[]).category);
+            cells.push(read.category.clone());
             cells.extend(y_fields.iter().map(|f| {
                 present_value_of(row, f)
                     .map_or_else(String::new, |v| format_value(fmt, 1.0, false, v, v))

@@ -4964,9 +4964,12 @@ fn render_chart(ctx: &Ctx<'_>, node_id: &str, state: &StateBehaviour, spec: &Cha
     // Phase 2872 — the series it plots (authored, or read off the rows when it
     // names none), the rows projected onto them, and every declaration of the spec
     // travel into the lowering through one call; the style stays the host's default.
-    let drawing = super::chart_lowering::lower_spec(
+    // Phase 3059 — the rows are read once (`read_chart`) for the drawing and the
+    // table both.
+    let reading = super::chart_lowering::read_chart(spec, rows);
+    let drawing = super::chart_lowering::lower_read(
         spec,
-        rows,
+        &reading,
         &super::chart_lowering::ChartLowerStyle::default(),
     );
     // Phase 2804 — the data table, when the policy offers it and the lowering has
@@ -4975,7 +4978,7 @@ fn render_chart(ctx: &Ctx<'_>, node_id: &str, state: &StateBehaviour, spec: &Cha
     // renderer emits for them. `Off` never computes it.
     let table = match ctx.chart_table {
         ChartTablePolicy::Off => None,
-        ChartTablePolicy::Offer => super::chart_lowering::table_model(spec, rows),
+        ChartTablePolicy::Offer => super::chart_lowering::table_of_read(spec, rows, &reading),
     };
     let inner = match table {
         None => render_drawing(ctx, &drawing),
