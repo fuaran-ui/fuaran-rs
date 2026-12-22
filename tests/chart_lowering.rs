@@ -18,8 +18,9 @@ mod common;
 use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::render::BindingSources;
 use fuaran_rs::render::chart_lowering::{
-    ChartAxisUnitMode, ChartLowerStyle, ChartTable, ChartTitles, MAX_SERIES, TABLE_ROW_LIMIT,
-    derived_series_fields, lower_chart_with, lower_spec, project_row, table_model,
+    ChartAxisUnitMode, ChartLowerStyle, ChartLowering, ChartTable, ChartTitles, MAX_SERIES,
+    TABLE_ROW_LIMIT, derived_series_fields, lower_chart_with, lower_spec, project_row, table_model,
+    try_lower_with_diagnostics,
 };
 use fuaran_rs::render::egress::deny_non_local_egress;
 use fuaran_rs::render::server::{ChartTablePolicy, render_to_html_with_chart_table};
@@ -253,6 +254,23 @@ fn annotation_of(j: &JVal) -> ChartAnnotation {
     }
 }
 
+/// The style selector an input carries beside its chart.
+fn style_of(spec: &JVal) -> ChartLowerStyle {
+    ChartLowerStyle {
+        axis_unit_mode: match spec.field("axisUnitMode") {
+            Some(JVal::Str(m)) => match m.as_str() {
+                "WordsWithSymbol" => ChartAxisUnitMode::WordsWithSymbol,
+                "SIAbbreviation" => ChartAxisUnitMode::SIAbbreviation,
+                "CompactPerTick" => ChartAxisUnitMode::CompactPerTick,
+                "Off" => ChartAxisUnitMode::Off,
+                _ => ChartAxisUnitMode::Words,
+            },
+            _ => ChartAxisUnitMode::Words,
+        },
+        ..ChartLowerStyle::default()
+    }
+}
+
 /// Lower one fixture input to the canonical Drawing-node wire JSON, mirroring the
 /// reference harness: lower → wrap in a Drawing node id `chart-<name>` → encode.
 fn lowered_json(name: &str, input: &str) -> String {
@@ -333,19 +351,7 @@ fn lowered_json(name: &str, input: &str) -> String {
     // a lowering parameter, never wire), present so the corpus can pin every
     // mode. Both absent on the pre-876 cases.
     let value_format = spec.field("valueFormat").map(value_format_of);
-    let style = ChartLowerStyle {
-        axis_unit_mode: match spec.field("axisUnitMode") {
-            Some(JVal::Str(m)) => match m.as_str() {
-                "WordsWithSymbol" => ChartAxisUnitMode::WordsWithSymbol,
-                "SIAbbreviation" => ChartAxisUnitMode::SIAbbreviation,
-                "CompactPerTick" => ChartAxisUnitMode::CompactPerTick,
-                "Off" => ChartAxisUnitMode::Off,
-                _ => ChartAxisUnitMode::Words,
-            },
-            _ => ChartAxisUnitMode::Words,
-        },
-        ..ChartLowerStyle::default()
-    };
+    let style = style_of(&spec);
 
     let drawing = lower_chart_with(
         kind,
@@ -948,4 +954,102 @@ fn the_a11y_contracts_chart_table_rules_hold() {
             assert!(ok, "{name}: {rule}");
         }
     }
+}
+
+// ── Phase 3124 — the layout diagnostics (`chart-lowering/diagnostics/`) ───────
+//
+// Each input is a chart in the shape of the family it comes from, and its golden
+// the diagnostics' canonical JSON, or the refusal's (WIRE_FORMAT §3.6.46).
+
+/// The diagnostics cases declaring something this host does not lower, so it
+/// measures none of them: the heatmap grid (Phase 2655), and the horizontal bar and
+/// facet grid (Phase 2843). The test below asserts each is still refused a
+/// measurement and that every other case has one, so the list cannot go stale.
+const DIAGNOSTICS_NOT_LOWERED: &[&str] = &[
+    "faceted-bar",
+    "faceted-scatter",
+    "heatmap",
+    "horizontal-bar",
+    "narrow-heatmap",
+];
+
+fn diagnosed_cases() -> Vec<(String, ChartLowering, String)> {
+    let dir = common::corpus_root()
+        .join("chart-lowering")
+        .join("diagnostics");
+    discover_cases(&dir)
+        .into_iter()
+        .map(|name| {
+            let read = |half: &str| {
+                std::fs::read_to_string(dir.join(format!("{name}.{half}.json")))
+                    .unwrap_or_else(|e| panic!("{name}: {half} missing: {e}"))
+            };
+            let input = read("input");
+            let (spec, rows) = chart_of_input(input.trim());
+            let style = style_of(&parse(input.trim()).expect("input parses"));
+            let lowering = try_lower_with_diagnostics(&spec, &rows, &style);
+            let (ChartLowering::Lowered { drawing, .. }
+            | ChartLowering::Refused { drawing, .. }
+            | ChartLowering::NotLowered { drawing }) = &lowering;
+            assert_eq!(
+                *drawing,
+                lower_spec(&spec, &rows, &style),
+                "{name}: the diagnosed drawing is not the one `lower_spec` gives"
+            );
+            (name.clone(), lowering, read("expected"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_diagnostics_case_is_its_golden_or_a_listed_absence() {
+    let cases = diagnosed_cases();
+    assert!(cases.len() >= 21, "the diagnostics subfamily has shrunk");
+    let mut not_lowered = Vec::new();
+    for (name, lowering, expected) in &cases {
+        let measured = match lowering {
+            ChartLowering::Lowered { diagnostics, .. } => diagnostics.to_json(),
+            ChartLowering::Refused { refusal, .. } => refusal.to_json(),
+            ChartLowering::NotLowered { .. } => {
+                not_lowered.push(name.as_str());
+                continue;
+            }
+        };
+        assert_eq!(&measured, expected, "{name}: diagnostics drifted");
+    }
+    assert_eq!(
+        not_lowered, DIAGNOSTICS_NOT_LOWERED,
+        "DIAGNOSTICS_NOT_LOWERED is stale"
+    );
+}
+
+#[test]
+fn a_clean_chart_has_no_finding_and_every_finding_is_raised_by_some_case() {
+    let mut codes: Vec<&str> = Vec::new();
+    let cases = diagnosed_cases();
+    for (name, lowering, _) in &cases {
+        if let ChartLowering::Lowered { diagnostics, .. } = lowering {
+            if name == "clean" {
+                assert_eq!(diagnostics.findings, vec![]);
+            }
+            codes.extend(diagnostics.findings.iter().map(|f| f.code));
+        }
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(
+        codes,
+        [
+            "annotation-labels-suppressed",
+            "category-labels-truncated",
+            "data-labels-suppressed",
+            "legend-band-overflowed",
+            "legend-entries-hidden",
+            "legend-labels-truncated",
+            "plot-area-starved",
+            "scatter-overplotted",
+            "tick-labels-truncated",
+            "x-labels-vertical",
+        ]
+    );
 }

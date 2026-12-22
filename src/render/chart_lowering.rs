@@ -59,6 +59,8 @@ use crate::wire::{
 
 const W: f64 = 640.0;
 const H: f64 = 400.0;
+/// The radius of a Scatter point.
+const SCATTER_POINT_RADIUS: f64 = 4.0;
 const MARGIN_TOP: f64 = 64.0; // title + legend band
 const MARGIN_RIGHT: f64 = 28.0;
 // Phase 879 — both of these are now the FLOOR of an autosized margin, not the
@@ -2372,6 +2374,8 @@ fn band_entry_width_with(tick_size: f64, t: &str) -> f64 {
 /// What the legend-layout stage hands to the stages after it.
 struct LegendLayout {
     legend_entries: Vec<(&'static str, String)>,
+    /// The entries' packed width and the width there was, when a band overflowed.
+    band_overflow: Option<(f64, f64)>,
     legend_pos: ChartLegendPosition,
     legend_texts: Vec<String>,
     legend_column_w: f64,
@@ -2462,15 +2466,19 @@ fn legend_layout<'a>(
     // exactly as the emitter computes it — that gap is the clearance to the
     // right margin. Strict `>`, so an exact fit stays a band. And the fallback
     // is UNIFORM: the whole legend moves, never a split across two edges.
-    let band_overflows = matches!(
+    let band_overflow = matches!(
         requested_pos,
         ChartLegendPosition::Top | ChartLegendPosition::Bottom
-    ) && legend_entries
-        .iter()
-        .fold(0.0f64, |acc, (_, t)| acc + band_entry_width(t))
-        > band_available_w;
+    )
+    .then(|| {
+        legend_entries
+            .iter()
+            .fold(0.0f64, |acc, (_, t)| acc + band_entry_width(t))
+    })
+    .filter(|packed| *packed > band_available_w)
+    .map(|packed| (packed, band_available_w));
     // The placement actually used.
-    let legend_pos = if band_overflows {
+    let legend_pos = if band_overflow.is_some() {
         ChartLegendPosition::Right
     } else {
         requested_pos
@@ -2510,6 +2518,7 @@ fn legend_layout<'a>(
     };
     LegendLayout {
         legend_entries,
+        band_overflow,
         legend_pos,
         legend_texts,
         legend_column_w,
@@ -3390,7 +3399,7 @@ fn series_marks<'a>(
                     shapes.push(Shape::Circle {
                         cx: x_scale(x_values[i]),
                         cy: y_scale(v),
-                        r: 4.0,
+                        r: SCATTER_POINT_RADIUS,
                         // The tip's middle part is the x cell as
                         // PROJECTED (`categories[i]`), not the mark id's
                         // canonical numeric form: the id is for object
@@ -4095,7 +4104,7 @@ fn legend_and_titles<'a>(
     // cumulatively from the plot's left edge at each entry's own natural width —
     // unchanged for `Top`, which is the pre-880 shape every pre-880 golden pins.
     // A band that cannot PACK into the plot's width no longer runs off the edge:
-    // `band_overflows` above sends the whole legend to the column instead
+    // `band_overflow` above sends the whole legend to the column instead
     // (operator decision, 2026-08-18), so by the time this arm is reached the
     // entries are known to fit.
     let push_legend = |shapes: &mut Vec<Shape>| {
@@ -4643,24 +4652,50 @@ pub fn lower_chart_with(
         style,
         rows,
     };
-    let data = series_data(&input);
-    let v_axis = value_axis(&input, &data);
-    let x_axis = category_axis(&input, &data);
-    let frm = frame(&input, &data, &v_axis, &x_axis);
-    let legend_box = legend_layout(&input, &data, &frm);
-    let plot = plot_area(&input, &data, &x_axis, &frm, &legend_box);
-    let accessible_summary = accessible_summary_of(&input, &data, &v_axis, &x_axis, &frm);
+    lower_input(&input, false).0
+}
+
+/// The stages in order: the drawing, and — only when `measured` — what they measured
+/// of its legibility (Phase 3124).
+fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<LayoutMeasures>) {
+    let title = input.title;
+    let data = series_data(input);
+    let v_axis = value_axis(input, &data);
+    let x_axis = category_axis(input, &data);
+    let frm = frame(input, &data, &v_axis, &x_axis);
+    let legend_box = legend_layout(input, &data, &frm);
+    let plot = plot_area(input, &data, &x_axis, &frm, &legend_box);
+    let accessible_summary = accessible_summary_of(input, &data, &v_axis, &x_axis, &frm);
+    let measure = |series_shapes: &[Shape], data_labels: usize, annotation_labels: usize| {
+        measured.then(|| {
+            layout_measures(
+                input,
+                &data,
+                &v_axis,
+                &x_axis,
+                &frm,
+                &legend_box,
+                &plot,
+                series_shapes,
+                data_labels,
+                annotation_labels,
+            )
+        })
+    };
     let mut shapes: Vec<Shape> = Vec::new();
     if data.is_pie {
-        pie_marks(&input, &data, &frm, &plot, &mut shapes);
+        pie_marks(input, &data, &frm, &plot, &mut shapes);
         // Painter's order on the polar arm since Phase 880: wedges, then the
         // shared legend, then the titles — the same slot the legend takes on
         // every cartesian arm.
-        legend_and_titles(&input, &frm, &legend_box, &plot, &mut shapes);
-        return drawing(title, shapes, accessible_summary);
+        legend_and_titles(input, &frm, &legend_box, &plot, &mut shapes);
+        return (
+            drawing(title, shapes, accessible_summary),
+            measure(&[], 0, 0),
+        );
     }
     let chrome = axis_chrome(
-        &input,
+        input,
         &data,
         &v_axis,
         &x_axis,
@@ -4669,10 +4704,12 @@ pub fn lower_chart_with(
         &plot,
         &mut shapes,
     );
-    series_marks(&input, &data, &v_axis, &x_axis, &frm, &plot, &mut shapes);
+    let marks_from = shapes.len();
+    series_marks(input, &data, &v_axis, &x_axis, &frm, &plot, &mut shapes);
+    let labels_from = shapes.len();
     let annotations = annotation_marks(&data, &v_axis, &x_axis, &frm, &plot, &chrome);
     data_labels(
-        &input,
+        input,
         &data,
         &v_axis,
         &x_axis,
@@ -4682,15 +4719,20 @@ pub fn lower_chart_with(
         &annotations,
         &mut shapes,
     );
+    let measures = measure(
+        &shapes[marks_from..labels_from],
+        shapes.len() - labels_from,
+        annotations.annotation_label_shapes.len(),
+    );
     annotation_lines(&data, &v_axis, &frm, &plot, &annotations, &mut shapes);
 
     // ── Legend (Phase 880) — the shared emitter, in the slot it always had ──
-    legend_and_titles(&input, &frm, &legend_box, &plot, &mut shapes);
+    legend_and_titles(input, &frm, &legend_box, &plot, &mut shapes);
 
     // ── Annotation LABELS (Phase 1490 — §4l rung 4) — computed above, drawn LAST ──
     shapes.extend(annotations.annotation_label_shapes);
 
-    drawing(title, shapes, accessible_summary)
+    (drawing(title, shapes, accessible_summary), measures)
 }
 
 /// Project a resolved data row (`JVal::Obj`) into a [`LowerRow`]: the `x_field`
@@ -4788,7 +4830,12 @@ pub fn series_fields_of(
 
 /// The drawing a refused lowering produces: the canvas, no shapes, and the
 /// refusal as the accessible description — the reference host's refusal drawing.
-fn refusal_drawing(title: Option<&TextSource>, description: String) -> DrawingSpec {
+fn refusal_drawing(title: Option<&TextSource>, refusal: &ChartRefusal) -> DrawingSpec {
+    let ChartRefusal {
+        observed, limit, ..
+    } = refusal;
+    let description =
+        format!("Chart not rendered: {observed} series exceeds the limit of {limit}.");
     drawing(title, Vec::new(), Some(TextSource::Literal(description)))
 }
 
@@ -4840,39 +4887,521 @@ pub fn lower_read(
     reading: &ChartReading,
     style: &ChartLowerStyle,
 ) -> DrawingSpec {
-    let y_fields = &reading.y_fields;
-    if y_fields.len() > MAX_SERIES {
-        return refusal_drawing(
-            spec.title.as_ref(),
-            format!(
-                "Chart not rendered: {} series exceeds the limit of {MAX_SERIES}.",
-                y_fields.len()
-            ),
-        );
+    match refusal_of(reading) {
+        Some(refusal) => refusal_drawing(spec.title.as_ref(), &refusal),
+        None => lower_admitted(spec, reading, style, false).0,
     }
-    let lowered_rows = &reading.rows;
-    lower_chart_with(
-        spec.kind,
-        spec.stacked,
-        &spec.x_field,
-        y_fields,
-        spec.title.as_ref(),
-        // The author's axis names, subtitle, legend placement, data labels, x
-        // scale and annotations travel with the spec; each label crosses
-        // UNRESOLVED, and every fallback is the lowering's.
-        &ChartTitles {
-            x_title: spec.x_title.as_ref(),
-            y_title: spec.y_title.as_ref(),
-            subtitle: spec.subtitle.as_ref(),
-            legend_position: spec.legend_position,
-            data_labels: spec.data_labels,
-            x_scale: spec.x_scale,
-            annotations: spec.annotations.as_deref(),
-        },
-        spec.value_format.as_ref(),
+}
+
+/// The refusal of a chart plotting more series than [`MAX_SERIES`], or `None`.
+fn refusal_of(reading: &ChartReading) -> Option<ChartRefusal> {
+    let observed = reading.y_fields.len();
+    (observed > MAX_SERIES).then_some(ChartRefusal {
+        code: "too-many-series",
+        limit: MAX_SERIES,
+        observed,
+    })
+}
+
+/// A chart within the caps, lowered with its spec's own declarations.
+fn lower_admitted(
+    spec: &crate::wire::ChartSpec,
+    reading: &ChartReading,
+    style: &ChartLowerStyle,
+    measured: bool,
+) -> (DrawingSpec, Option<LayoutMeasures>) {
+    // The author's axis names, subtitle, legend placement, data labels, x
+    // scale and annotations travel with the spec; each label crosses
+    // UNRESOLVED, and every fallback is the lowering's.
+    let titles = ChartTitles {
+        x_title: spec.x_title.as_ref(),
+        y_title: spec.y_title.as_ref(),
+        subtitle: spec.subtitle.as_ref(),
+        legend_position: spec.legend_position,
+        data_labels: spec.data_labels,
+        x_scale: spec.x_scale,
+        annotations: spec.annotations.as_deref(),
+    };
+    let input = ChartInput {
+        kind: spec.kind,
+        stacked: spec.stacked,
+        x_field: &spec.x_field,
+        y_fields: &reading.y_fields,
+        title: spec.title.as_ref(),
+        titles: &titles,
+        value_format: spec.value_format.as_ref(),
         style,
-        lowered_rows,
+        rows: &reading.rows,
+    };
+    lower_input(&input, measured)
+}
+
+// ═══ The layout diagnostics (Phase 3124) ════════════════════════════════════
+//
+// WIRE_FORMAT §3.6.46: each metric's formula, unit and rounding, and each
+// threshold, reproduced from the reference host. The diagnostics OBSERVE: no mark
+// moves for them, and none is computed unless `try_lower_with_diagnostics` asks.
+// They are read from the records of the one pass that draws the chart, so the two
+// cannot disagree.
+//
+// THEY DESCRIBE THE DRAWING THE CHART DECLARES. This host does not yet lower a
+// heatmap, a horizontal bar or a facet grid, nor read the fields the data table
+// below declines for the same reason; it draws such a chart without them. The
+// measures of that drawing would be read as the chart's, so none are given: the
+// answer is `NotLowered`.
+
+/// The share of the canvas below which a plot is reported as starved.
+const MINIMUM_PLOT_AREA_FRACTION: f64 = 0.2;
+
+/// The degree of overplotting above which a scatter's marks are reported.
+const MAXIMUM_OVERPLOT_RATIO: f64 = 0.25;
+
+/// One breached threshold of a chart's layout: what a caller repairs from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartLayoutFinding {
+    /// The stable code naming what was breached, e.g. `x-labels-vertical`.
+    pub code: &'static str,
+    /// The threshold breached.
+    pub threshold: f64,
+    /// The value that breached it.
+    pub value: f64,
+}
+
+/// What a chart's lowering measured of its own legibility.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartLayoutDiagnostics {
+    /// Every breached threshold, in a fixed order; empty for a clean chart.
+    pub findings: Vec<ChartLayoutFinding>,
+    /// Legend entries below the canvas's bottom edge, where they are clipped.
+    pub hidden_legend_entries: usize,
+    /// Whether a declared top or bottom legend did not fit its band and is drawn
+    /// as the right-hand column instead.
+    pub legend_band_overflowed: bool,
+    /// Where the legend is drawn; `None` when there is none.
+    pub legend_placement: ChartLegendPosition,
+    /// The share of a scatter's marks drawn in a square another mark already holds.
+    pub overplot_ratio: f64,
+    /// The plot rectangle's share of the canvas.
+    pub plot_area_fraction: f64,
+    /// Declared annotation labels that did not fit and are not drawn.
+    pub suppressed_annotation_labels: usize,
+    /// Declared data labels that did not fit and are not drawn.
+    pub suppressed_data_labels: usize,
+    /// Category labels drawn cut short.
+    pub truncated_category_labels: usize,
+    /// Legend labels drawn cut short.
+    pub truncated_legend_labels: usize,
+    /// Value and date tick labels drawn cut short.
+    pub truncated_tick_labels: usize,
+    /// The x labels' turn from horizontal, in degrees.
+    pub x_label_degrees: f64,
+    /// How the x labels are set: `horizontal`, `tilted`, `vertical`, or `none`
+    /// when none is drawn.
+    pub x_label_rung: &'static str,
+    /// The data's x positions to one drawn label, rounded up.
+    pub x_label_stride: usize,
+}
+
+/// Why a lowering refused: the cap's stable code, the limit it breached and the
+/// magnitude observed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartRefusal {
+    /// The stable code of the cap breached: `too-many-series`.
+    pub code: &'static str,
+    /// The cap.
+    pub limit: usize,
+    /// What the chart held.
+    pub observed: usize,
+}
+
+/// What [`try_lower_with_diagnostics`] answers. Every arm carries the drawing
+/// [`lower_spec`] gives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartLowering {
+    /// The chart lowered, and what the lowering measured.
+    Lowered {
+        /// The drawing.
+        drawing: DrawingSpec,
+        /// Its diagnostics.
+        diagnostics: ChartLayoutDiagnostics,
+    },
+    /// A chart past a cost cap: it has no layout to measure.
+    Refused {
+        /// The refusal drawing.
+        drawing: DrawingSpec,
+        /// The cap it breached.
+        refusal: ChartRefusal,
+    },
+    /// A chart declaring something this host does not lower, drawn without it: a
+    /// heatmap, a horizontal bar, a facet grid, or a field the lowering does not
+    /// read. It carries no diagnostics.
+    NotLowered {
+        /// The drawing.
+        drawing: DrawingSpec,
+    },
+}
+
+/// A record of this section as canonical JSON.
+fn canonical_record(members: Vec<(&str, crate::canonical::JVal)>) -> crate::canonical::JVal {
+    crate::canonical::JVal::Obj(
+        members
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
     )
+}
+
+impl ChartLayoutDiagnostics {
+    /// The diagnostics as canonical JSON, identical on every host.
+    pub fn to_json(&self) -> String {
+        use crate::canonical::JVal;
+        let count = |n: usize| JVal::Num(n as f64);
+        let word = |s: &str| JVal::Str(s.to_string());
+        let findings = self
+            .findings
+            .iter()
+            .map(|f| {
+                canonical_record(vec![
+                    ("code", word(f.code)),
+                    ("threshold", JVal::Num(f.threshold)),
+                    ("value", JVal::Num(f.value)),
+                ])
+            })
+            .collect();
+        crate::canonical::render_canonical(&canonical_record(vec![
+            ("findings", JVal::Arr(findings)),
+            ("hiddenLegendEntries", count(self.hidden_legend_entries)),
+            (
+                "legendBandOverflowed",
+                JVal::Bool(self.legend_band_overflowed),
+            ),
+            ("legendPlacement", word(self.legend_placement.as_str())),
+            ("overplotRatio", JVal::Num(self.overplot_ratio)),
+            ("plotAreaFraction", JVal::Num(self.plot_area_fraction)),
+            (
+                "suppressedAnnotationLabels",
+                count(self.suppressed_annotation_labels),
+            ),
+            ("suppressedDataLabels", count(self.suppressed_data_labels)),
+            (
+                "truncatedCategoryLabels",
+                count(self.truncated_category_labels),
+            ),
+            ("truncatedLegendLabels", count(self.truncated_legend_labels)),
+            ("truncatedTickLabels", count(self.truncated_tick_labels)),
+            ("xLabelDegrees", JVal::Num(self.x_label_degrees)),
+            ("xLabelRung", word(self.x_label_rung)),
+            ("xLabelStride", count(self.x_label_stride)),
+        ]))
+    }
+}
+
+impl ChartRefusal {
+    /// The refusal as canonical JSON, identical on every host.
+    pub fn to_json(&self) -> String {
+        use crate::canonical::JVal;
+        let refusal = canonical_record(vec![
+            ("code", JVal::Str(self.code.to_string())),
+            ("limit", JVal::Num(self.limit as f64)),
+            ("observed", JVal::Num(self.observed as f64)),
+        ]);
+        crate::canonical::render_canonical(&canonical_record(vec![("refusal", refusal)]))
+    }
+}
+
+/// [`lower_spec`], and what that lowering measured of its own legibility
+/// ([`ChartLowering`]): the same drawing from the same one pass.
+pub fn try_lower_with_diagnostics(
+    spec: &crate::wire::ChartSpec,
+    rows: &[crate::canonical::JVal],
+    style: &ChartLowerStyle,
+) -> ChartLowering {
+    let reading = read_chart(spec, rows);
+    if let Some(refusal) = refusal_of(&reading) {
+        return ChartLowering::Refused {
+            drawing: refusal_drawing(spec.title.as_ref(), &refusal),
+            refusal,
+        };
+    }
+    let lowers_all_of_it =
+        !declares_an_unread_field(spec, &reading.y_fields) && !declares_an_unread_layout(spec);
+    match lower_admitted(spec, &reading, style, lowers_all_of_it) {
+        (drawing, Some(measures)) => ChartLowering::Lowered {
+            drawing,
+            diagnostics: diagnostics_of(&measures),
+        },
+        (drawing, None) => ChartLowering::NotLowered { drawing },
+    }
+}
+
+/// Whether a chart declares, where it applies, a layout this host does not lower: a
+/// horizontal Bar over a category axis, or a facet grid (WIRE_FORMAT §3.6.43).
+fn declares_an_unread_layout(spec: &crate::wire::ChartSpec) -> bool {
+    let bar = matches!(spec.kind, ChartKind::Bar);
+    let horizontal = matches!(spec.orientation, crate::wire::Orientation::Horizontal);
+    let faceting_kind = bar
+        || matches!(
+            spec.kind,
+            ChartKind::Line | ChartKind::Area | ChartKind::Scatter
+        );
+    (bar && horizontal && spec.x_scale != Some(ChartXScale::Temporal))
+        || (faceting_kind && spec.facet_field.is_some())
+}
+
+/// What one lowering measured of its own picture, before any threshold.
+#[derive(Debug, Clone, Default)]
+struct LayoutMeasures {
+    /// The turn of the x labels, or `None` when none is drawn.
+    x_label_degrees: Option<f64>,
+    x_label_stride: usize,
+    truncated_category_labels: usize,
+    truncated_tick_labels: usize,
+    truncated_legend_labels: usize,
+    suppressed_data_labels: usize,
+    suppressed_annotation_labels: usize,
+    legend_placement: Option<ChartLegendPosition>,
+    legend_band_overflow: Option<(f64, f64)>,
+    hidden_legend_entries: usize,
+    /// The plot rectangle's area, in square canvas units.
+    plot_units: f64,
+    scatter_marks: usize,
+    scatter_cells: usize,
+}
+
+/// The data labels `Ends` declares: a value per bar, a total per stack, the last
+/// value of each line or area.
+fn declared_data_labels(input: &ChartInput<'_>, data: &SeriesData<'_>) -> usize {
+    if input.titles.data_labels != Some(ChartDataLabels::Ends) || data.m == 0 {
+        return 0;
+    }
+    match input.kind {
+        ChartKind::Bar if data.stacked => data.n,
+        ChartKind::Bar => data.n * data.m,
+        ChartKind::Line | ChartKind::Area if data.n > 0 => data.m,
+        _ => 0,
+    }
+}
+
+/// The annotation labels a chart declares: one per labelled annotation that
+/// resolves to a place on it.
+fn declared_annotation_labels(data: &SeriesData<'_>, x_axis: &CategoryAxis<'_>) -> usize {
+    let lines = data.reference_lines.iter().map(|(_, label)| label);
+    let value_bands = data.value_bands.iter().map(|(_, _, _, label)| label);
+    let markers = x_axis.event_markers.iter().map(|(_, label)| label);
+    let x_bands = x_axis.x_bands.iter().map(|(_, _, _, label)| label);
+    lines
+        .chain(value_bands)
+        .chain(markers)
+        .chain(x_bands)
+        .filter(|label| label.is_some())
+        .count()
+}
+
+/// The scatter marks and the squares they occupy: the canvas is divided into
+/// squares one point across, and each mark is counted in the square its centre is
+/// in, so the cost is one step a mark.
+fn scatter_occupancy(shapes: &[Shape]) -> (usize, usize) {
+    let side = 2.0 * SCATTER_POINT_RADIUS;
+    let squares: Vec<(i64, i64)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Circle { cx, cy, .. } => {
+                Some(((cx / side).floor() as i64, (cy / side).floor() as i64))
+            }
+            _ => None,
+        })
+        .collect();
+    let occupied: std::collections::HashSet<(i64, i64)> = squares.iter().copied().collect();
+    (squares.len(), occupied.len())
+}
+
+/// How many labels are drawn as something other than their text.
+fn truncated_count<A: AsRef<str>, D: AsRef<str>>(
+    authored: impl IntoIterator<Item = A>,
+    drawn: impl IntoIterator<Item = D>,
+) -> usize {
+    authored
+        .into_iter()
+        .zip(drawn)
+        .filter(|(a, d)| a.as_ref() != d.as_ref())
+        .count()
+}
+
+/// What the stages measured. Read only when the caller asked.
+#[allow(clippy::too_many_arguments)]
+fn layout_measures(
+    input: &ChartInput<'_>,
+    data: &SeriesData<'_>,
+    v_axis: &ValueAxis,
+    x_axis: &CategoryAxis<'_>,
+    frm: &Frame<'_>,
+    legend_box: &LegendLayout,
+    plot: &PlotArea,
+    series_shapes: &[Shape],
+    data_labels: usize,
+    annotation_labels: usize,
+) -> LayoutMeasures {
+    let hidden = (0..legend_box.legend_texts.len())
+        .filter(|&j| {
+            legend_box.legend_pos == ChartLegendPosition::Right
+                && plot.plot_y0 + LEGEND_ROW_PITCH_Y * j as f64 + LEGEND_SWATCH_SIZE > H
+        })
+        .count();
+    let shared = LayoutMeasures {
+        truncated_legend_labels: truncated_count(
+            legend_box.legend_entries.iter().map(|(_, t)| t),
+            &legend_box.legend_texts,
+        ),
+        suppressed_data_labels: declared_data_labels(input, data) - data_labels,
+        suppressed_annotation_labels: declared_annotation_labels(data, x_axis) - annotation_labels,
+        legend_placement: Some(legend_box.legend_pos),
+        legend_band_overflow: legend_box.band_overflow,
+        hidden_legend_entries: hidden,
+        plot_units: plot.plot_w.max(0.0) * plot.plot_h.max(0.0),
+        ..LayoutMeasures::default()
+    };
+    // Polar: no axis is drawn, and its categories are its legend's entries.
+    if data.is_pie {
+        return shared;
+    }
+    let value_tick_texts = || {
+        v_axis.ticks.iter().map(|&t| {
+            y_tick_text_with(input.value_format, &v_axis.y_display_unit, v_axis.y_step, t)
+        })
+    };
+    let value_ticks = truncated_count(
+        value_tick_texts(),
+        value_tick_texts().map(|t| truncate_to_width(frm.tick_size, frm.tick_text_budget, &t)),
+    );
+    if !x_axis.is_continuous_x {
+        return LayoutMeasures {
+            x_label_degrees: (data.n > 0).then_some(plot.tilt_degrees),
+            x_label_stride: data.n.min(1),
+            truncated_category_labels: truncated_count(&data.categories, &plot.x_label_texts),
+            truncated_tick_labels: value_ticks,
+            ..shared
+        };
+    }
+    let ticks = x_axis.x_ticks.len();
+    let positions: std::collections::HashSet<u64> = x_axis
+        .x_values
+        .iter()
+        .filter(|x| !x.is_nan())
+        // `+ 0.0` so that the two zeros are one position.
+        .map(|x| (x + 0.0).to_bits())
+        .collect();
+    let (scatter_marks, scatter_cells) = if matches!(input.kind, ChartKind::Scatter) {
+        scatter_occupancy(series_shapes)
+    } else {
+        (0, 0)
+    };
+    LayoutMeasures {
+        x_label_degrees: (ticks > 0).then_some(plot.tilt_degrees),
+        x_label_stride: match ticks {
+            0 => 0,
+            _ if x_axis.is_temporal => positions.len().div_ceil(ticks).max(1),
+            _ => 1,
+        },
+        truncated_tick_labels: value_ticks
+            + truncated_count(
+                x_axis
+                    .x_ticks
+                    .iter()
+                    .map(|&t| x_tick_text_with(x_axis.temporal_step, x_axis.x_step, t)),
+                &plot.x_label_texts,
+            ),
+        scatter_marks,
+        scatter_cells,
+        ..shared
+    }
+}
+
+/// Round to four decimals, half up: the rounding of the two ratios.
+fn r4(x: f64) -> f64 {
+    (x * 10000.0 + 0.5).floor() / 10000.0
+}
+
+/// The diagnostics of a chart measured on the shipped canvas.
+fn diagnostics_of(m: &LayoutMeasures) -> ChartLayoutDiagnostics {
+    let degrees = m.x_label_degrees.unwrap_or(0.0);
+    let plot_area_fraction = r4(m.plot_units / (W * H));
+    let overplot_ratio = if m.scatter_marks == 0 {
+        0.0
+    } else {
+        r4((m.scatter_marks - m.scatter_cells) as f64 / m.scatter_marks as f64)
+    };
+
+    let counted = |code, n: usize| (code, 0.0, n as f64);
+    let above = [
+        ("x-labels-vertical", LABEL_TILT_DEGREES, degrees),
+        counted("category-labels-truncated", m.truncated_category_labels),
+        counted("tick-labels-truncated", m.truncated_tick_labels),
+        counted("legend-labels-truncated", m.truncated_legend_labels),
+        counted("data-labels-suppressed", m.suppressed_data_labels),
+        counted(
+            "annotation-labels-suppressed",
+            m.suppressed_annotation_labels,
+        ),
+    ];
+    let finding = |(code, threshold, value)| ChartLayoutFinding {
+        code,
+        threshold,
+        value,
+    };
+    let mut findings: Vec<ChartLayoutFinding> = above
+        .into_iter()
+        .filter(|(_, threshold, value)| value > threshold)
+        .map(finding)
+        .collect();
+    if let Some((packed, available)) = m.legend_band_overflow {
+        findings.push(finding((
+            "legend-band-overflowed",
+            r2(available),
+            r2(packed),
+        )));
+    }
+    if m.hidden_legend_entries > 0 {
+        findings.push(finding(counted(
+            "legend-entries-hidden",
+            m.hidden_legend_entries,
+        )));
+    }
+    if plot_area_fraction < MINIMUM_PLOT_AREA_FRACTION {
+        findings.push(finding((
+            "plot-area-starved",
+            MINIMUM_PLOT_AREA_FRACTION,
+            plot_area_fraction,
+        )));
+    }
+    if overplot_ratio > MAXIMUM_OVERPLOT_RATIO {
+        findings.push(finding((
+            "scatter-overplotted",
+            MAXIMUM_OVERPLOT_RATIO,
+            overplot_ratio,
+        )));
+    }
+
+    ChartLayoutDiagnostics {
+        findings,
+        hidden_legend_entries: m.hidden_legend_entries,
+        legend_band_overflowed: m.legend_band_overflow.is_some(),
+        legend_placement: m.legend_placement.unwrap_or(ChartLegendPosition::None),
+        overplot_ratio,
+        plot_area_fraction,
+        suppressed_annotation_labels: m.suppressed_annotation_labels,
+        suppressed_data_labels: m.suppressed_data_labels,
+        truncated_category_labels: m.truncated_category_labels,
+        truncated_legend_labels: m.truncated_legend_labels,
+        truncated_tick_labels: m.truncated_tick_labels,
+        x_label_degrees: degrees,
+        x_label_rung: match m.x_label_degrees {
+            None => "none",
+            Some(d) if d <= 0.0 => "horizontal",
+            Some(d) if d < VERTICAL_TILT_DEGREES => "tilted",
+            Some(_) => "vertical",
+        },
+        x_label_stride: m.x_label_stride,
+    }
 }
 
 // ═══ The data-table alternative (Phase 2804) ════════════════════════════════

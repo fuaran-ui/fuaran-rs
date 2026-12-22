@@ -168,6 +168,12 @@ name = "fuaran-ui"
 # literals without `..Default::default()` no longer compile. Renderer
 # `style_class_name` emits `fuaran-appearance-*` / `fuaran-surface-*` before
 # `fuaran-dir-*`, and `css/fuaran.css` syncs to `fv1:44bd49838d075ac2`.
+# Phase 3124 rides it, ADDITIVE: a chart's lowering reports what its layout cost
+# the reader. New public items: `render::chart_lowering::{
+# try_lower_with_diagnostics, ChartLowering, ChartLayoutDiagnostics,
+# ChartLayoutFinding, ChartRefusal}` (WIRE_FORMAT 3.6.46). A heatmap, a
+# horizontal bar and a facet grid, which this host does not lower, answer
+# `NotLowered`. Every drawing renders as before. No signature moves.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
