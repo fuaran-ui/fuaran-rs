@@ -550,8 +550,9 @@ against the shared `wire-format-fixtures/chart-lowering/*` goldens by
 `tests/chart_lowering.rs` (every committed input/golden pair, discovered from
 the corpus), and the render-path lowering is pinned by `tests/render.rs`.
 Lowered arms: `Bar` (grouped + stacked), `Line`, `Area` (overlaid + stacked),
-`Scatter` (linear numeric x-scale, point marks), and `Pie` (polar,
-cubic-approximated wedges); every data-bearing shape carries a derivation-based
+`Scatter` (linear numeric x-scale, point marks), `Pie` (polar,
+cubic-approximated wedges), `Donut` (the same with a hole, and its total in it) and
+`Histogram` (rows already binned: a start, an end and a count); every data-bearing shape carries a derivation-based
 `markId` (emitted as `data-fuaran-mark` in the SVG) for object constancy.
 `Heatmap` yields an empty (but titled) drawing region, never a silent blank.
 
@@ -560,20 +561,33 @@ cubic-approximated wedges); every data-bearing shape carries a derivation-based
 axis has its own ticks and title on the left axis's gridlines, and `normalized`
 draws the left axis's stacks as shares, refusing one that holds a negative value
 (`negative-shares`). A bar, a point and a slice carry the id their `factField`
-column holds, emitted as `data-fuaran-fact`. A stated series reads a missing value
-as a gap; a `yFields` column still reads one as `0`. Not lowered here, and answered
+column holds, emitted as `data-fuaran-fact`. A missing value is a gap, in a `yFields`
+column as in a stated series, and a withheld one is not drawn. Not lowered here, and answered
 by `try_lower_with_diagnostics` as `NotLowered`: a series' `interval`, and with any
 series the facet grid, the horizontal bar, a declared order, withheld rows and the
 heatmap. `tests/chart_lowering.rs` lists the `chart-lowering/series/` cases these
 account for and fails when one of them starts to match.
 
+**Scales, times, curves and names at the ends** (`chart-lowering/forms/`, the same list of
+absences) are lowered on the same terms. `yScale` / `y2Scale` fit a line's or a scatter's
+axis to its data, or draw it on a logarithm or one linear near zero; a bar's or an area's
+axis always starts at zero, so the member is ignored there. `xScale: Instant` is a
+time axis in whole milliseconds of UTC, by integer arithmetic alone. `curve` joins a line
+or an area in steps or by a cubic that passes none of its points, `markers` puts a point on
+each value, and a value with no neighbour has one always. `legendPosition: EndsWithSeries`
+writes each name beside its line, and falls back to the legend, with a finding, where they
+do not all fit. A chart that cannot be drawn says why in its drawing as well as in its
+description: a value at or below zero on a logarithmic axis, a cell that is no timestamp,
+or a histogram's bins out of order, overlapping or of unequal width.
+
 **Data-addressed annotations** are lowered on the same terms. `ChartSpec.annotations`
 is an optional list over the closed `ChartAnnotation` enum — a horizontal
 `ReferenceLine` at a value, a vertical `EventMarker` at an x address (a category
 key or an ISO-8601 date), and a shaded `RangeBand` over a pair on either axis,
-where the pair's own enum case carries the axis. Modelling the three as native
+where the pair's own enum case carries the axis; a `ReferenceLineX` stands at a value of a
+`Scatter`'s or a `Histogram`'s numeric x. Modelling them as native
 `enum`s is what this host's language buys here: each lowering arm is an
-exhaustive `match`, so a fourth member is a build error at every site rather than
+exhaustive `match`, so a further member is a build error at every site rather than
 a silent omission at one.
 
 An annotation names a place in the *data's* coordinates and, optionally, a label;
@@ -585,7 +599,7 @@ lines and markers in front of the series, every label last, because in inline SV
 z-order *is* emission order; and a label is **fit-gated and suppressed, never
 clipped**, with the gate asked only of the `Literal` arm since the text behind a
 `Bound` or `I18n` arm is not known at lowering time. A suppressed label never
-suppresses its annotation. `Pie` is neutralised for all three members.
+suppresses its annotation. `Pie` and `Donut` have no axis, so none is drawn on them.
 
 **Every annotation is named in the accessible summary**, after the four data
 clauses and one clause per member — `1 reference line: 0`, `3 events: …`,

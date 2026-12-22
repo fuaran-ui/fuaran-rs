@@ -1350,13 +1350,15 @@ impl Walker {
 
         // FUARAN088 — pie needs exactly one series (the lowering refuses
         // multi-series geometry rather than truncating).
-        if matches!(s.kind, ChartKind::Pie) && s.y_fields.len() != 1 {
+        // Phase 3127 — so does a donut, which is the same chart.
+        if matches!(s.kind, ChartKind::Pie | ChartKind::Donut) && s.y_fields.len() != 1 {
+            let kind = s.kind.as_str().to_lowercase();
             self.push(
                 Severity::Error,
                 "FUARAN088",
                 id,
                 format!(
-                    "pie chart '{id}' declares {} series — the pie lowering refuses anything but exactly one (no silent truncation; Phase 638/640)",
+                    "{kind} chart '{id}' declares {} series — the {kind} lowering refuses anything but exactly one (no silent truncation; Phase 638/640)",
                     s.y_fields.len()
                 ),
             );
@@ -1366,7 +1368,11 @@ impl Walker {
         if s.stacked
             && matches!(
                 s.kind,
-                ChartKind::Line | ChartKind::Scatter | ChartKind::Pie
+                ChartKind::Line
+                    | ChartKind::Scatter
+                    | ChartKind::Pie
+                    | ChartKind::Donut
+                    | ChartKind::Histogram
             )
         {
             self.push(
@@ -1430,7 +1436,11 @@ impl Walker {
         // narrowing rather than a mismatch); anything else cannot parse as a date,
         // so every row's x would read as the epoch and the chart would draw every
         // point stacked on one date.
-        let temporal_x = matches!(s.x_scale, Some(ChartXScale::Temporal));
+        // Phase 3127 — an `Instant` axis asks the same of its column, and keeps the time.
+        let temporal_x = matches!(
+            s.x_scale,
+            Some(ChartXScale::Temporal | ChartXScale::Instant)
+        );
         let dated =
             |t: ColumnType| -> bool { t == ColumnType::Date || t.timestamp_digits().is_some() };
         let temporal_not_date = |v: &mut Self, field: &str, t: ColumnType| {
@@ -1456,7 +1466,12 @@ impl Walker {
                 // rule that governs it. Without the narrowing a correctly-authored
                 // time-series scatter would raise a mismatch about the very column
                 // it declared.
-                if matches!(s.kind, ChartKind::Scatter) && !numeric(t) && !temporal_x {
+                // A histogram's x is a number whatever it declares: where each bin starts.
+                let numeric_x = match s.kind {
+                    ChartKind::Scatter => !temporal_x,
+                    kind => kind == ChartKind::Histogram,
+                };
+                if numeric_x && !numeric(t) {
                     mismatch(self, &s.x_field, t);
                 }
             }
@@ -1465,8 +1480,11 @@ impl Walker {
         // is the numeric value field: ground both (FUARAN086), exempting yFields[0]
         // from FUARAN087's numeric requirement.
         // Phase 3126 — a stated series names a value column the same way.
+        // Phase 3127 — so does the column a histogram's bins end at.
         let stated = s.series.iter().flatten().map(|series| &series.field);
-        for (i, yf) in s.y_fields.iter().chain(stated).enumerate() {
+        let bin_end = s.bin_end_field.iter();
+        let bin_end = bin_end.filter(|_| s.kind == ChartKind::Histogram);
+        for (i, yf) in s.y_fields.iter().chain(stated).chain(bin_end).enumerate() {
             match col_type(yf) {
                 None => ungrounded(self, yf),
                 Some(t) => {

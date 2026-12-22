@@ -56,10 +56,11 @@
 
 use crate::canonical::format_number;
 use crate::wire::{
-    Binding, ChartAnnotation, ChartAnnotationRange, ChartAnnotationX, ChartDataLabels, ChartKind,
-    ChartLegendPosition, ChartSeriesAxis, ChartSeriesKind, ChartSeriesRole, ChartSeriesSpec,
-    ChartXScale, CurveCommand, DrawPoint, DrawStyle, DrawingSpec, Emphasis, Format, Shape,
-    StaticValue, TextAnchor, TextSource, ViewBox,
+    Binding, ChartAnnotation, ChartAnnotationRange, ChartAnnotationX, ChartDataLabels,
+    ChartInterval, ChartKind, ChartLegendPosition, ChartSeriesAxis, ChartSeriesKind,
+    ChartSeriesRole, ChartSeriesSpec, ChartXScale, ChartYScale, CurveCommand, CurveMethod,
+    DrawPoint, DrawStyle, DrawingSpec, Emphasis, Format, Shape, StaticValue, TextAnchor,
+    TextSource, ViewBox,
 };
 
 // ─── Layout constants (the fixed canonical drawing space) ────────────────────
@@ -314,6 +315,20 @@ const COMPARISON_OPACITY: f64 = 0.5;
 
 /// The chart's own font stack — carried in the wire, so a lowered chart is
 /// self-contained + legible on every host without host CSS.
+const TITLE_BASELINE_Y: f64 = 22.0;
+const TITLE_FONT_SIZE: f64 = 18.0;
+/// Phase 3127 — a `Donut`'s hole as a share of its radius, where none is stated.
+const DONUT_INNER_RATIO: f64 = 0.6;
+/// The total in a `Donut`'s hole; its label is at [`TICK_FONT_SIZE`].
+const CENTRE_VALUE_FONT_SIZE: f64 = 24.0;
+/// Enough to part two bars of a histogram, too little to read as a gap in the scale.
+const HISTOGRAM_BAR_GAP: f64 = 1.0;
+/// The line joining a series' name to a last point it was moved away from.
+const SERIES_END_LEADER_OPACITY: f64 = 0.6;
+/// Between a bin's start and its end.
+const INTERVAL_DASH: &str = " – ";
+/// What stands in the hole of a `Donut` one of whose slices is withheld.
+const WITHHELD_WORD: &str = "withheld";
 const CHART_FONT: &str = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 // ─── Deterministic numeric helpers ───────────────────────────────────────────
@@ -479,12 +494,79 @@ fn reference_max(values: &[f64]) -> Option<f64> {
     Some(acc)
 }
 
+/// `10^k`, by multiplication alone, so every host gets the same bits (Phase 3127): exact
+/// going up to `10^22`, and correctly rounded going down.
+fn pow10(k: i32) -> f64 {
+    let p = (0..k.unsigned_abs()).fold(1.0, |p, _| p * 10.0);
+    if k < 0 { 1.0 / p } else { p }
+}
+
+/// The greatest whole `k` with `10^k <= x`, for a finite `x` above zero.
+fn decade_of(x: f64) -> i32 {
+    let (mut k, mut p) = (0, 1.0f64);
+    if x >= 1.0 {
+        while p * 10.0 <= x && k < 400 {
+            p *= 10.0;
+            k += 1;
+        }
+    } else {
+        while 1.0 / p > x && k > -400 {
+            p *= 10.0;
+            k -= 1;
+        }
+    }
+    k
+}
+
+/// `log10 x` for a finite `x` above zero: the decade, and the logarithm of what is left of
+/// it by the area-tangent series, whose eighteenth term is below a double's last bit once
+/// the mantissa is under two. A library `log10` differs in its last bit between hosts.
+fn log10(x: f64) -> f64 {
+    const LN_2: f64 = std::f64::consts::LN_2;
+    const LN_10: f64 = std::f64::consts::LN_10;
+    if x.is_nan() || x <= 0.0 {
+        return -400.0;
+    }
+    let decade = decade_of(x);
+    let mut m = x / pow10(decade);
+    let mut halvings = 0;
+    while m >= 2.0 && halvings < 4 {
+        m /= 2.0;
+        halvings += 1;
+    }
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let sum = (0..=18)
+        .rev()
+        .fold(0.0, |acc, k| acc * t2 + 1.0 / f64::from(2 * k + 1));
+    f64::from(decade) + (f64::from(halvings) * LN_2 + 2.0 * t * sum) / LN_10
+}
+
+/// `text` in lines no wider than `max_width`, broken at its spaces; a word wider than a
+/// line is cut to it.
+fn wrap_to_width(font_size: f64, max_width: f64, text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        match lines.last_mut() {
+            Some(line) if text_width(font_size, &format!("{line} {word}")) <= max_width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+        .iter()
+        .map(|line| truncate_to_width(font_size, max_width, line))
+        .collect()
+}
+
 fn nice_num(x: f64, round_it: bool) -> f64 {
     if x <= 0.0 {
         return 0.0;
     }
-    let exp = x.log10().floor();
-    let f = x / 10f64.powf(exp);
+    let magnitude = pow10(decade_of(x));
+    let f = x / magnitude;
     let nf = if round_it {
         if f < 1.5 {
             1.0
@@ -504,7 +586,7 @@ fn nice_num(x: f64, round_it: bool) -> f64 {
     } else {
         10.0
     };
-    nf * 10f64.powf(exp)
+    nf * magnitude
 }
 
 /// The value axis's target tick count — `nice_domain`'s target, and the base the
@@ -522,7 +604,10 @@ fn nice_domain(lo: f64, hi: f64) -> (f64, f64, f64, Vec<f64>) {
     let nice_hi = (hi / step).ceil() * step;
     // Enumerate ticks by integer count (float accumulation would drift).
     let count = ((nice_hi - nice_lo) / step).round() as i64;
-    let ticks = (0..=count).map(|i| r2(nice_lo + i as f64 * step)).collect();
+    // Phase 3127 — a tick is a whole number of steps, never rounded: two decimals moved a
+    // tick stepped finer than a hundredth.
+    let first = (nice_lo / step).round() as i64;
+    let ticks = (0..=count).map(|i| (first + i) as f64 * step).collect();
     (nice_lo, nice_hi, step, ticks)
 }
 
@@ -619,11 +704,27 @@ struct TemporalStep {
     count: i64,
 }
 
+/// Phase 3127 — how far apart an instant axis's ticks stand: a step of the clock in
+/// milliseconds, or one of the calendar's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstantStep {
+    Clock(i64),
+    Calendar(TemporalStep),
+}
+
+/// The step a time axis is ticked at: in days on a `Temporal` one, in milliseconds on an
+/// `Instant` one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeStep {
+    Days(TemporalStep),
+    Instants(InstantStep),
+}
+
 /// The calendar the temporal x-axis runs on, and the tick rule over it. Pure
 /// integer arithmetic over days since 1970-01-01 (proleptic Gregorian): no host
 /// date type, no locale, no time zone, no time-of-day.
 mod temporal {
-    use super::{MONTH_NAMES, TemporalStep, TemporalUnit};
+    use super::{InstantStep, MONTH_NAMES, TemporalStep, TemporalUnit};
 
     /// Gregorian leap year (proleptic — the rule applies to every year the parser
     /// admits, with no historical exception).
@@ -713,15 +814,6 @@ mod temporal {
             }
             _ => None,
         }
-    }
-
-    /// The day number a row's x cell carries, with an UNPARSEABLE cell reading as
-    /// the epoch. That mirrors `numeric_of`'s posture for a non-numeric value-axis
-    /// cell — the lowering stays total and the grounding rule (FUARAN097) is what
-    /// makes a non-date column loud, upstream, before any picture is drawn.
-    /// Silence here is not the design; refusing here would be.
-    pub fn day_of(text: &str) -> i64 {
-        try_parse_day(text).unwrap_or(0)
     }
 
     /// The step's NOMINAL length in days (rule 4) — a mean Gregorian month and
@@ -899,9 +991,227 @@ mod temporal {
         }
     }
 
+    // ── Instants (Phase 3127, D91): milliseconds since 1970-01-01 UTC ─────────────
+
+    const DAY_MS: i64 = 86_400_000;
+    const HOUR_MS: i64 = 3_600_000;
+    const MINUTE_MS: i64 = 60_000;
+
+    /// The instant a timestamp names. `YYYY-MM-DD`, or that and `THH:MM`, with seconds, a
+    /// fraction of a second (cut to the millisecond) and an offset (`Z`, `±HH:MM`) each
+    /// optional. An offset is converted; without one the time is read as UTC, and a bare
+    /// date is that day's midnight. `None` for everything else: no locale spelling, no
+    /// `24:00`, no sixty-first second.
+    pub fn try_parse_instant(text: &str) -> Option<i64> {
+        let day = try_parse_day(text)? * DAY_MS;
+        let Some(time) = text.get(11..) else {
+            return (text.len() == 10).then_some(day);
+        };
+        // `HH:MM` at the head of `s`, as minutes, and what follows it.
+        let clock = |s: &str| -> Option<(i64, usize)> {
+            let b = s.as_bytes().get(..5)?;
+            let two = |a: u8, b: u8| {
+                (a.is_ascii_digit() && b.is_ascii_digit())
+                    .then(|| i64::from(a - b'0') * 10 + i64::from(b - b'0'))
+            };
+            let (h, m) = (two(b[0], b[1])?, two(b[3], b[4])?);
+            (b[2] == b':' && h < 24 && m < 60).then_some((h * 60 + m, 5))
+        };
+        let (minutes, mut at) = clock(time)?;
+        let bytes = time.as_bytes();
+        let mut ms = minutes * MINUTE_MS;
+        if bytes.get(at) == Some(&b':') {
+            let two = bytes.get(at + 1..at + 3)?;
+            if !two.iter().all(u8::is_ascii_digit) || two[0] > b'5' {
+                return None;
+            }
+            ms += (i64::from(two[0] - b'0') * 10 + i64::from(two[1] - b'0')) * 1000;
+            at += 3;
+            if bytes.get(at) == Some(&b'.') {
+                let digits = bytes[at + 1..].iter().take_while(|c| c.is_ascii_digit());
+                let digits: Vec<i64> = digits.map(|c| i64::from(c - b'0')).collect();
+                if digits.is_empty() {
+                    return None;
+                }
+                let place = |k: usize| digits.get(k).copied().unwrap_or(0);
+                ms += place(0) * 100 + place(1) * 10 + place(2);
+                at += 1 + digits.len();
+            }
+        }
+        let offset = match bytes.get(at) {
+            None => return Some(day + ms),
+            Some(b'Z') => (0, 0),
+            Some(b'+') => clock(time.get(at + 1..)?)?,
+            Some(b'-') => clock(time.get(at + 1..)?).map(|(m, n)| (-m, n))?,
+            Some(_) => return None,
+        };
+        (time.len() == at + 1 + offset.1).then_some(day + ms - offset.0 * MINUTE_MS)
+    }
+
+    /// The clock steps, before the calendar's own ladder.
+    const CLOCK_LADDER: [i64; 26] = [
+        1,
+        2,
+        5,
+        10,
+        20,
+        50,
+        100,
+        200,
+        500,
+        1000,
+        2000,
+        5000,
+        10_000,
+        15_000,
+        30_000,
+        MINUTE_MS,
+        2 * MINUTE_MS,
+        5 * MINUTE_MS,
+        10 * MINUTE_MS,
+        15 * MINUTE_MS,
+        30 * MINUTE_MS,
+        HOUR_MS,
+        2 * HOUR_MS,
+        3 * HOUR_MS,
+        6 * HOUR_MS,
+        12 * HOUR_MS,
+    ];
+
+    const fn ceil_div(v: i64, by: i64) -> i64 {
+        -((-v).div_euclid(by))
+    }
+
+    /// The whole UTC days whose midnights lie inside `[lo, hi]`.
+    const fn midnights(lo: i64, hi: i64) -> (i64, i64) {
+        (ceil_div(lo, DAY_MS), hi.div_euclid(DAY_MS))
+    }
+
+    fn instant_tick_count(step: InstantStep, lo: i64, hi: i64) -> i64 {
+        match step {
+            InstantStep::Clock(ms) => hi.div_euclid(ms) - ceil_div(lo, ms) + 1,
+            InstantStep::Calendar(step) => {
+                let (first, last) = midnights(lo, hi);
+                tick_count(step, first, last)
+            }
+        }
+    }
+
+    /// The instants the axis is ticked at, all inside `[lo, hi]`.
+    pub fn instant_ticks(step: InstantStep, lo: i64, hi: i64) -> Vec<i64> {
+        match step {
+            InstantStep::Clock(ms) => (ceil_div(lo, ms)..=hi.div_euclid(ms))
+                .map(|k| k * ms)
+                .collect(),
+            InstantStep::Calendar(step) => {
+                let (first, last) = midnights(lo, hi);
+                let days = ticks(step, first, last);
+                days.into_iter().map(|day| day * DAY_MS).collect()
+            }
+        }
+    }
+
+    /// The finest step that ticks the domain at most `max_ticks` times.
+    pub fn choose_instant_step(max_ticks: i64, lo: i64, hi: i64) -> InstantStep {
+        CLOCK_LADDER
+            .into_iter()
+            .map(InstantStep::Clock)
+            .chain(LADDER.into_iter().map(InstantStep::Calendar))
+            .find(|step| instant_tick_count(*step, lo, hi) <= max_ticks)
+            .unwrap_or(InstantStep::Calendar(LADDER[LADDER.len() - 1]))
+    }
+
+    /// The axis's domain: exactly the instants it holds. One instant is given the hour
+    /// after it, so that it has a scale to stand on.
+    pub fn instant_domain(instants: &[i64]) -> (i64, i64) {
+        let lo = instants.iter().copied().min().unwrap_or(0);
+        let hi = instants.iter().copied().max().unwrap_or(0);
+        (lo, if hi == lo { lo + HOUR_MS } else { hi })
+    }
+
+    /// The time of day under a step of `step_ms`: hours and minutes, and seconds and
+    /// milliseconds only where the ticks stand that close.
+    pub fn time_text(step_ms: i64, at: i64) -> String {
+        let in_day = at.rem_euclid(DAY_MS);
+        let (h, m) = (in_day / HOUR_MS, in_day / MINUTE_MS % 60);
+        let (sec, ms) = (in_day / 1000 % 60, in_day % 1000);
+        if step_ms < 1000 {
+            format!("{h:02}:{m:02}:{sec:02}.{ms:03}")
+        } else if step_ms < MINUTE_MS {
+            format!("{h:02}:{m:02}:{sec:02}")
+        } else {
+            format!("{h:02}:{m:02}")
+        }
+    }
+
+    /// The day an instant falls on, as a daily tick writes it.
+    pub fn day_text(at: i64) -> String {
+        label(rung(TemporalUnit::Days, 1), at.div_euclid(DAY_MS))
+    }
+
+    /// An instant written alone, to the precision the axis is ticked at.
+    pub fn instant_label(step: InstantStep, at: i64) -> String {
+        match step {
+            InstantStep::Clock(ms) => format!("{} {}", day_text(at), time_text(ms, at)),
+            InstantStep::Calendar(step) => label(step, at.div_euclid(DAY_MS)),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
-        use super::{civil_from_days, days_from_civil, try_parse_day};
+        use super::{
+            DAY_MS, HOUR_MS, InstantStep, MINUTE_MS, choose_instant_step, civil_from_days,
+            days_from_civil, instant_label, instant_ticks, try_parse_day, try_parse_instant,
+        };
+
+        /// Phase 3127 — a timestamp is whole milliseconds of UTC, on either side of 1970, a
+        /// leap day and a year's end, whatever offset it was written with.
+        #[test]
+        fn an_instant_is_whole_milliseconds_of_utc() {
+            let at = |text: &str| try_parse_instant(text);
+            let leap = days_from_civil(2024, 2, 29) * DAY_MS;
+            for (text, want) in [
+                ("1970-01-01", 0),
+                ("1970-01-01T00:00:00.001Z", 1),
+                ("1969-12-31T23:59:59.999Z", -1),
+                ("2024-02-29T09:30Z", leap + 9 * HOUR_MS + 30 * MINUTE_MS),
+                ("2024-02-29T00:00:00.1234567Z", leap + 123),
+                ("2024-02-29T00:30+01:00", leap - 30 * MINUTE_MS),
+                (
+                    "2023-12-31T23:30-05:30",
+                    days_from_civil(2024, 1, 1) * DAY_MS + 5 * HOUR_MS,
+                ),
+            ] {
+                assert_eq!(at(text), Some(want), "{text}");
+            }
+            for text in [
+                "",
+                "2023-02-29T00:00Z",
+                "2024-02-29T",
+                "2024-02-29 09:30",
+                "2024-02-29T24:00Z",
+                "2024-02-29T09:60",
+                "2024-02-29T09:30:60Z",
+                "2024-02-29T09:30:00.Z",
+                "2024-02-29T09:30+0100",
+                "2024-02-29T09:30Zjunk",
+                "2024-02-29T09:3é",
+                "2024-02-29T09:30:é",
+            ] {
+                assert_eq!(at(text), None, "{text}");
+            }
+        }
+
+        #[test]
+        fn ticks_before_1970_stand_on_whole_steps() {
+            let hi = -DAY_MS;
+            let lo = hi - 6 * HOUR_MS;
+            let step = choose_instant_step(6, lo, hi);
+            assert_eq!(step, InstantStep::Clock(2 * HOUR_MS));
+            let ticks = instant_ticks(step, lo + 1, hi);
+            assert_eq!(ticks, [hi - 4 * HOUR_MS, hi - 2 * HOUR_MS, hi]);
+            assert_eq!(instant_label(step, ticks[0]), "30 Dec 69 20:00");
+        }
 
         /// The two conversions are exact inverses across four centuries. Sampled
         /// (every 7th day) rather than exhaustive, so the test stays fast while
@@ -1201,6 +1511,60 @@ fn format_value(
         }
         _ => body,
     }
+}
+
+/// A value's exact readout: unscaled, at its own precision, as a tip and a table give it.
+fn exact_value_text(fmt: Option<&Format>, v: f64) -> String {
+    format_value(fmt, 1.0, false, v, v)
+}
+
+/// A number on a logarithmic axis (Phase 3127, D91), where one step's precision fits no two
+/// ticks: three significant figures and no trailing zeros, with the decimals the chart's
+/// format declares as the fewest. `lettered` gives each value of a thousand or more its own
+/// letter, for an axis tall enough to need them. A value under a millionth is written with
+/// its exponent.
+fn decade_tick_text(fmt: Option<&Format>, lettered: bool, v: f64) -> String {
+    let pct = format_value_scale(fmt);
+    let scaled = (v * pct).abs();
+    if scaled == 0.0 {
+        return format_value(fmt, 1.0, false, 1.0, v);
+    }
+    let decade = decade_of(scaled);
+    let percent = matches!(fmt, Some(Format::Percent { .. }));
+    if decade < -6 {
+        let sign = if v < 0.0 { "-" } else { "" };
+        let symbol = format_unit_symbol(fmt);
+        let mantissa = format_num(r2(scaled / pow10(decade)));
+        let suffix = if percent { "%" } else { "" };
+        return format!("{sign}{symbol}{mantissa}e{decade}{suffix}");
+    }
+    let exponent = if !percent && lettered && decade >= 3 {
+        (decade / 3 * 3).min(15)
+    } else {
+        0
+    };
+    let divisor = pow10(exponent);
+    let places = (2 - (decade - exponent)).max(0);
+    let unit = pow10(places);
+    let rounded = (scaled / divisor * unit + 0.5).floor() / unit;
+    let fewest = |d: i64| Some(d.max(i64::from(places.min(dps_of_step(rounded)))));
+    let floored = match fmt {
+        Some(Format::Number { decimals: Some(d) }) => Some(Format::Number {
+            decimals: fewest(*d),
+        }),
+        Some(Format::Percent { decimals: Some(d) }) => Some(Format::Percent {
+            decimals: fewest(*d),
+        }),
+        _ => None,
+    };
+    let number = format_value(
+        floored.as_ref().or(fmt),
+        divisor,
+        false,
+        rounded * divisor / pct,
+        v,
+    );
+    format!("{number}{}", unit_compact(exponent))
 }
 
 // ─── Display units (Phase 876) ───────────────────────────────────────────────
@@ -1685,6 +2049,7 @@ fn summary_kind_words(kind: ChartKind, normalized: bool, plotted: &[PlottedSerie
         })
         .collect();
     match marks.split_last() {
+        None if kind == ChartKind::Histogram => "Histogram".to_string(),
         None => format!("{} chart", kind.as_str()),
         Some((last, [])) => format!("{} chart", capitalise(last)),
         Some((last, rest)) => format!("Combined {} and {last} chart", rest.join(", ")),
@@ -1715,8 +2080,8 @@ struct PlottedSeries {
     role: ChartSeriesRole,
     stacked: bool,
     stack_group: Option<String>,
-    /// Whether it states an interval, which this lowering does not draw.
-    unread_interval: bool,
+    /// The interval it states, which this lowering does not draw.
+    interval: Option<ChartInterval>,
     fact_field: Option<String>,
 }
 
@@ -1813,7 +2178,7 @@ fn plotted_series(
 ) -> Vec<PlottedSeries> {
     let plotted = |s: ChartSeriesSpec| {
         let mark = s.kind.unwrap_or(match kind {
-            ChartKind::Bar => ChartSeriesKind::Bar,
+            ChartKind::Bar | ChartKind::Histogram => ChartSeriesKind::Bar,
             ChartKind::Area => ChartSeriesKind::Area,
             _ => ChartSeriesKind::Line,
         });
@@ -1852,7 +2217,7 @@ fn plotted_series(
             stack_group: s.stack_group,
             // A stacked mark ends at a running sum, so an interval of the series' own
             // value would be drawn away from it: no host draws one.
-            unread_interval: s.interval.is_some() && !stacked,
+            interval: s.interval.filter(|_| !stacked),
             fact_field: s.fact_field.or_else(|| fact_field.cloned()),
         }
     };
@@ -1867,6 +2232,108 @@ fn normalized_applies(spec: &crate::wire::ChartSpec, plotted: &[PlottedSeries]) 
         && draws_series(spec.kind)
         && !plotted.is_empty()
         && plotted.iter().all(|s| s.stacked != s.secondary)
+}
+
+/// Phase 3127 (D91) — the members a chart's marks are drawn by, each kept only where it is
+/// drawn and otherwise as if it had not been stated: a scale nothing on the axis can be read
+/// on (FUARAN212), a curve, markers or names at the ends where no mark is a line, and a hole
+/// or a centre that is not one (FUARAN214).
+#[derive(Debug, Clone, Default)]
+struct ChartForm {
+    y_scale: Option<ChartYScale>,
+    y2_scale: Option<ChartYScale>,
+    curve: Option<CurveMethod>,
+    markers: bool,
+    x_scale: Option<ChartXScale>,
+    legend_position: Option<ChartLegendPosition>,
+    inner_radius: Option<f64>,
+    centre_label: Option<TextSource>,
+    /// Each of a histogram's bins, from its start to its end, and how a reader is told it.
+    bins: Vec<Span>,
+    bin_names: Vec<String>,
+    /// Whether a row is withheld, so that no total may be said.
+    withholds: bool,
+}
+
+/// Whether a chart draws its x column on a continuous run of dates or of instants: a slice
+/// has no axis, and a bin has its own.
+fn draws_time_axis(kind: ChartKind, x_scale: Option<ChartXScale>) -> bool {
+    is_time_scale(x_scale)
+        && !matches!(
+            kind,
+            ChartKind::Pie | ChartKind::Donut | ChartKind::Histogram
+        )
+}
+
+const fn is_time_scale(x_scale: Option<ChartXScale>) -> bool {
+    matches!(x_scale, Some(ChartXScale::Temporal | ChartXScale::Instant))
+}
+
+/// Whether EVERY mark of a chart is a line or an area, so that each series has a last point
+/// for its name to stand beside.
+fn only_lines(kind: ChartKind, plotted: &[PlottedSeries]) -> bool {
+    draws_series(kind)
+        && !plotted.is_empty()
+        && plotted.iter().all(|s| s.kind != ChartSeriesKind::Bar)
+}
+
+/// The scale an axis is drawn on, or `None` for one that starts at zero: every axis with a
+/// bar or an area on it, whose length or height IS its value, or with shares of a total.
+fn applied_scale(
+    kind: ChartKind,
+    plotted: &[PlottedSeries],
+    normalized: bool,
+    scale: Option<&ChartYScale>,
+    secondary: bool,
+) -> Option<ChartYScale> {
+    let mut on_axis = plotted.iter().filter(|s| s.secondary == secondary);
+    let zero_based = match kind {
+        ChartKind::Scatter => false,
+        ChartKind::Bar | ChartKind::Area if plotted.is_empty() => true,
+        _ if draws_series(kind) => {
+            (normalized && !secondary) || on_axis.any(|s| s.kind != ChartSeriesKind::Line)
+        }
+        _ => true,
+    };
+    scale
+        .filter(|scale| match scale {
+            ChartYScale::IncludeZero => false,
+            ChartYScale::SymLog { linear_threshold } => {
+                *linear_threshold > 0.0 && linear_threshold.is_finite()
+            }
+            ChartYScale::FitData | ChartYScale::Log10 => true,
+        })
+        .filter(|_| !zero_based)
+        .cloned()
+}
+
+fn chart_form(
+    spec: &crate::wire::ChartSpec,
+    plotted: &[PlottedSeries],
+    normalized: bool,
+) -> ChartForm {
+    let kind = spec.kind;
+    let scale = |scale: &Option<ChartYScale>, secondary| {
+        applied_scale(kind, plotted, normalized, scale.as_ref(), secondary)
+    };
+    let lines = draws_series(kind) && plotted.iter().any(|s| s.kind != ChartSeriesKind::Bar);
+    let ends = only_lines(kind, plotted) && spec.facet_field.is_none();
+    let donut = kind == ChartKind::Donut;
+    ChartForm {
+        y_scale: scale(&spec.y_scale, false),
+        y2_scale: scale(&spec.y2_scale, true),
+        curve: spec.curve.filter(|_| lines),
+        markers: spec.markers && lines,
+        x_scale: spec.x_scale.filter(|_| kind != ChartKind::Histogram),
+        legend_position: spec
+            .legend_position
+            .filter(|at| ends || *at != ChartLegendPosition::EndsWithSeries),
+        inner_radius: spec
+            .inner_radius
+            .filter(|hole| donut && *hole > 0.0 && *hole < 1.0),
+        centre_label: spec.centre_label.clone().filter(|_| donut),
+        ..ChartForm::default()
+    }
 }
 
 // ─── The staged lowering (Phase 2800) ────────────────────────────────────────
@@ -1896,6 +2363,7 @@ struct ChartInput<'a> {
     value_format: Option<&'a Format>,
     y2_format: Option<&'a Format>,
     style: &'a ChartLowerStyle,
+    form: &'a ChartForm,
     rows: &'a [LowerRow],
 }
 
@@ -1925,8 +2393,13 @@ struct SeriesData<'a> {
     /// Per series and row, the number the value is read out as: itself, or its share.
     shown: Vec<Vec<Option<f64>>>,
     is_pie: bool,
+    /// How a reader is told of each row: its category, or for a histogram where its bin
+    /// starts and ends.
+    names: Vec<&'a str>,
     declared: &'a [ChartAnnotation],
     reference_lines: Vec<(f64, Option<&'a TextSource>)>,
+    /// The same line standing at a numeric x.
+    reference_lines_x: Vec<(f64, Option<&'a TextSource>)>,
     range_bands_declared: Vec<(usize, &'a ChartAnnotationRange, Option<&'a TextSource>)>,
     value_bands: Vec<(usize, f64, f64, Option<&'a TextSource>)>,
     data_min: f64,
@@ -2013,10 +2486,14 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
     // Hoisted here (Phase 1490): the annotation slots below are neutralised on the
     // polar arm, so the answer is needed before the value domain rather than after
     // it.
-    let is_pie = matches!(kind, ChartKind::Pie);
+    let is_pie = matches!(kind, ChartKind::Pie | ChartKind::Donut);
+    let form = input.form;
     // Phase 3126 — an axis of shares runs from 0 to 1, so an address outside it names no
     // place on the chart and is dropped with the non-finite ones.
-    let addressable = |v: f64| v.is_finite() && (!normalized || (0.0..=1.0).contains(&v));
+    let logarithm = matches!(form.y_scale, Some(ChartYScale::Log10));
+    let addressable = |v: f64| {
+        v.is_finite() && (!normalized || (0.0..=1.0).contains(&v)) && !(logarithm && v <= 0.0)
+    };
     let declared: &[ChartAnnotation] = titles.annotations.unwrap_or(&[]);
     // ── Data-addressed annotations (Phase 1490 — §4l) ────────────────────────
     //
@@ -2086,40 +2563,59 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
         })
         .collect();
     // What the series of one axis are drawn across: both ends of every value.
-    let drawn_on = |secondary: bool| {
-        plotted
-            .iter()
-            .zip(&spans)
-            .filter(move |(s, _)| s.secondary == secondary)
-            .flat_map(|(_, spans)| spans.iter().flatten().flat_map(|&(a, b)| [a, b]))
-    };
-    let mut all_values: Vec<f64> = drawn_on(false).collect();
-    // §4l rule 3 — AN ADDRESS PARTICIPATES IN THE DOMAIN IT ADDRESSES, on the same
-    // terms the series data does, and BEFORE `nice_domain` runs. A threshold above
-    // every bar is still drawn, and the axis says so; clamping the line to the
-    // data's own domain would draw a line at a value that is not the value
-    // declared. A value band's BOTH ends join on exactly the same rule — clipping
-    // it at the data's own maximum would draw a band that ends where the author
-    // did not end it.
-    all_values.extend(reference_lines.iter().map(|(v, _)| *v));
-    for (_, lo, hi, _) in &value_bands {
-        all_values.push(*lo);
-        all_values.push(*hi);
-    }
-    let all_values = if all_values.is_empty() {
-        vec![0.0]
+    let reference_lines_x = if matches!(kind, ChartKind::Histogram)
+        || (matches!(kind, ChartKind::Scatter) && !is_time_scale(titles.x_scale))
+    {
+        let lines = declared.iter().filter_map(|a| match a {
+            ChartAnnotation::ReferenceLineX { value, label } if value.is_finite() => {
+                Some((*value, label.as_ref()))
+            }
+            _ => None,
+        });
+        lines.collect()
     } else {
-        all_values
+        Vec::new()
     };
-    // `all_values` is non-empty by the guard above, so the reference's own
-    // throw-on-empty case is unreachable and the fallbacks are never taken.
-    let data_min = reference_min(&all_values).unwrap_or(0.0);
-    let data_max = reference_max(&all_values).unwrap_or(0.0);
-    // The right axis spans its own series alone: an annotation addresses the left.
+    // What the series of one axis are drawn across: both ends of every value. On an axis
+    // that need not start at zero it is the values themselves (Phase 3127): the zero a line
+    // is measured from is not a value it is drawn at.
+    let drawn_on = |secondary: bool, scale: &Option<ChartYScale>| -> Vec<f64> {
+        let on_axis = plotted.iter().zip(shown.iter().zip(&spans));
+        let on_axis = on_axis.filter(|(s, _)| s.secondary == secondary);
+        on_axis
+            .flat_map(|(_, (values, spans))| -> Vec<f64> {
+                if scale.is_some() {
+                    values.iter().flatten().copied().collect()
+                } else {
+                    spans.iter().flatten().flat_map(|&(a, b)| [a, b]).collect()
+                }
+            })
+            .collect()
+    };
+    let mut all_values = drawn_on(false, &form.y_scale);
+    all_values.extend(reference_lines.iter().map(|(v, _)| *v));
+    all_values.extend(value_bands.iter().flat_map(|(_, lo, hi, _)| [*lo, *hi]));
+    // The extent of what an axis holds, and one it can still scale where it holds nothing.
+    let extent_or_empty = |scale: &Option<ChartYScale>, values: &[f64]| {
+        let empty = match scale {
+            Some(ChartYScale::Log10) => (1.0, 10.0),
+            Some(ChartYScale::FitData) => (0.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        reference_min(values)
+            .zip(reference_max(values))
+            .unwrap_or(empty)
+    };
+    let (data_min, data_max) = extent_or_empty(&form.y_scale, &all_values);
     let right_extent = plotted
         .iter()
         .any(|s| s.secondary)
-        .then(|| drawn_on(true).fold((0.0f64, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v))));
+        .then(|| extent_or_empty(&form.y2_scale, &drawn_on(true, &form.y2_scale)));
+    let names = if form.bin_names.len() == n {
+        form.bin_names.iter().map(String::as_str).collect()
+    } else {
+        categories.clone()
+    };
     SeriesData {
         categories,
         n,
@@ -2130,8 +2626,10 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
         spans,
         shown,
         is_pie,
+        names,
         declared,
         reference_lines,
+        reference_lines_x,
         range_bands_declared,
         value_bands,
         data_min,
@@ -2172,6 +2670,12 @@ struct ValueAxis {
     tip_format: Option<Format>,
     /// The right axis, where a series is read against one.
     right: Option<Box<ValueAxis>>,
+    /// Phase 3127 — how the axis places a value, and `None` for a linear one from zero.
+    scale: Option<ChartYScale>,
+    /// Whether the two axes put zero at one height, and so share a line at it.
+    shared_zero: bool,
+    /// Whether a logarithmic axis is tall enough to give each tick its own letter.
+    lettered: bool,
 }
 
 impl ValueAxis {
@@ -2186,6 +2690,9 @@ impl ValueAxis {
     /// A value as this axis writes it.
     fn tick_text(&self, v: f64) -> String {
         let unit = &self.y_display_unit;
+        if is_logarithmic(self.scale.as_ref()) {
+            return decade_tick_text(self.format.as_ref(), self.lettered, v);
+        }
         let number = format_value(
             self.format.as_ref(),
             unit.divisor,
@@ -2226,7 +2733,7 @@ impl ValueAxis {
         // `format_value` derives its decimals from the step when no explicit
         // precision is declared, so step = value gives the fewest decimals that
         // reproduce the value exactly.
-        let value = format_value(self.tip_format.as_ref(), 1.0, false, v, v);
+        let value = exact_value_text(self.tip_format.as_ref(), v);
         with_tip(
             format!("{series}{TIP_SEPARATOR}{category_key}{TIP_SEPARATOR}{value}"),
             style,
@@ -2236,6 +2743,113 @@ impl ValueAxis {
 
 /// A nice domain: its ends, its step and its ticks.
 type Domain = (f64, f64, f64, Vec<f64>);
+
+const fn is_logarithmic(scale: Option<&ChartYScale>) -> bool {
+    matches!(scale, Some(ChartYScale::Log10 | ChartYScale::SymLog { .. }))
+}
+
+/// Where a value stands on the scale, in units a length is a share of. A symmetric logarithm
+/// is linear up to its threshold and a decade a unit beyond it, so the two pieces meet.
+fn place_on(scale: Option<&ChartYScale>, v: f64) -> f64 {
+    match scale {
+        Some(ChartYScale::Log10) => log10(v),
+        Some(ChartYScale::SymLog { linear_threshold }) => {
+            let size = v.abs() / linear_threshold;
+            if size <= 1.0 {
+                v / linear_threshold
+            } else if v < 0.0 {
+                -1.0 - log10(size)
+            } else {
+                1.0 + log10(size)
+            }
+        }
+        _ => v,
+    }
+}
+
+/// How many decades apart the ticks stand, so an axis over many is not all ticks.
+fn decade_stride(decades: i32) -> i32 {
+    ((f64::from(decades) / (2.0 * TARGET_TICK_COUNT)).ceil() as i32).max(1)
+}
+
+/// How many strides of `stride` decades cover `decades`.
+const fn strides_over(decades: i32, stride: i32) -> i32 {
+    (decades + stride - 1).div_euclid(stride)
+}
+
+/// Whole powers of ten enclosing the data, and under two decades the 2s and 5s between them
+/// as well.
+fn decade_ticks(lo: f64, hi: f64) -> Vec<f64> {
+    let (first, last) = (decade_of(lo), decade_of(hi));
+    if hi < 100.0 * lo {
+        let steps: Vec<f64> = (first - 1..=last + 1)
+            .flat_map(|k| [1.0, 2.0, 5.0].map(|digit| digit * pow10(k)))
+            .collect();
+        let start = steps.iter().rposition(|t| *t <= lo).unwrap_or(0);
+        let end = steps.iter().position(|t| *t >= hi).unwrap_or(start);
+        let (start, end) = if start == end {
+            (start.saturating_sub(1), end + 1)
+        } else {
+            (start, end)
+        };
+        return steps[start..=end.min(steps.len() - 1)].to_vec();
+    }
+    let top = if pow10(last) >= hi { last } else { last + 1 };
+    let stride = decade_stride(top - first);
+    (0..=strides_over(top - first, stride))
+        .map(|i| pow10(first + i * stride))
+        .collect()
+}
+
+/// Zero, the threshold, and the threshold's own decades out to the data on each side the
+/// data reaches.
+fn sym_log_ticks(threshold: f64, lo: f64, hi: f64) -> Vec<f64> {
+    let reach = |size: f64| -> Option<i32> {
+        let within = |k: &i32| threshold * pow10(*k) >= size * (1.0 - 1e-12);
+        (size > 0.0).then(|| (0..400).find(within).unwrap_or(400))
+    };
+    let (down, up) = match (reach(-lo), reach(hi)) {
+        (None, None) => (None, Some(0)),
+        sides => sides,
+    };
+    let stride = decade_stride(down.unwrap_or(0) + up.unwrap_or(0));
+    let side = |decades: Option<i32>| -> Vec<f64> {
+        let ticks = decades.map(|decades| 0..=strides_over(decades, stride));
+        let ticks = ticks.into_iter().flatten();
+        ticks.map(|i| threshold * pow10(i * stride)).collect()
+    };
+    let below = side(down).into_iter().rev().map(|t| -t);
+    below.chain([0.0]).chain(side(up)).collect()
+}
+
+/// The domain and the ticks of an axis holding `lo` to `hi`. One value is given room either
+/// side of itself, so it has a scale to stand on.
+fn scale_domain(scale: Option<&ChartYScale>, lo: f64, hi: f64) -> Domain {
+    let ticks = match scale {
+        Some(ChartYScale::Log10) => decade_ticks(lo, hi),
+        Some(ChartYScale::SymLog { linear_threshold }) => sym_log_ticks(*linear_threshold, lo, hi),
+        Some(ChartYScale::FitData) => {
+            let room = match (hi > lo, lo == 0.0) {
+                (true, _) => 0.0,
+                (false, true) => 0.5,
+                (false, false) => lo.abs() * 0.1,
+            };
+            return nice_domain(lo - room, hi + room);
+        }
+        _ => return nice_domain(lo.min(0.0), hi.max(0.0)),
+    };
+    (ticks[0], ticks[ticks.len() - 1], 1.0, ticks)
+}
+
+/// What an axis title says of its scale, in words: a logarithmic axis read as a linear one
+/// is misread.
+const fn scale_words(scale: Option<&ChartYScale>) -> &'static str {
+    match scale {
+        Some(ChartYScale::Log10) => " (log scale)",
+        Some(ChartYScale::SymLog { .. }) => " (symmetric log scale)",
+        _ => "",
+    }
+}
 
 /// Phase 3126 — two axes on one set of gridlines. Each keeps its own nice step, and both
 /// take the larger count of steps above zero and the larger count below it, so zero is at
@@ -2265,12 +2879,12 @@ fn value_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> ValueAxis
     // bars. Stacked domains come from the cumulative partial sums, so the axis
     // covers the stack totals, never a single series' range. An axis of shares is 0 to 1
     // whatever was drawn on it.
-    let nice = |lo: f64, hi: f64| nice_domain(lo.min(0.0), hi.max(0.0));
     let shares = data.normalized;
+    let (y_scale, y2_scale) = (&input.form.y_scale, &input.form.y2_scale);
     let domain = if shares {
-        nice(0.0, 1.0)
+        scale_domain(None, 0.0, 1.0)
     } else {
-        nice(data.data_min, data.data_max)
+        scale_domain(y_scale.as_ref(), data.data_min, data.data_max)
     };
     // A SHARE is a quotient, with no precision of its own to give, so its readout states
     // one: a tenth of a percent.
@@ -2281,18 +2895,26 @@ fn value_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> ValueAxis
         (input.value_format.cloned(), input.value_format.cloned())
     };
     let Some((right_lo, right_hi)) = data.right_extent else {
-        return axis_over(input.style, format, tip_format, domain);
+        return axis_over(input.style, format, tip_format, y_scale, domain);
     };
-    let (mut left, right) = levelled_domains(&domain, &nice(right_lo, right_hi));
+    // Phase 3127 — the two axes share a zero only while both start from it.
+    let shared_zero = y_scale.is_none() && y2_scale.is_none();
+    let right = scale_domain(y2_scale.as_ref(), right_lo, right_hi);
+    let (mut left, right) = if shared_zero {
+        levelled_domains(&domain, &right)
+    } else {
+        (domain, right)
+    };
     if shares {
         // No tick, and so no gridline, stands for a share that cannot be.
         left.3.retain(|t| (0.0..=1.0).contains(t));
     }
     let y2_format = input.y2_format.cloned();
-    let right = axis_over(input.style, y2_format.clone(), y2_format, right);
+    let right = axis_over(input.style, y2_format.clone(), y2_format, y2_scale, right);
     ValueAxis {
         right: Some(Box::new(right)),
-        ..axis_over(input.style, format, tip_format, left)
+        shared_zero,
+        ..axis_over(input.style, format, tip_format, y_scale, left)
     }
 }
 
@@ -2301,6 +2923,7 @@ fn axis_over(
     style: &ChartLowerStyle,
     format: Option<Format>,
     tip_format: Option<Format>,
+    scale: &Option<ChartYScale>,
     (nice_lo, nice_hi, y_step, ticks): Domain,
 ) -> ValueAxis {
     // ── Value-axis number formatting (Phase 876) ──
@@ -2314,7 +2937,21 @@ fn axis_over(
         format.as_ref(),
         nice_lo.abs().max(nice_hi.abs()) * format_value_scale(format.as_ref()),
     );
+    // Phase 3127 — one unit cannot serve the decades of a logarithm, nor an axis fitted so
+    // close that its ticks would need more than two decimals of it.
+    let unit = &y_display_unit;
+    let resolved = !unit.label.is_empty() || !unit.tick_suffix.is_empty() || unit.drop_symbol;
+    let step_in_units = y_step * format_value_scale(format.as_ref()) / unit.divisor;
+    let too_fine = matches!(scale, Some(ChartYScale::FitData)) && dps_of_step(step_in_units) > 2;
+    let y_display_unit = if is_logarithmic(scale.as_ref()) || too_fine {
+        DisplayUnit::default()
+    } else {
+        y_display_unit
+    };
     ValueAxis {
+        scale: scale.clone(),
+        shared_zero: true,
+        lettered: resolved && style.axis_unit_mode != ChartAxisUnitMode::Off,
         nice_lo,
         nice_hi,
         y_step,
@@ -2326,6 +2963,18 @@ fn axis_over(
     }
 }
 
+/// Where a time axis puts a date: a day on a `Temporal` axis, which discards the time of day,
+/// and a millisecond on an `Instant` one, which keeps it. An unparseable cell reads as the
+/// epoch on the first, whose grounding rule (FUARAN097) is loud upstream, and refuses the
+/// chart on the second.
+fn time_place(x_scale: Option<ChartXScale>, text: &str) -> Option<i64> {
+    if matches!(x_scale, Some(ChartXScale::Instant)) {
+        temporal::try_parse_instant(text)
+    } else {
+        temporal::try_parse_day(text)
+    }
+}
+
 // The Scatter arm's x IS a value axis, so its ticks take the same canonical
 // formatter (Phase 876). `value_format` is deliberately NOT applied to it:
 // one declared meaning cannot be true of two different measures, and there
@@ -2334,22 +2983,25 @@ fn axis_over(
 // A TEMPORAL tick takes the calendar label instead (Phase 882) — the same
 // one-formatter-per-axis discipline over a different vocabulary: the number
 // formatter has nothing true to say about a date.
-fn x_tick_text_with(temporal_step: Option<TemporalStep>, x_step: f64, v: f64) -> String {
-    match temporal_step {
-        Some(step) => temporal::label(step, v as i64),
+fn x_tick_text_with(time_step: Option<TimeStep>, x_step: f64, v: f64) -> String {
+    match time_step {
+        Some(TimeStep::Days(step)) => temporal::label(step, v as i64),
+        Some(TimeStep::Instants(step)) => temporal::instant_label(step, v as i64),
         None => format_value(None, 1.0, false, x_step, v),
     }
 }
 
 /// What the category-axis stage hands to the stages after it.
 struct CategoryAxis<'a> {
-    is_scatter: bool,
+    /// Whether the axis is ticked in numbers: a scatter's x, or a histogram's bins.
+    is_numeric_x: bool,
+    /// Whether it is ticked in time: days, or instants.
     is_temporal: bool,
     event_markers: Vec<(i64, Option<&'a TextSource>)>,
     x_bands: Vec<(usize, i64, i64, Option<&'a TextSource>)>,
     is_continuous_x: bool,
     x_values: Vec<f64>,
-    temporal_step: Option<TemporalStep>,
+    time_step: Option<TimeStep>,
     x_nice_lo: f64,
     x_nice_hi: f64,
     x_step: f64,
@@ -2372,7 +3024,7 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // scatter's x range carries no baseline semantics (the y domain stays
     // zero-anchored with the other arms, deliberately: one shared y-domain
     // rule).
-    let is_scatter = matches!(kind, ChartKind::Scatter);
+    let is_numeric_x = matches!(kind, ChartKind::Scatter | ChartKind::Histogram);
     // ── Temporal x-scale (Phase 882 — the SECOND non-band x-scale) ──
     //
     // DECLARED, never inferred. `ChartSpec.xScale = Temporal` is the author
@@ -2389,15 +3041,17 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // Pie is excluded because it HAS no x axis: a temporal declaration there is
     // dead intent the polar arm cannot honour, and neutralising it here keeps the
     // pie geometry free of a scale it never reads.
-    let is_temporal =
-        matches!(titles.x_scale, Some(ChartXScale::Temporal)) && !matches!(kind, ChartKind::Pie);
+    let is_temporal = draws_time_axis(kind, titles.x_scale);
+    let is_instant = is_temporal && matches!(titles.x_scale, Some(ChartXScale::Instant));
+    let place_in_time = |text: &str| time_place(titles.x_scale, text);
     // Each row's x as a DAY NUMBER, read off the same string projection the band
     // arms label with — which is exactly the canonical ISO-8601 form a date /
     // timestamp cell carries through the row bridge. So the mark identity keeps
     // the ISO string while the geometry uses the integer, and neither has to be
     // derived from the other.
     let day_values: Vec<i64> = if is_temporal {
-        categories.iter().map(|c| temporal::day_of(c)).collect()
+        let places = categories.iter().map(|c| place_in_time(c).unwrap_or(0));
+        places.collect()
     } else {
         vec![]
     };
@@ -2420,14 +3074,14 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // THE DROPS HERE ARE THE THIRD GATE, not the first — a mismatched form, an
     // unparseable date and an ungrounded key are all refused upstream. A DUPLICATED
     // key resolves to the FIRST matching band, deterministically.
-    let band_x = !is_temporal && !is_scatter && !is_pie;
+    let band_x = !is_temporal && !is_numeric_x && !is_pie;
     let resolve_annotation_x = |at: &ChartAnnotationX| -> Option<i64> {
         match at {
             ChartAnnotationX::Category(key) if band_x => categories
                 .iter()
                 .position(|c| *c == key.as_str())
                 .map(|i| i as i64),
-            ChartAnnotationX::Date(iso) if is_temporal => temporal::try_parse_day(iso),
+            ChartAnnotationX::Date(iso) if is_temporal => place_in_time(iso),
             _ => None,
         }
     };
@@ -2488,10 +3142,13 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // Scatter arm's numeric x and a temporal x. Everything keyed off this — tick
     // marks AT the value, vertical gridlines, marks placed by value rather than by
     // band index — follows from that one property rather than from a list of kinds.
-    let is_continuous_x = is_scatter || is_temporal;
+    let is_continuous_x = is_numeric_x || is_temporal;
     let x_values: Vec<f64> = if is_temporal {
         day_values.iter().map(|&d| d as f64).collect()
-    } else if is_scatter {
+    } else if matches!(kind, ChartKind::Histogram) {
+        let bins = input.form.bins.iter();
+        bins.map(|(lo, hi)| (lo + hi) / 2.0).collect()
+    } else if is_numeric_x {
         rows.iter().map(|r| r.x_value).collect()
     } else {
         vec![]
@@ -2499,56 +3156,43 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // The chosen calendar rung, on a temporal axis only. ONE value decides both
     // the tick positions and the label format, so the two cannot disagree about
     // the axis's granularity.
-    let temporal_step: Option<TemporalStep> = if is_temporal {
-        // `domain_days`, not `day_values` — the extent the ticks are chosen for
-        // includes any annotation's own date (§4l rule 3), so a rung is picked for
-        // the axis the reader will actually see.
+    let max_ticks = TARGET_TICK_COUNT as i64 + 1;
+    let in_x = |ticks: Vec<i64>| ticks.into_iter().map(|t| t as f64).collect();
+    let (time_step, (x_nice_lo, x_nice_hi, x_step, x_ticks)) = if is_instant {
+        let (lo, hi) = temporal::instant_domain(&domain_days);
+        let step = temporal::choose_instant_step(max_ticks, lo, hi);
+        let ticks = in_x(temporal::instant_ticks(step, lo, hi));
+        let domain = (lo as f64, hi as f64, 1.0, ticks);
+        (Some(TimeStep::Instants(step)), domain)
+    } else if is_temporal {
+        // The domain is EXACT (no rounding outward to a tick), so the ticks are INTERIOR.
         let (lo, hi) = temporal::domain(&domain_days);
-        Some(temporal::choose_step(TARGET_TICK_COUNT as i64 + 1, lo, hi))
+        let step = temporal::choose_step(max_ticks, lo, hi);
+        let ticks = in_x(temporal::ticks(step, lo, hi));
+        let domain = (lo as f64, hi as f64, temporal::nominal_days(step), ticks);
+        (Some(TimeStep::Days(step)), domain)
+    } else if is_numeric_x {
+        let mut held: Vec<f64> = if matches!(kind, ChartKind::Histogram) {
+            let bins = input.form.bins.iter();
+            bins.flat_map(|(lo, hi)| [*lo, *hi]).collect()
+        } else {
+            x_values.clone()
+        };
+        held.extend(data.reference_lines_x.iter().map(|(v, _)| *v));
+        let lo = reference_min(&held).unwrap_or(0.0);
+        let hi = reference_max(&held).unwrap_or(1.0);
+        (None, nice_domain(lo, hi))
     } else {
-        None
-    };
-    let (x_nice_lo, x_nice_hi, x_step, x_ticks) = match temporal_step {
-        // The domain is the data's own extent (rule 2) — deliberately NOT nice-d
-        // outward — and the ticks are the calendar-aligned instants inside it.
-        // `x_step` carries the rung's NOMINAL length, which is what the label
-        // format reads.
-        Some(step) => {
-            let (lo, hi) = temporal::domain(&domain_days);
-            (
-                lo as f64,
-                hi as f64,
-                temporal::nominal_days(step),
-                temporal::ticks(step, lo, hi)
-                    .into_iter()
-                    .map(|t| t as f64)
-                    .collect(),
-            )
-        }
-        None => {
-            if is_scatter {
-                if x_values.is_empty() {
-                    nice_domain(0.0, 1.0)
-                } else {
-                    // Guarded non-empty one line up, matching the reference's
-                    // `Array.isEmpty` test, so the fallbacks are unreachable.
-                    let lo = reference_min(&x_values).unwrap_or(0.0);
-                    let hi = reference_max(&x_values).unwrap_or(1.0);
-                    nice_domain(lo, hi)
-                }
-            } else {
-                (0.0, 1.0, 1.0, vec![])
-            }
-        }
+        (None, (0.0, 1.0, 1.0, vec![]))
     };
     CategoryAxis {
-        is_scatter,
+        is_numeric_x,
         is_temporal,
         event_markers,
         x_bands,
         is_continuous_x,
         x_values,
-        temporal_step,
+        time_step,
         x_nice_lo,
         x_nice_hi,
         x_step,
@@ -2576,6 +3220,10 @@ struct Frame {
     /// The right axis's title, its tick text's budget and its band's width: absent and
     /// nothing where no series is read against a right axis.
     y2_title: Option<TextSource>,
+    /// Phase 3127 — what each title says after its own words: the scale, or the time zone.
+    x_title_suffix: &'static str,
+    y_title_suffix: &'static str,
+    y2_title_suffix: &'static str,
     y2_tick_text_budget: f64,
     y2_band: f64,
     pie_values: Vec<f64>,
@@ -2613,7 +3261,7 @@ fn frame<'a>(
     let is_pie = data.is_pie;
     let is_temporal = x_axis.is_temporal;
     let tick_size = TICK_FONT_SIZE;
-    let title_size = 18.0;
+    let title_size = TITLE_FONT_SIZE;
     // ── Text-metric layout (Phase 879) ───────────────────────────────────────
     //
     // ORDER IS LOAD-BEARING. The plot rectangle used to be six consts; it is now
@@ -2653,8 +3301,9 @@ fn frame<'a>(
     // TITLE, never the axis. The declaration is what made it wirable — nothing
     // before 882 could tell a date column from a string one, which is why 878
     // recorded the rule instead of shipping it.
+    let is_instant = is_temporal && matches!(titles.x_scale, Some(ChartXScale::Instant));
     let x_title = if is_temporal && titles.x_title.is_none() {
-        None
+        is_instant.then(|| TextSource::Literal("UTC".to_string()))
     } else {
         axis_title_of(titles.x_title, x_field)
     };
@@ -2776,6 +3425,13 @@ fn frame<'a>(
         tick_text_budget,
         plot_x0,
         y2_title,
+        x_title_suffix: if is_instant && titles.x_title.is_some() {
+            " (UTC)"
+        } else {
+            ""
+        },
+        y_title_suffix: scale_words(v_axis.scale.as_ref()),
+        y2_title_suffix: right.map_or("", |right| scale_words(right.scale.as_ref())),
         y2_tick_text_budget,
         y2_band,
         pie_values,
@@ -2809,6 +3465,7 @@ fn legend_layout<'a>(
     input: &ChartInput<'a>,
     data: &'a SeriesData<'a>,
     frm: &Frame,
+    ends_admitted: bool,
 ) -> LegendLayout {
     let titles = input.titles;
     let style = input.style;
@@ -2878,7 +3535,10 @@ fn legend_layout<'a>(
     let requested_pos = if legend_entries.is_empty() {
         ChartLegendPosition::None
     } else {
-        titles.legend_position.unwrap_or(style.legend_position)
+        titles
+            .legend_position
+            .filter(|at| ends_admitted || *at != ChartLegendPosition::EndsWithSeries)
+            .unwrap_or(style.legend_position)
     };
     // A BAND entry's PITCH: the swatch's label offset, the label's own natural width, and
     // the gap before the next entry.
@@ -2976,7 +3636,7 @@ fn legend_layout<'a>(
     let legend_name_budget =
         (LEGEND_COLUMN_MAX_SHARE * W - LEGEND_LABEL_OFFSET_X - LEGEND_COLUMN_GAP).max(0.0);
     let legend_texts: Vec<String> = match legend_pos {
-        ChartLegendPosition::Right => legend_entries
+        ChartLegendPosition::Right | ChartLegendPosition::EndsWithSeries => legend_entries
             .iter()
             .enumerate()
             .map(|(j, (_, t))| bounded_name(legend_name_budget, j, t))
@@ -2992,6 +3652,7 @@ fn legend_layout<'a>(
         ChartLegendPosition::Right => {
             r2(LEGEND_COLUMN_GAP + LEGEND_LABEL_OFFSET_X + widest_of(&legend_texts))
         }
+        ChartLegendPosition::EndsWithSeries => r2(LEGEND_COLUMN_GAP + widest_of(&legend_texts)),
         _ => 0.0,
     };
     // The `Bottom` band's height — one line plus its padding, reserved BELOW
@@ -3049,9 +3710,15 @@ fn boundary_x_with(plot_x0: f64, band_w: f64, i: usize) -> f64 {
 struct PlotArea {
     plot_x1: f64,
     plot_w: f64,
+    /// The extent the marks and the x axis run over: the plot's own, but where the names at
+    /// the ends of the lines stand between them and a right axis.
+    marks_w: f64,
     band_w: f64,
     tilt_degrees: f64,
+    x_labels_authored: Vec<String>,
     x_label_texts: Vec<String>,
+    /// The days under a clock-ticked axis's times, each with where it stands.
+    x_days: Vec<(f64, String)>,
     plot_y0: f64,
     plot_y1: f64,
     plot_h: f64,
@@ -3060,26 +3727,85 @@ struct PlotArea {
 impl PlotArea {
     /// A value's height on the axis it is read against.
     fn y_on(&self, axis: &ValueAxis, v: f64) -> f64 {
-        let share = (v - axis.nice_lo) / (axis.nice_hi - axis.nice_lo);
-        r2(self.plot_y1 - share * self.plot_h)
+        let place = |v: f64| place_on(axis.scale.as_ref(), v);
+        let (lo, hi) = (place(axis.nice_lo), place(axis.nice_hi));
+        r2(self.plot_y1 - (place(v) - lo) / (hi - lo) * self.plot_h)
+    }
+
+    /// What a mark of the axis stands on: zero, or the plot's lower edge where the axis does
+    /// not reach it (Phase 3127).
+    fn baseline_on(&self, axis: &ValueAxis) -> f64 {
+        let logarithm = matches!(axis.scale, Some(ChartYScale::Log10));
+        if axis.nice_lo <= 0.0 && axis.nice_hi >= 0.0 && !logarithm {
+            self.y_on(axis, 0.0)
+        } else {
+            r2(self.plot_y1)
+        }
+    }
+}
+
+/// The labels of an axis ticked by the clock, in two rows: the time under each tick, and
+/// under the first of each day its day (Phase 3127). Where the times or the days would meet,
+/// every second tick is labelled, or every third, and so on: an instant's label is never
+/// tilted or cut, and a tick left out has an empty text.
+fn clock_rows(
+    step_ms: i64,
+    ticks: &[f64],
+    tick_size: f64,
+    place: impl Fn(f64) -> f64,
+) -> (Vec<String>, Vec<(f64, String)>) {
+    let time_text = |at: f64| temporal::time_text(step_ms, at as i64);
+    let day_text = |at: f64| temporal::day_text(at as i64);
+    let day_place = |text: &str, at: f64| {
+        let half = text_width(tick_size, text) / 2.0;
+        r2((W - half).min(half.max(place(at))))
+    };
+    let apart = |row: &[(f64, String)]| {
+        row.windows(2).all(|pair| {
+            let widths: f64 = pair.iter().map(|(_, t)| text_width(tick_size, t)).sum();
+            widths / 2.0 + AXIS_LABEL_PADDING <= pair[1].0 - pair[0].0
+        })
+    };
+    let mut stride = 1;
+    loop {
+        let labelled: Vec<f64> = ticks.iter().copied().step_by(stride).collect();
+        let times: Vec<(f64, String)> = labelled
+            .iter()
+            .map(|&at| (place(at), time_text(at)))
+            .collect();
+        let mut days: Vec<(f64, String)> = Vec::new();
+        for text in labelled.iter().map(|&at| (at, day_text(at))) {
+            if days.last().is_none_or(|(_, day)| *day != text.1) {
+                days.push((day_place(&text.1, text.0), text.1));
+            }
+        }
+        if stride >= ticks.len() || (apart(&times) && apart(&days)) {
+            let text = |(k, &at): (usize, &f64)| {
+                if k % stride == 0 {
+                    time_text(at)
+                } else {
+                    String::new()
+                }
+            };
+            return (ticks.iter().enumerate().map(text).collect(), days);
+        }
+        stride += 1;
     }
 }
 
 /// Stage 6 (`plotArea`): the plot rectangle, the band pitch and the category labels' tilt and
 /// budget.
 fn plot_area<'a>(
-    input: &ChartInput<'a>,
     data: &'a SeriesData<'a>,
+    v_axis: &ValueAxis,
     x_axis: &'a CategoryAxis<'a>,
     frm: &Frame,
     legend_box: &LegendLayout,
 ) -> PlotArea {
-    let kind = input.kind;
     let categories = &data.categories;
     let n = data.n;
-    let is_scatter = x_axis.is_scatter;
     let is_temporal = x_axis.is_temporal;
-    let temporal_step = x_axis.temporal_step;
+    let time_step = x_axis.time_step;
     let x_nice_lo = x_axis.x_nice_lo;
     let x_nice_hi = x_axis.x_nice_hi;
     let x_step = x_axis.x_step;
@@ -3090,7 +3816,7 @@ fn plot_area<'a>(
     let plot_x0 = frm.plot_x0;
     let legend_column_w = legend_box.legend_column_w;
     let legend_band_h = legend_box.legend_band_h;
-    let x_tick_text = |v: f64| -> String { x_tick_text_with(temporal_step, x_step, v) };
+    let x_tick_text = |v: f64| -> String { x_tick_text_with(time_step, x_step, v) };
     let widest_of = |texts: &[String]| -> f64 { widest_of_with(tick_size, texts) };
     // Phase 880 — a `Right` legend takes its column off the PLOT, not off the
     // right margin: the margin stays the clearance between the legend's widest
@@ -3100,18 +3826,27 @@ fn plot_area<'a>(
     //
     // Phase 3126 — a right axis's band sits between the plot and that column, or, with
     // no column, takes the place of the margin it is wider than.
+    let ends = legend_box.legend_pos == ChartLegendPosition::EndsWithSeries;
     let plot_x1 = match legend_box.legend_pos {
+        ChartLegendPosition::EndsWithSeries if v_axis.right.is_none() => {
+            W - MARGIN_RIGHT - legend_column_w
+        }
         ChartLegendPosition::Right => W - MARGIN_RIGHT - frm.y2_band - legend_column_w,
         _ => W - MARGIN_RIGHT.max(frm.y2_band),
     };
     let plot_w = plot_x1 - plot_x0;
-    let band_w = if n > 0 { plot_w / n as f64 } else { plot_w };
+    let marks_w = if ends && v_axis.right.is_some() {
+        plot_w - legend_column_w - AXIS_LABEL_PADDING
+    } else {
+        plot_w
+    };
+    let band_w = if n > 0 { marks_w / n as f64 } else { marks_w };
     // ── The x-axis-label ANGLE LADDER (Phase 903, correcting Phase 879) ──
     // The BAND arms label categories; Pie has no x axis at all and Scatter labels
     // numeric x ticks (short by construction, left horizontal). Both of those must
     // contribute NO drop, or their bottom margin — and with it the pie's centre —
     // would move for a decision they never take.
-    let draws_category_labels = !is_scatter && !is_temporal && !matches!(kind, ChartKind::Pie);
+    let draws_category_labels = !x_axis.is_numeric_x && !is_temporal && !data.is_pie;
     // A rotated label's footprint ALONG the axis is `w·cos θ + h·sin θ`. At 0°
     // that is the bare width (`cos 0 = 1`, `sin 0 = 0`, both exact on every
     // IEEE-754 host, so the flat rung needs no special case); at 90° the width
@@ -3150,13 +3885,24 @@ fn plot_area<'a>(
             let min_gap = x_ticks
                 .windows(2)
                 .fold(span, |acc, pair| acc.min(pair[1] - pair[0]));
-            plot_w * min_gap / span
+            marks_w * min_gap / span
         }
     } else {
         band_w
     };
     // The labels the ladder decides on, AS AUTHORED (see below).
-    let x_labels_as_authored: Vec<String> = if is_temporal {
+    let clock = match time_step {
+        Some(TimeStep::Instants(InstantStep::Clock(step_ms))) => {
+            let place = |at: f64| x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, marks_w, at);
+            Some(clock_rows(step_ms, x_ticks, tick_size, place))
+        }
+        _ => None,
+    };
+    let on_the_clock = clock.is_some();
+    let (x_times, x_days) = clock.unwrap_or_default();
+    let x_labels_as_authored: Vec<String> = if on_the_clock {
+        x_times
+    } else if is_temporal {
         temporal_tick_texts
     } else {
         categories.iter().map(|c| (*c).to_string()).collect()
@@ -3172,19 +3918,20 @@ fn plot_area<'a>(
     let widest_x_label = widest_of(&x_labels_as_authored);
     let packs_at =
         |deg: f64| -> bool { along_axis_footprint(deg, widest_x_label) <= x_label_pitch };
-    let tilt_degrees = if !draws_x_axis_labels || n == 0 || LABEL_TILT_DEGREES <= 0.0 {
-        // A zero angle is FLAT-ALWAYS, not "the ladder with a flat rung": a host
-        // that zeroed it named the one rotation the ladder may use, so escalating
-        // past it to vertical would override an explicit choice with a computed
-        // one.
-        0.0
-    } else if packs_at(0.0) {
-        0.0
-    } else if packs_at(LABEL_TILT_DEGREES) {
-        LABEL_TILT_DEGREES
-    } else {
-        VERTICAL_TILT_DEGREES
-    };
+    let tilt_degrees =
+        if !draws_x_axis_labels || n == 0 || LABEL_TILT_DEGREES <= 0.0 || on_the_clock {
+            // A zero angle is FLAT-ALWAYS, not "the ladder with a flat rung": a host
+            // that zeroed it named the one rotation the ladder may use, so escalating
+            // past it to vertical would override an explicit choice with a computed
+            // one.
+            0.0
+        } else if packs_at(0.0) {
+            0.0
+        } else if packs_at(LABEL_TILT_DEGREES) {
+            LABEL_TILT_DEGREES
+        } else {
+            VERTICAL_TILT_DEGREES
+        };
     // ── Bottom margin ──
     // Below the plot, top to bottom: the label offset, the tilted label's drop
     // (`w·sin θ`), the padding, the x-axis title's own LINE (its offset measures
@@ -3216,6 +3963,7 @@ fn plot_area<'a>(
     };
     let required_bottom = CATEGORY_LABEL_OFFSET_Y
         + sin_tilt * widest_of(&x_label_texts)
+        + if on_the_clock { line_height } else { 0.0 }
         + AXIS_LABEL_PADDING
         + line_height
         + AXIS_TITLE_BOTTOM_OFFSET;
@@ -3230,9 +3978,12 @@ fn plot_area<'a>(
     PlotArea {
         plot_x1,
         plot_w,
+        marks_w,
         band_w,
         tilt_degrees,
+        x_labels_authored: x_labels_as_authored,
         x_label_texts,
+        x_days,
         plot_y0,
         plot_y1,
         plot_h,
@@ -3276,11 +4027,10 @@ fn axis_chrome<'a>(
     let right_ticks = right
         .iter()
         .flat_map(|&axis| axis.ticks.iter().map(move |&t| (axis, t)));
-    let is_scatter = x_axis.is_scatter;
     let is_temporal = x_axis.is_temporal;
     let x_bands = &x_axis.x_bands;
     let is_continuous_x = x_axis.is_continuous_x;
-    let temporal_step = x_axis.temporal_step;
+    let time_step = x_axis.time_step;
     let x_nice_lo = x_axis.x_nice_lo;
     let x_nice_hi = x_axis.x_nice_hi;
     let x_step = x_axis.x_step;
@@ -3298,12 +4048,12 @@ fn axis_chrome<'a>(
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
     let plot_h = plot.plot_h;
-    let x_tick_text = |v: f64| -> String { x_tick_text_with(temporal_step, x_step, v) };
+    let x_tick_text = |v: f64| -> String { x_tick_text_with(time_step, x_step, v) };
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
     let boundary_x = |i: usize| -> f64 { boundary_x_with(plot_x0, band_w, i) };
     let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
     let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
+        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot.marks_w, v) };
     let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
     // ── Range bands (Phase 1492 — §4l rung 1) ────────────────────────────────
     //
@@ -3404,7 +4154,7 @@ fn axis_chrome<'a>(
     // Zero baseline (Phase 875) — only when the domain CROSSES zero, drawn at
     // axis strength over the ordinary gridline it shares a y with. When the
     // domain does not cross zero the axis spine already IS the baseline.
-    if nice_lo < 0.0 && nice_hi > 0.0 {
+    if nice_lo < 0.0 && nice_hi > 0.0 && v_axis.shared_zero {
         let y = y_scale(0.0);
         shapes.push(Shape::Line {
             x1: r2(plot_x0),
@@ -3525,7 +4275,7 @@ fn axis_chrome<'a>(
     }
     // ── x-axis labels — band arms label each category under its band centre;
     // Scatter labels its numeric x-ticks along the linear axis (Phase 636) ──
-    if is_scatter {
+    if x_axis.is_numeric_x && plot.x_days.is_empty() {
         for &t in x_ticks {
             shapes.push(Shape::Label {
                 x: x_scale(t),
@@ -3575,11 +4325,20 @@ fn axis_chrome<'a>(
             )
         };
         if is_temporal {
-            for (&t, text) in x_ticks.iter().zip(x_label_texts.iter()) {
+            let labelled = x_ticks.iter().zip(x_label_texts);
+            for (&t, text) in labelled.filter(|(_, text)| !text.is_empty()) {
                 shapes.push(Shape::Label {
                     x: x_scale(t),
                     y: r2(plot_y1 + CATEGORY_LABEL_OFFSET_Y),
                     text: TextSource::Literal(text.clone()),
+                    style: x_label_style.clone(),
+                });
+            }
+            for (x, day) in &plot.x_days {
+                shapes.push(Shape::Label {
+                    x: *x,
+                    y: r2(plot_y1 + CATEGORY_LABEL_OFFSET_Y + frm.line_height),
+                    text: TextSource::Literal(day.clone()),
                     style: x_label_style.clone(),
                 });
             }
@@ -3638,7 +4397,7 @@ fn axis_chrome<'a>(
             // its own inset from whatever is beneath it. `legend_band_h` is 0 on
             // every other arm, so the pre-880 baseline is unchanged.
             y: r2(H - legend_band_h - AXIS_TITLE_BOTTOM_OFFSET),
-            text: bound_text(tick_size, plot_w, t),
+            text: bound_title(tick_size, plot_w, t, frm.x_title_suffix),
             style: text_style(None, TextAnchor::Middle, tick_size, Emphasis::Normal),
         });
     }
@@ -3650,7 +4409,7 @@ fn axis_chrome<'a>(
         shapes.push(Shape::Label {
             x: r2(Y_AXIS_TITLE_OFFSET_X),
             y: r2((plot_y0 + plot_y1) / 2.0),
-            text: bound_text(tick_size, plot_h, t),
+            text: bound_title(tick_size, plot_h, t, frm.y_title_suffix),
             style: text_style_rotated(
                 None,
                 TextAnchor::Middle,
@@ -3680,7 +4439,7 @@ fn axis_chrome<'a>(
         shapes.push(Shape::Label {
             x: r2(outer_x - Y_AXIS_TITLE_OFFSET_X),
             y: r2((plot_y0 + plot_y1) / 2.0),
-            text: bound_text(tick_size, plot_h, t),
+            text: bound_title(tick_size, plot_h, t, frm.y2_title_suffix),
             style: text_style_rotated(
                 None,
                 TextAnchor::Middle,
@@ -3724,7 +4483,7 @@ fn axis_chrome<'a>(
 struct DatumPlaces<'a> {
     x_axis: &'a CategoryAxis<'a>,
     plot_x0: f64,
-    plot_w: f64,
+    marks_w: f64,
     band_w: f64,
     /// Whether the chart's bars are one stack to a category, which takes the band's
     /// middle rather than a slot of a group.
@@ -3732,12 +4491,15 @@ struct DatumPlaces<'a> {
     /// The distance between two slots' centres: the band's own for `one_stack`.
     slot_pitch: f64,
     slot_w: f64,
+    /// A histogram's bins, which its bars stand on in place of a band's slots.
+    bins: &'a [Span],
 }
 
 impl<'a> DatumPlaces<'a> {
     /// A category's bars stand in SLOTS ([`SeriesData::slots`]), the group's width split
     /// between them; a chart whose only slot is a stack has no group to split.
     fn of(
+        bins: &'a [Span],
         data: &SeriesData<'_>,
         x_axis: &'a CategoryAxis<'a>,
         frm: &Frame,
@@ -3746,14 +4508,26 @@ impl<'a> DatumPlaces<'a> {
         let band_w = plot.band_w;
         let one_stack = matches!(&data.slots[..], [slot] if data.plotted[slot[0]].stacked);
         let slot_sub_w = band_w * 0.7 / data.slots.len().max(1) as f64;
-        DatumPlaces {
+        let places = DatumPlaces {
             x_axis,
             plot_x0: frm.plot_x0,
-            plot_w: plot.plot_w,
+            marks_w: plot.marks_w,
             band_w,
             one_stack,
             slot_pitch: if one_stack { band_w } else { slot_sub_w },
             slot_w: r2((slot_sub_w * 0.9).min(BAR_MAX_THICKNESS)),
+            bins,
+        };
+        // Phase 3127 — a histogram's bar is its bin's own width, less the gap between two.
+        let Some(&(from, to)) = bins.first() else {
+            return places;
+        };
+        let bin_w = places.x_scale_raw(to) - places.x_scale_raw(from);
+        let bar_w = r2((bin_w - HISTOGRAM_BAR_GAP).max(1.0));
+        DatumPlaces {
+            slot_pitch: bar_w,
+            slot_w: bar_w,
+            ..places
         }
     }
 
@@ -3763,7 +4537,7 @@ impl<'a> DatumPlaces<'a> {
             self.plot_x0,
             x_axis.x_nice_lo,
             x_axis.x_nice_hi,
-            self.plot_w,
+            self.marks_w,
             v,
         )
     }
@@ -3780,6 +4554,9 @@ impl<'a> DatumPlaces<'a> {
     /// The left edge of a bar slot. The slot's origin is UNROUNDED, because the bars round
     /// once, at the end.
     fn slot_x(&self, i: usize, slot: usize) -> f64 {
+        if let Some(&(from, _)) = self.bins.get(i) {
+            return r2(self.x_scale_raw(from) + HISTOGRAM_BAR_GAP / 2.0);
+        }
         let band_w = self.band_w;
         let origin = if self.x_axis.is_temporal {
             self.x_scale_raw(self.x_axis.x_values[i]) - band_w / 2.0
@@ -3794,6 +4571,176 @@ impl<'a> DatumPlaces<'a> {
         let slot_origin = origin + (band_w - band_w * 0.7) / 2.0 + slot as f64 * self.slot_pitch;
         r2(slot_origin + (self.slot_pitch - self.slot_w) / 2.0)
     }
+}
+
+/// What a run of points is joined by (Phase 3127): straight pieces, or one cubic to each
+/// point after the first.
+struct Trace {
+    points: Vec<DrawPoint>,
+    cubics: Option<Vec<CurveCommand>>,
+}
+
+/// How `method` joins `points`. A step holds each value until the next point; a monotone
+/// cubic passes none of them. Two points, or two on one x, are joined straight.
+fn trace_through(method: Option<CurveMethod>, points: Vec<DrawPoint>) -> Trace {
+    let straight = |points| Trace {
+        points,
+        cubics: None,
+    };
+    match method {
+        Some(CurveMethod::Step) => {
+            let mut held: Vec<DrawPoint> = points.first().cloned().into_iter().collect();
+            for pair in points.windows(2) {
+                held.push(DrawPoint {
+                    x: pair[1].x,
+                    y: pair[0].y,
+                });
+                held.push(pair[1].clone());
+            }
+            straight(held)
+        }
+        Some(CurveMethod::MonotoneCubic)
+            if points.len() > 2 && points.windows(2).all(|p| p[1].x > p[0].x) =>
+        {
+            let knots: Vec<(f64, f64)> = points.iter().map(|p| (p.x, p.y)).collect();
+            let slopes = crate::wire::knots::curve_slopes(&knots);
+            let cubic = |(pair, slope): (&[DrawPoint], &[f64])| {
+                let (a, b) = (&pair[0], &pair[1]);
+                let third = (b.x - a.x) / 3.0;
+                CurveCommand::CubicTo {
+                    control1: DrawPoint {
+                        x: r2(a.x + third),
+                        y: r2(a.y + slope[0] * third),
+                    },
+                    control2: DrawPoint {
+                        x: r2(b.x - third),
+                        y: r2(b.y - slope[1] * third),
+                    },
+                    to: b.clone(),
+                }
+            };
+            let cubics = points.windows(2).zip(slopes.windows(2)).map(cubic);
+            Trace {
+                cubics: Some(cubics.collect()),
+                points,
+            }
+        }
+        _ => straight(points),
+    }
+}
+
+impl Trace {
+    fn line(&self, style: DrawStyle) -> Shape {
+        match &self.cubics {
+            None => Shape::Polyline {
+                points: self.points.clone(),
+                style,
+            },
+            Some(cubics) => Shape::Curve {
+                commands: [
+                    vec![CurveCommand::MoveTo(self.points[0].clone())],
+                    cubics.clone(),
+                ]
+                .concat(),
+                style,
+            },
+        }
+    }
+
+    /// The region between this edge and `lower`: out along the one and back along the other.
+    fn band(&self, lower: &Trace, style: DrawStyle) -> Shape {
+        let (Some(out), Some(under)) = (&self.cubics, &lower.cubics) else {
+            let back = lower.points.iter().rev().cloned();
+            return Shape::Polygon {
+                points: self.points.iter().cloned().chain(back).collect(),
+                style,
+            };
+        };
+        let mut commands = vec![CurveCommand::MoveTo(self.points[0].clone())];
+        commands.extend(out.iter().cloned());
+        commands.push(CurveCommand::LineTo(
+            lower.points[lower.points.len() - 1].clone(),
+        ));
+        for (cubic, start) in under.iter().zip(&lower.points).rev() {
+            if let CurveCommand::CubicTo {
+                control1, control2, ..
+            } = cubic
+            {
+                commands.push(CurveCommand::CubicTo {
+                    control1: control2.clone(),
+                    control2: control1.clone(),
+                    to: start.clone(),
+                });
+            }
+        }
+        commands.push(CurveCommand::Close);
+        Shape::Curve { commands, style }
+    }
+
+    /// The region between this edge and a level baseline.
+    fn band_on(&self, baseline: f64, style: DrawStyle) -> Shape {
+        let on_base = |p: &DrawPoint| DrawPoint {
+            x: p.x,
+            y: baseline,
+        };
+        let start = on_base(&self.points[0]);
+        let end = on_base(&self.points[self.points.len() - 1]);
+        match &self.cubics {
+            None => Shape::Polygon {
+                points: [vec![start], self.points.clone(), vec![end]].concat(),
+                style,
+            },
+            Some(cubics) => {
+                let out = [
+                    CurveCommand::MoveTo(start),
+                    CurveCommand::LineTo(self.points[0].clone()),
+                ];
+                let back = [CurveCommand::LineTo(end), CurveCommand::Close];
+                Shape::Curve {
+                    commands: [&out[..], cubics, &back].concat(),
+                    style,
+                }
+            }
+        }
+    }
+}
+
+/// The points a drawn line passes through, for a label looking for clear ground: a curve's
+/// own, four to each cubic. A closed region is not a line and has none.
+fn line_points(shape: &Shape) -> Vec<DrawPoint> {
+    let commands = match shape {
+        Shape::Polyline { points, .. } => return points.clone(),
+        Shape::Curve { commands, .. } => commands,
+        _ => return Vec::new(),
+    };
+    let mut points: Vec<DrawPoint> = Vec::new();
+    for command in commands {
+        match (command, points.last().cloned()) {
+            (CurveCommand::MoveTo(start), None) => points.push(start.clone()),
+            (
+                CurveCommand::CubicTo {
+                    control1,
+                    control2,
+                    to,
+                },
+                Some(from),
+            ) => {
+                for t in [0.25, 0.5, 0.75] {
+                    let u = 1.0 - t;
+                    let at = |a: f64, b: f64, c: f64, d: f64| {
+                        u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+                    };
+                    points.push(DrawPoint {
+                        x: at(from.x, control1.x, control2.x, to.x),
+                        y: at(from.y, control1.y, control2.y, to.y),
+                    });
+                }
+                points.push(to.clone());
+            }
+            _ => return Vec::new(),
+        }
+    }
+    points
 }
 
 /// Stage 8 (`seriesMarks`): the marks of every series, for each cartesian kind.
@@ -3839,7 +4786,7 @@ fn series_marks(
             }
         }
     }
-    if !draws_series(input.kind) {
+    if !draws_series(input.kind) && input.kind != ChartKind::Histogram {
         return;
     }
     // Phase 3126 — ONE painter's order whatever the chart draws: areas, then bars, then
@@ -3852,7 +4799,7 @@ fn series_marks(
             .filter(move |(_, s)| s.kind == kind)
     };
     // One end of a run of spans on their series' axis.
-    let boundary = |j: usize, run: &std::ops::Range<usize>, end: fn(Span) -> f64| {
+    let edge_of = |j: usize, run: &std::ops::Range<usize>, end: fn(Span) -> f64| {
         let axis = v_axis.of(&plotted[j]);
         let points = run.clone().filter_map(|i| {
             spans[j][i].map(|span| DrawPoint {
@@ -3860,15 +4807,17 @@ fn series_marks(
                 y: plot.y_on(axis, end(span)),
             })
         });
-        points.collect::<Vec<_>>()
+        trace_through(input.form.curve, points.collect())
     };
-    let series_line = |j: usize, points: Vec<DrawPoint>| {
+    let series_line = |j: usize, edge: &Trace| {
         let s = &plotted[j];
         let style = with_series_mark(&s.field, s.line_style(colour_for(j)));
-        Shape::Polyline {
-            points,
-            style: series_tip(&s.words, style),
-        }
+        edge.line(series_tip(&s.words, style))
+    };
+    // The runs of present values long enough to join; a lone one is a marker (Phase 3127).
+    let drawn_runs = |j: usize| {
+        let runs = present_runs(&spans[j]).into_iter();
+        runs.filter(|run| run.len() > 1)
     };
     // ── Areas (Phase 637) ──
     //
@@ -3877,28 +4826,16 @@ fn series_marks(
     // over earlier; the translucent fill keeps an overlap legible, and the edge keeps
     // each series distinct.
     for (j, s) in of_kind(ChartSeriesKind::Area) {
-        for run in present_runs(&spans[j]) {
-            let edge = boundary(j, &run, |(_, to)| to);
-            let band = if s.stacked {
-                let below = boundary(j, &run, |(from, _)| from);
-                edge.iter()
-                    .cloned()
-                    .chain(below.into_iter().rev())
-                    .collect()
-            } else {
-                let base = |i: usize| DrawPoint {
-                    x: places.x_centre(i),
-                    y: plot.y_on(v_axis, 0.0),
-                };
-                let (first, last) = (base(run.start), base(run.end - 1));
-                [vec![first], edge.clone(), vec![last]].concat()
-            };
+        for run in drawn_runs(j) {
+            let edge = edge_of(j, &run, |(_, to)| to);
             let wash = with_series_mark(&s.field, s.wash_style(colour_for(j)));
-            shapes.push(Shape::Polygon {
-                points: band,
-                style: series_tip(&s.words, wash),
+            let wash = series_tip(&s.words, wash);
+            shapes.push(if s.stacked {
+                edge.band(&edge_of(j, &run, |(from, _)| from), wash)
+            } else {
+                edge.band_on(plot.baseline_on(v_axis.of(s)), wash)
             });
-            shapes.push(series_line(j, edge));
+            shapes.push(series_line(j, &edge));
         }
     }
     // ── Bars (Phase 637, 875; by slot since Phase 3126) ──
@@ -3935,7 +4872,7 @@ fn series_marks(
                     // else, and pointed here for the rest.
                     style: axis.datum_tip(
                         &s.words,
-                        category,
+                        data.names[i],
                         value,
                         with_fact(input.fact(j, i), mark),
                     ),
@@ -3946,8 +4883,32 @@ fn series_marks(
     // ── Lines ── one polyline per run of present values: a gap BREAKS the line rather
     // than dropping it to zero.
     for (j, _) in of_kind(ChartSeriesKind::Line) {
-        for run in present_runs(&spans[j]) {
-            shapes.push(series_line(j, boundary(j, &run, |(_, to)| to)));
+        for run in drawn_runs(j) {
+            shapes.push(series_line(j, &edge_of(j, &run, |(_, to)| to)));
+        }
+    }
+    // Phase 3127 — a point on each drawn value of a line or an area where the chart asks for
+    // them, and always on one with no neighbour, which no line reaches.
+    for (j, s) in plotted.iter().enumerate() {
+        if s.kind == ChartSeriesKind::Bar {
+            continue;
+        }
+        let axis = v_axis.of(s);
+        for i in present_runs(&spans[j])
+            .into_iter()
+            .filter(|run| input.form.markers || run.len() == 1)
+            .flatten()
+        {
+            let (Some((_, to)), Some(value)) = (spans[j][i], data.shown[j][i]) else {
+                continue;
+            };
+            let mark = with_mark(&s.field, categories[i], s.fill_style(colour_for(j)));
+            shapes.push(Shape::Circle {
+                cx: places.x_centre(i),
+                cy: plot.y_on(axis, to),
+                r: SCATTER_POINT_RADIUS,
+                style: axis.datum_tip(&s.words, categories[i], value, mark),
+            });
         }
     }
 }
@@ -3967,9 +4928,102 @@ fn bar_caps(data: &SeriesData<'_>) -> Vec<(usize, usize, usize, f64)> {
     caps
 }
 
+/// Each series' name beside its last drawn point, in its colour (Phase 3127, D91): as near
+/// that height as a line of text apart from the others allows, and joined to the point by a
+/// leader where it was moved. `None` where the names do not all fit: they go to the legend
+/// instead, all of them, and none is cut or left out.
+fn series_ends(
+    data: &SeriesData<'_>,
+    v_axis: &ValueAxis,
+    frm: &Frame,
+    legend_box: &LegendLayout,
+    plot: &PlotArea,
+    places: &DatumPlaces<'_>,
+) -> Option<Vec<Shape>> {
+    let pitch = frm.line_height;
+    let end_of = |(j, s): (usize, &PlottedSeries)| {
+        let last = data.spans[j].iter().rposition(Option::is_some)?;
+        let (_, to) = data.spans[j][last]?;
+        Some((plot.y_on(v_axis.of(s), to), j, places.x_centre(last)))
+    };
+    let mut ends: Vec<(f64, usize, f64)> =
+        data.plotted.iter().enumerate().filter_map(end_of).collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let names = legend_box.legend_entries.iter().map(|(_, name)| name);
+    let cut = truncated_count(names, &legend_box.legend_texts) > 0;
+    if cut || ends.len() < data.m || ends.len() as f64 * pitch > plot.plot_h {
+        return None;
+    }
+    let label_x = r2(ends.iter().fold(0.0f64, |acc, end| acc.max(end.2)) + LEGEND_COLUMN_GAP);
+    // The names in height order, each a line apart, as near their points as that allows:
+    // names that would meet move as one, to the middle of where they ask to be.
+    let mut pools: Vec<(f64, f64)> = Vec::new();
+    for (k, (y, ..)) in ends.iter().enumerate() {
+        let (mut total, mut size) = (y - k as f64 * pitch, 1.0);
+        while let Some(&above) = pools
+            .last()
+            .filter(|above| above.0 / above.1 > total / size)
+        {
+            pools.pop();
+            (total, size) = (above.0 + total, above.1 + size);
+        }
+        pools.push((total, size));
+    }
+    let heights = pools
+        .iter()
+        .flat_map(|(total, size)| std::iter::repeat_n(total / size, *size as usize));
+    let top = plot.plot_y0 + pitch / 2.0;
+    let lowest = plot.plot_y1 - pitch / 2.0 - (ends.len() - 1) as f64 * pitch;
+    let mut shapes = Vec::new();
+    for (k, (&(at_y, j, at_x), height)) in ends.iter().zip(heights).enumerate() {
+        let y = r2(top.max(lowest.min(height)) + k as f64 * pitch);
+        let colour = colour_for(j);
+        if (y - at_y).abs() > pitch / 2.0 || at_x + LEGEND_COLUMN_GAP < label_x {
+            shapes.push(Shape::Line {
+                x1: r2(at_x + DATA_LABEL_PADDING + SCATTER_POINT_RADIUS),
+                y1: at_y,
+                x2: r2(label_x - SCATTER_POINT_RADIUS),
+                y2: y,
+                style: DrawStyle {
+                    opacity: Some(static_num(SERIES_END_LEADER_OPACITY)),
+                    ..style_stroke(colour, 1.0)
+                },
+            });
+        }
+        shapes.push(Shape::Label {
+            x: label_x,
+            y: r2(y + 4.0),
+            text: legend_box.legend_labels[j].clone(),
+            style: DrawStyle {
+                fill: Some(static_str(colour)),
+                ..text_style(None, TextAnchor::Start, TICK_FONT_SIZE, Emphasis::Normal)
+            },
+        });
+    }
+    Some(shapes)
+}
+
+/// How far right the label of each of several standing lines may run: to the next line, or
+/// the plot's edge.
+fn label_right_of(xs: &[f64], plot_x1: f64) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..xs.len()).collect();
+    order.sort_by(|a, b| {
+        xs[*a]
+            .partial_cmp(&xs[*b])
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then(a.cmp(b))
+    });
+    let mut right = vec![plot_x1; xs.len()];
+    for pair in order.windows(2) {
+        right[pair[0]] = xs[pair[1]];
+    }
+    right
+}
+
 /// What the annotation stage hands to the data labels and to the assembly.
 struct AnnotationMarks {
     event_marker_xs: Vec<f64>,
+    reference_xs: Vec<f64>,
     annotation_label_shapes: Vec<Shape>,
     annotation_label_boxes: Vec<LabelBox>,
 }
@@ -3994,7 +5048,6 @@ fn annotation_marks<'a>(
     let x_nice_hi = x_axis.x_nice_hi;
     let plot_x0 = frm.plot_x0;
     let plot_x1 = plot.plot_x1;
-    let plot_w = plot.plot_w;
     let band_w = plot.band_w;
     let plot_y0 = plot.plot_y0;
     let plot_y1 = plot.plot_y1;
@@ -4002,7 +5055,7 @@ fn annotation_marks<'a>(
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
     let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
     let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot_w, v) };
+        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot.marks_w, v) };
     let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
     // The x an event marker's line stands at (Phase 1491). PHASE 903'S SPLIT,
     // applied to an address rather than to a datum: a BAND axis has no positions,
@@ -4123,20 +5176,7 @@ fn annotation_marks<'a>(
     // position fall out of the same rule rather than needing one of their own: the
     // earlier gets a budget of zero and is suppressed, the later runs to the next
     // distinct position.
-    let event_label_right: Vec<f64> = {
-        let mut order: Vec<usize> = (0..event_marker_xs.len()).collect();
-        order.sort_by(|a, b| {
-            event_marker_xs[*a]
-                .partial_cmp(&event_marker_xs[*b])
-                .unwrap_or(core::cmp::Ordering::Equal)
-                .then(a.cmp(b))
-        });
-        let mut right = vec![plot_x1; event_marker_xs.len()];
-        for r in 0..order.len().saturating_sub(1) {
-            right[order[r]] = event_marker_xs[order[r + 1]];
-        }
-        right
-    };
+    let event_label_right = label_right_of(&event_marker_xs, plot_x1);
     for (i, (_, label)) in event_markers.iter().enumerate() {
         if let Some(t) = label {
             // AT THE TOP OF THE PLOT, beside the line. Top rather than beside the
@@ -4186,8 +5226,28 @@ fn annotation_marks<'a>(
             );
         }
     }
+    let reference_xs: Vec<f64> = data
+        .reference_lines_x
+        .iter()
+        .map(|(v, _)| x_scale(*v))
+        .collect();
+    let reference_label_right = label_right_of(&reference_xs, plot_x1);
+    for (i, (_, label)) in data.reference_lines_x.iter().enumerate() {
+        if let Some(t) = label {
+            let x = reference_xs[i] + ANNOTATION_LABEL_OFFSET_X;
+            push_annotation_label(
+                &mut annotation_label_shapes,
+                x,
+                plot_y0 + ANNOTATION_LABEL_FONT_SIZE + ANNOTATION_LABEL_NUDGE_Y,
+                (reference_label_right[i] - x - ANNOTATION_LABEL_PADDING).max(0.0),
+                (plot_y1 - plot_y0 - ANNOTATION_LABEL_PADDING).max(0.0),
+                t,
+            );
+        }
+    }
     AnnotationMarks {
         event_marker_xs,
+        reference_xs,
         annotation_label_shapes,
         annotation_label_boxes,
     }
@@ -4262,7 +5322,7 @@ fn data_labels(
 
         let mut top_band_edges: Vec<f64> = Vec::new();
         if title.is_some() {
-            top_band_edges.push(22.0);
+            top_band_edges.push(TITLE_BASELINE_Y);
         }
         if titles.subtitle.is_some() {
             top_band_edges.push(SUBTITLE_BASELINE_Y);
@@ -4304,14 +5364,17 @@ fn data_labels(
         // Phase 3126 — on a chart that draws more than one kind of mark, or measures
         // against two axes, a label yields in the same way to every line, and an END label
         // to every bar and every cap label too.
-        let mixed = plotted
-            .iter()
-            .any(|s| s.kind != plotted[0].kind || s.secondary);
+        let names_at_ends = legend_pos == ChartLegendPosition::EndsWithSeries;
+        let mixed = names_at_ends
+            || plotted
+                .iter()
+                .any(|s| s.kind != plotted[0].kind || s.secondary);
         let mut segments: Vec<(DrawPoint, DrawPoint)> = Vec::new();
         let mut bars: Vec<LabelBox> = Vec::new();
         for shape in &shapes[marks_from..] {
             match shape {
-                Shape::Polyline { points, .. } if mixed => {
+                Shape::Polyline { .. } | Shape::Curve { .. } if mixed => {
+                    let points = line_points(shape);
                     segments.extend(points.windows(2).map(|p| (p[0].clone(), p[1].clone())));
                 }
                 Shape::Rectangle {
@@ -4480,7 +5543,11 @@ fn data_labels(
         // is the collision the gate refuses. On the left it runs to the
         // plot's left edge.
         let right_x = px + DATA_LABEL_END_OFFSET_X;
-        let right_room = (plot_x1 - right_x - DATA_LABEL_PADDING).max(0.0);
+        let right_room = if names_at_ends {
+            0.0
+        } else {
+            (plot_x1 - right_x - DATA_LABEL_PADDING).max(0.0)
+        };
         let (anchor, label_x, max_width) = if widest <= right_room {
             (TextAnchor::Start, right_x, right_room)
         } else {
@@ -4545,9 +5612,16 @@ fn annotation_lines<'a>(
             style,
         });
     }
-    for (i, x) in event_marker_xs.iter().enumerate() {
-        let mut style = style_stroke_ink(EVENT_OPACITY, EVENT_STROKE_WIDTH);
-        style.mark_id = Some(format!("annotation|event|{i}"));
+    let reference_style = style_stroke_ink(REFERENCE_OPACITY, REFERENCE_STROKE_WIDTH);
+    let event_style = style_stroke_ink(EVENT_OPACITY, EVENT_STROKE_WIDTH);
+    let references = annotations.reference_xs.iter().enumerate();
+    let events = event_marker_xs.iter().enumerate();
+    let standing = references
+        .map(|(i, x)| (i, x, "referencex", &reference_style))
+        .chain(events.map(|(i, x)| (i, x, "event", &event_style)));
+    for (i, x, case, style) in standing {
+        let mut style = style.clone();
+        style.mark_id = Some(format!("annotation|{case}|{i}"));
         shapes.push(Shape::Line {
             x1: *x,
             y1: r2(plot_y0),
@@ -4566,6 +5640,15 @@ fn bound_text(font_size: f64, extent: f64, t: &TextSource) -> TextSource {
     match t {
         TextSource::Literal(s) => TextSource::Literal(truncate_to_width(font_size, extent, s)),
         other => other.clone(),
+    }
+}
+
+/// [`bound_text`], and what is said after the title kept whole.
+fn bound_title(font_size: f64, extent: f64, t: &TextSource, suffix: &str) -> TextSource {
+    let room = (extent - text_width(font_size, suffix)).max(0.0);
+    match bound_text(font_size, room, t) {
+        TextSource::Literal(s) => TextSource::Literal(s + suffix),
+        other => other,
     }
 }
 
@@ -4593,7 +5676,7 @@ fn legend_and_titles<'a>(
         if let Some(t) = title {
             shapes.push(Shape::Label {
                 x: r2(plot_x0),
-                y: 22.0,
+                y: TITLE_BASELINE_Y,
                 text: t.clone(),
                 style: text_style(None, TextAnchor::Start, title_size, Emphasis::Loud),
             });
@@ -4685,7 +5768,7 @@ fn legend_and_titles<'a>(
                 });
             };
         match legend_pos {
-            ChartLegendPosition::None => {}
+            ChartLegendPosition::None | ChartLegendPosition::EndsWithSeries => {}
             ChartLegendPosition::Right => {
                 let swatch_x = plot_x1 + frm.y2_band + LEGEND_COLUMN_GAP;
                 for j in 0..legend_box.legend_labels.len() {
@@ -4727,6 +5810,103 @@ fn legend_and_titles<'a>(
     push_subtitle(shapes);
 }
 
+/// Why a pie's or a donut's slices cannot be drawn (Phase 3127), in words that hold for a
+/// withheld value too: neither its number nor its sign is said.
+fn pie_refusal_words(input: &ChartInput<'_>, data: &SeriesData<'_>, frm: &Frame) -> String {
+    let negatives = frm.pie_values.iter().filter(|v| **v < 0.0).count();
+    if data.m != 1 {
+        let kind = input.kind.as_str().to_lowercase();
+        format!(
+            "a {kind} draws one value column and this one has {}.",
+            data.m
+        )
+    } else if negatives > 0 {
+        let values = if negatives == 1 { "value" } else { "values" };
+        format!(
+            "{negatives} negative {values}; a slice is a share of a total, which has no \
+             meaning below zero."
+        )
+    } else if data.n == 0 {
+        "there are no rows to draw.".to_string()
+    } else {
+        "no value that can be shown is above zero, so there are no slices to draw.".to_string()
+    }
+}
+
+/// A `Donut`'s total and what it is called, in its hole (Phase 3127, D91). The total is
+/// exact where it fits, then in three figures, then smaller; the label is cut to the hole
+/// and keeps its whole text as its title. `None` is a total one of whose slices is withheld:
+/// subtracting the others from it would give the slice away, so it says so instead.
+fn donut_centre(
+    label: &TextSource,
+    value_format: Option<&Format>,
+    total: Option<f64>,
+    (cx, cy): (f64, f64),
+    inner: f64,
+    shapes: &mut Vec<Shape>,
+) {
+    let label_size = TICK_FONT_SIZE;
+    let label_y = cy - label_size * 0.6;
+    let value_y = cy + CENTRE_VALUE_FONT_SIZE * 0.8;
+    let room = |height: f64| {
+        let chord = (inner * inner - height * height).max(0.0).sqrt();
+        (2.0 * (chord - AXIS_LABEL_PADDING)).max(0.0)
+    };
+    let value_room = room(value_y - cy);
+    let exact = total.map_or_else(
+        || WITHHELD_WORD.to_string(),
+        |total| exact_value_text(value_format, (total * 1e6 + 0.5).floor() / 1e6),
+    );
+    let width = |text: &str| text_width(CENTRE_VALUE_FONT_SIZE, text);
+    let figure = match total {
+        Some(total) if width(&exact) > value_room => decade_tick_text(value_format, true, total),
+        _ => exact.clone(),
+    };
+    let shrunk = (CENTRE_VALUE_FONT_SIZE * value_room / width(&figure)).floor();
+    let size = r2(label_size.max(CENTRE_VALUE_FONT_SIZE.min(shrunk)));
+    let text = if text_width(size, &figure) <= value_room {
+        figure
+    } else {
+        ELLIPSIS.to_string()
+    };
+    let value_style = text_style(None, TextAnchor::Middle, size, Emphasis::Loud);
+    let label_room = room(cy - label_y + label_size * 0.8);
+    let label_style = text_style(
+        Some(LABEL_OPACITY),
+        TextAnchor::Middle,
+        label_size,
+        Emphasis::Normal,
+    );
+    let (label, label_style) = match label {
+        TextSource::Literal(words) => {
+            let cut = truncate_to_width(label_size, label_room, words);
+            let style = if cut == *words {
+                label_style
+            } else {
+                with_tip(words.clone(), label_style)
+            };
+            (TextSource::Literal(cut), style)
+        }
+        other => (other.clone(), label_style),
+    };
+    shapes.push(Shape::Label {
+        x: cx,
+        y: r2(label_y),
+        text: label,
+        style: label_style,
+    });
+    shapes.push(Shape::Label {
+        x: cx,
+        y: r2(value_y),
+        style: if text == exact {
+            value_style
+        } else {
+            with_tip(exact, value_style)
+        },
+        text: TextSource::Literal(text),
+    });
+}
+
 /// Stage 12 (`pieMarks`): the polar arm's wedges and their labels, or the refusal note.
 fn pie_marks<'a>(
     input: &ChartInput<'a>,
@@ -4763,20 +5943,27 @@ fn pie_marks<'a>(
     // which carry the shares) and honours the placement like any other arm. The
     // guard + the shares themselves were lifted above the margins, because the
     // legend's width is layout input.
-    if !pie_refused {
+    if pie_refused {
+        let words = format!(
+            "Chart not rendered: {}",
+            pie_refusal_words(input, data, frm)
+        );
+        shapes.extend(refusal_shapes(input.title, &words));
+    } else {
         let cx = r2((plot_x0 + plot_x1) / 2.0);
         let cy = r2((plot_y0 + plot_y1) / 2.0);
         let radius = 130.0;
 
-        let pt = |a: f64| -> DrawPoint {
+        let pt = |radius: f64, a: f64| -> DrawPoint {
             DrawPoint {
                 x: r2(cx + radius * a.cos()),
                 y: r2(cy + radius * a.sin()),
             }
         };
 
-        let arc_cubics = |a0: f64, a1: f64| -> Vec<CurveCommand> {
-            let segments = (((a1 - a0) / (std::f64::consts::PI / 2.0) - 1e-9).ceil() as i64).max(1);
+        let arc_cubics = |radius: f64, a0: f64, a1: f64| -> Vec<CurveCommand> {
+            let segments =
+                (((a1 - a0).abs() / (std::f64::consts::PI / 2.0) - 1e-9).ceil() as i64).max(1);
             (0..segments)
                 .map(|s| {
                     let t0 = a0 + (a1 - a0) * s as f64 / segments as f64;
@@ -4793,12 +5980,43 @@ fn pie_marks<'a>(
                     CurveCommand::CubicTo {
                         control1: c1,
                         control2: c2,
-                        to: pt(t1),
+                        to: pt(radius, t1),
                     }
                 })
                 .collect()
         };
 
+        // Phase 3127 — a `Donut` is the same circle with its middle left out: each wedge runs
+        // out along the rim and back along the hole.
+        let inner = (input.kind == ChartKind::Donut)
+            .then(|| radius * input.form.inner_radius.unwrap_or(DONUT_INNER_RATIO));
+        let wedge = |a0: f64, a1: f64| -> Vec<CurveCommand> {
+            let (start, back) = match inner {
+                None => {
+                    let centre = CurveCommand::MoveTo(DrawPoint { x: cx, y: cy });
+                    let rim = CurveCommand::LineTo(pt(radius, a0));
+                    (vec![centre, rim], Vec::new())
+                }
+                Some(inner) => {
+                    let mut back = vec![CurveCommand::LineTo(pt(inner, a1))];
+                    back.extend(arc_cubics(inner, a1, a0));
+                    (vec![CurveCommand::MoveTo(pt(radius, a0))], back)
+                }
+            };
+            let end = vec![CurveCommand::Close];
+            [start, arc_cubics(radius, a0, a1), back, end].concat()
+        };
+        // A lone slice's whole ring: the rim one way round and the hole the other, so that
+        // either fill rule leaves the hole open.
+        let ring = |inner: f64, a0: f64| -> Vec<CurveCommand> {
+            let a1 = a0 + 2.0 * std::f64::consts::PI;
+            let circle = |radius: f64, from: f64, to: f64| {
+                let start = vec![CurveCommand::MoveTo(pt(radius, from))];
+                let end = vec![CurveCommand::Close];
+                [start, arc_cubics(radius, from, to), end].concat()
+            };
+            [circle(radius, a0, a1), circle(inner, a1, a0)].concat()
+        };
         let starts: Vec<f64> = {
             let mut acc = 0.0;
             let mut out = Vec::with_capacity(pie_fractions.len() + 1);
@@ -4835,11 +6053,17 @@ fn pie_marks<'a>(
                 if f >= 1.0 - 1e-9 {
                     // A lone 100% category is a circle — there is no
                     // neighbour to separate from, so no padding.
-                    shapes.push(Shape::Circle {
-                        cx,
-                        cy,
-                        r: radius,
-                        style: mark_style,
+                    shapes.push(match inner {
+                        None => Shape::Circle {
+                            cx,
+                            cy,
+                            r: radius,
+                            style: mark_style,
+                        },
+                        Some(inner) => Shape::Curve {
+                            commands: ring(inner, top),
+                            style: mark_style,
+                        },
                     });
                 } else {
                     let a0 = top + 2.0 * std::f64::consts::PI * starts[i] + half_gap;
@@ -4849,19 +6073,17 @@ fn pie_marks<'a>(
                     // sweeping the wrong way round the circle, which is a
                     // wrong picture, not a small one.
                     if a1 > a0 {
-                        let mut cmds = vec![
-                            CurveCommand::MoveTo(DrawPoint { x: cx, y: cy }),
-                            CurveCommand::LineTo(pt(a0)),
-                        ];
-                        cmds.extend(arc_cubics(a0, a1));
-                        cmds.push(CurveCommand::Close);
                         shapes.push(Shape::Curve {
-                            commands: cmds,
+                            commands: wedge(a0, a1),
                             style: mark_style,
                         });
                     }
                 }
             }
+        }
+        if let (Some(inner), Some(label)) = (inner, &input.form.centre_label) {
+            let total = (!input.form.withholds).then(|| pie_values.iter().sum());
+            donut_centre(label, input.value_format, total, (cx, cy), inner, shapes);
         }
     }
 }
@@ -4885,13 +6107,13 @@ fn accessible_summary_of<'a>(
     let event_markers = &x_axis.event_markers;
     let x_bands = &x_axis.x_bands;
     let is_continuous_x = x_axis.is_continuous_x;
-    let temporal_step = x_axis.temporal_step;
+    let time_step = x_axis.time_step;
     let x_nice_lo = x_axis.x_nice_lo;
     let x_nice_hi = x_axis.x_nice_hi;
     let x_step = x_axis.x_step;
     let pie_refused = frm.pie_refused;
     let y_tick_text = |v: f64| -> String { v_axis.tick_text(v) };
-    let x_tick_text = |v: f64| -> String { x_tick_text_with(temporal_step, x_step, v) };
+    let x_tick_text = |v: f64| -> String { x_tick_text_with(time_step, x_step, v) };
     // ── The accessible summary (Phase 921) ───────────────────────────────────
     //
     // The grammar is stated at the section head above and normatively in §4i;
@@ -4924,7 +6146,18 @@ fn accessible_summary_of<'a>(
         // The extent clause follows the X AXIS's own kind, not the chart's: a
         // band axis states its first and last category, a continuous axis its
         // domain endpoints through that axis's own tick formatter.
-        let extent_clause = if is_continuous_x {
+        let bins = &input.form.bins;
+        let extent_clause = if kind == ChartKind::Histogram {
+            let bins = bins.first().zip(bins.last());
+            bins.map_or("no bins".to_string(), |((from, _), (_, to))| {
+                let head = if n == 1 {
+                    "1 bin".to_string()
+                } else {
+                    format!("{n} bins")
+                };
+                format!("{head}: {} to {}", format_num(*from), format_num(*to))
+            })
+        } else if is_continuous_x {
             if n == 0 {
                 "no points".to_string()
             } else {
@@ -4964,6 +6197,22 @@ fn accessible_summary_of<'a>(
         // the annotation clauses below print numbers on the same axis and must
         // say the same thing about their magnitude.
         let unit_suffix = v_axis.unit_suffix();
+        // Phase 3127 — a scale that does not start at zero, or is not linear, is said before
+        // any value read on it.
+        let right_scale = v_axis.right.as_ref().and_then(|right| right.scale.as_ref());
+        let scales = [
+            ("Value axis", v_axis.scale.as_ref()),
+            ("Right axis", right_scale),
+        ];
+        clauses.extend(scales.into_iter().filter_map(|(name, scale)| match scale? {
+            ChartYScale::IncludeZero => None,
+            ChartYScale::FitData => Some(format!("{name} does not start at zero")),
+            ChartYScale::Log10 => Some(format!("{name} is logarithmic")),
+            ChartYScale::SymLog { linear_threshold } => Some(format!(
+                "{name} is symmetric logarithmic, linear within {} of zero",
+                format_num(*linear_threshold)
+            )),
+        }));
 
         // The peak is the largest SINGLE DATUM — never a stacked total, because
         // the clause names one series at one category and a total belongs to
@@ -4986,7 +6235,7 @@ fn accessible_summary_of<'a>(
             Some(format!(
                 "Peak {} at {}, {}{}",
                 clamp_text(SUMMARY_MAX_NAME_CHARS, &plotted[j].words),
-                clamp_text(SUMMARY_MAX_NAME_CHARS, categories[i]),
+                clamp_text(SUMMARY_MAX_NAME_CHARS, data.names[i]),
                 axis.tick_text(v),
                 axis.unit_suffix()
             ))
@@ -5126,6 +6375,16 @@ fn accessible_summary_of<'a>(
         band_pairs.sort_by_key(|(i, _)| *i);
         let band_items: Vec<String> = band_pairs.into_iter().map(|(_, s)| s).collect();
         clauses.extend(annotation_clause("band", "bands", &band_items));
+        let reference_x_items: Vec<String> = data
+            .reference_lines_x
+            .iter()
+            .map(|(v, label)| format!("{}{}", x_tick_text(*v), annotation_label_words(*label)))
+            .collect();
+        clauses.extend(annotation_clause(
+            "x reference line",
+            "x reference lines",
+            &reference_x_items,
+        ));
 
         Some(TextSource::Literal(clamp_text(
             SUMMARY_MAX_CHARS,
@@ -5173,10 +6432,22 @@ pub fn lower_chart_with(
     rows: &[LowerRow],
 ) -> DrawingSpec {
     let columns = y_fields.iter().map(|field| column_series(field)).collect();
+    let plotted = plotted_series(kind, stacked, None, columns);
+    if kind == ChartKind::Histogram {
+        let words = "a histogram needs the end of each of its bins, which only a chart's own \
+                     declaration names.";
+        return refusal_drawing(title, words);
+    }
+    let titles = &ChartTitles {
+        legend_position: titles
+            .legend_position
+            .filter(|at| *at != ChartLegendPosition::EndsWithSeries || only_lines(kind, &plotted)),
+        ..*titles
+    };
     let input = ChartInput {
         kind,
         x_field,
-        plotted: &plotted_series(kind, stacked, None, columns),
+        plotted: &plotted,
         normalized: false,
         facts: &[],
         title,
@@ -5185,6 +6456,7 @@ pub fn lower_chart_with(
         value_format,
         y2_format: None,
         style,
+        form: &ChartForm::default(),
         rows,
     };
     lower_input(&input, false).0
@@ -5198,12 +6470,30 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
     let v_axis = value_axis(input, &data);
     let x_axis = category_axis(input, &data);
     let frm = frame(input, &data, &v_axis, &x_axis);
-    let legend_box = legend_layout(input, &data, &frm);
-    let plot = plot_area(input, &data, &x_axis, &frm, &legend_box);
+    let laid_out = |ends_admitted: bool| {
+        let legend_box = legend_layout(input, &data, &frm, ends_admitted);
+        let plot = plot_area(&data, &v_axis, &x_axis, &frm, &legend_box);
+        (legend_box, plot)
+    };
+    let (mut legend_box, mut plot) = laid_out(true);
+    // Phase 3127 — the names at the ends of the lines, or the legend where they do not fit.
+    let mut names_at_ends = Vec::new();
+    let mut unplaced = 0;
+    if legend_box.legend_pos == ChartLegendPosition::EndsWithSeries {
+        let places = DatumPlaces::of(&input.form.bins, &data, &x_axis, &frm, &plot);
+        match series_ends(&data, &v_axis, &frm, &legend_box, &plot, &places) {
+            Some(names) => names_at_ends = names,
+            None => {
+                unplaced = legend_box.legend_entries.len();
+                (legend_box, plot) = laid_out(false);
+            }
+        }
+    }
     let accessible_summary = accessible_summary_of(input, &data, &v_axis, &x_axis, &frm);
     let measure = |series_shapes: &[Shape], data_labels: usize, annotation_labels: usize| {
-        measured.then(|| {
-            layout_measures(
+        measured.then(|| LayoutMeasures {
+            unplaced_series_labels: unplaced,
+            ..layout_measures(
                 input,
                 &data,
                 &v_axis,
@@ -5220,6 +6510,9 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
     let mut shapes: Vec<Shape> = Vec::new();
     if data.is_pie {
         pie_marks(input, &v_axis, &data, &frm, &plot, &mut shapes);
+        if frm.pie_refused {
+            return (drawing(title, shapes, None), measure(&[], 0, 0));
+        }
         // Painter's order on the polar arm since Phase 880: wedges, then the
         // shared legend, then the titles — the same slot the legend takes on
         // every cartesian arm.
@@ -5240,8 +6533,10 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
         &mut shapes,
     );
     let marks_from = shapes.len();
-    let places = DatumPlaces::of(&data, &x_axis, &frm, &plot);
+    let places = DatumPlaces::of(&input.form.bins, &data, &x_axis, &frm, &plot);
     series_marks(input, &data, &v_axis, &places, &plot, &mut shapes);
+    let marks_to = shapes.len();
+    shapes.extend(names_at_ends);
     let labels_from = shapes.len();
     let annotations = annotation_marks(&data, &v_axis, &x_axis, &frm, &plot, &chrome);
     data_labels(
@@ -5257,7 +6552,7 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
         &mut shapes,
     );
     let measures = measure(
-        &shapes[marks_from..labels_from],
+        &shapes[marks_from..marks_to],
         shapes.len() - labels_from,
         annotations.annotation_label_shapes.len(),
     );
@@ -5289,11 +6584,13 @@ fn text_of(row: &crate::canonical::JVal, field: &str) -> String {
 /// `y_fields` slot as a number (missing / non-numeric / non-finite reads
 /// `0.0`, the reference `numericOf` with the Phase 640 non-finite guard).
 pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[String]) -> LowerRow {
-    let numeric_of = |field: &str| present_value_of(row, field).unwrap_or(0.0);
     LowerRow {
         category: text_of(row, x_field),
-        x_value: numeric_of(x_field),
-        values: y_fields.iter().map(|yf| Some(numeric_of(yf))).collect(),
+        x_value: present_value_of(row, x_field).unwrap_or(0.0),
+        values: y_fields
+            .iter()
+            .map(|yf| present_value_of(row, yf))
+            .collect(),
     }
 }
 
@@ -5347,6 +6644,12 @@ pub fn derived_series_fields(x_field: &str, rows: &[crate::canonical::JVal]) -> 
     fields
 }
 
+/// The column a histogram's bins end at.
+fn bin_end_of(spec: &crate::wire::ChartSpec) -> Option<&String> {
+    let histogram = spec.kind == ChartKind::Histogram;
+    spec.bin_end_field.as_ref().filter(|_| histogram)
+}
+
 /// The series a chart plots over `rows`: its authored `y_fields`, or — when the
 /// list is empty — the columns [`derived_series_fields`] reads off the rows. A chart
 /// that states its series in `series` (Phase 3126) plots those columns.
@@ -5357,31 +6660,55 @@ pub fn series_fields_of(
     if let Some(stated) = stated_series(spec) {
         stated.into_iter().map(|s| s.field).collect()
     } else if spec.y_fields.is_empty() {
-        derived_series_fields(&spec.x_field, rows)
+        // A bin's end says where a value stands, as the x field does; it is not a series.
+        let mut fields = derived_series_fields(&spec.x_field, rows);
+        fields.retain(|field| bin_end_of(spec) != Some(field));
+        fields
     } else {
         spec.y_fields.clone()
     }
 }
 
-/// The drawing a refused lowering produces: the canvas, no shapes, and the
-/// refusal as the accessible description — the reference host's refusal drawing.
-fn refusal_drawing(title: Option<&TextSource>, refusal: &ChartRefusal) -> DrawingSpec {
-    let ChartRefusal {
-        code,
-        observed,
-        limit,
-    } = refusal;
-    let reason = match (*code, observed) {
-        ("negative-shares", 1) => {
-            "1 negative value; a share of a total has no meaning below zero".to_string()
-        }
-        ("negative-shares", _) => {
-            format!("{observed} negative values; a share of a total has no meaning below zero")
-        }
-        _ => format!("{observed} series exceeds the limit of {limit}"),
+/// The marks of a chart that is not drawn (Phase 3127, D91): its title, and under it why, in
+/// the text ink and wrapped to the canvas. An empty box says nothing to a reader who can see
+/// it.
+fn refusal_shapes(title: Option<&TextSource>, words: &str) -> Vec<Shape> {
+    let x = r2(MARGIN_RIGHT);
+    let line_height = text_line_height(TICK_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR);
+    let below = if title.is_some() {
+        TITLE_BASELINE_Y
+    } else {
+        0.0
     };
-    let description = format!("Chart not rendered: {reason}.");
-    drawing(title, Vec::new(), Some(TextSource::Literal(description)))
+    let label = |y: f64, text: TextSource, size: f64, emphasis: Emphasis| Shape::Label {
+        x,
+        y,
+        text,
+        style: text_style(None, TextAnchor::Start, size, emphasis),
+    };
+    let lines = wrap_to_width(TICK_FONT_SIZE, W - 2.0 * MARGIN_RIGHT, words);
+    let lines = lines.into_iter().enumerate().map(|(i, line)| {
+        let y = r2(below + line_height * (i + 2) as f64);
+        label(
+            y,
+            TextSource::Literal(line),
+            TICK_FONT_SIZE,
+            Emphasis::Normal,
+        )
+    });
+    title
+        .map(|t| label(below, t.clone(), TITLE_FONT_SIZE, Emphasis::Loud))
+        .into_iter()
+        .chain(lines)
+        .collect()
+}
+
+/// The drawing of a refused chart: the canvas and the refusal in words, which are its
+/// accessible description too.
+fn refusal_drawing(title: Option<&TextSource>, why: &str) -> DrawingSpec {
+    let words = format!("Chart not rendered: {why}");
+    let shapes = refusal_shapes(title, &words);
+    drawing(title, shapes, Some(TextSource::Literal(words)))
 }
 
 /// Lower a wire `Chart` over its resolved rows under `style`: the series it
@@ -5411,8 +6738,10 @@ pub struct ChartReading {
     plotted: Vec<PlottedSeries>,
     /// Whether the left axis measures shares.
     normalized: bool,
-    /// How many of the values a share would be read from are below zero.
-    negative_shares: usize,
+    /// The members it is drawn by, and the bins of a histogram.
+    form: ChartForm,
+    /// Why it is not drawn, where it is not: the finding, and its words.
+    refusal: Option<Refusal>,
     /// Per series and row, the fact id of a present value; empty for a series with no
     /// fact column.
     facts: Vec<Vec<Option<String>>>,
@@ -5422,10 +6751,6 @@ pub struct ChartReading {
 pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]) -> ChartReading {
     use crate::canonical::JVal;
     let stated = stated_series(spec);
-    // Phase 3126 — a stated series, and a chart of shares, read a missing value as
-    // missing: nothing is drawn for it and it is no part of a total. A withheld row's
-    // values (which this lowering does not mark) are never read there either.
-    let reads_gaps = stated.is_some();
     let series = stated.unwrap_or_else(|| {
         let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
             spec.y_fields.clone()
@@ -5435,7 +6760,11 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
         y_fields.iter().map(|field| column_series(field)).collect()
     });
     let y_fields: Vec<String> = series.iter().map(|s| s.field.clone()).collect();
-    let plotted = plotted_series(spec.kind, spec.stacked, spec.fact_field.as_ref(), series);
+    let mut plotted = plotted_series(spec.kind, spec.stacked, spec.fact_field.as_ref(), series);
+    let one_series_kind = draws_series(spec.kind) || spec.kind == ChartKind::Scatter;
+    if let ([s], true, None) = (&mut plotted[..], one_series_kind, &spec.series) {
+        s.interval = spec.interval.clone();
+    }
     let normalized = normalized_applies(spec, &plotted);
     let withheld = |row: &JVal| {
         let cell = spec.withheld_field.as_ref().and_then(|f| row.field(f));
@@ -5447,26 +6776,36 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
     let rows = if within_cap { rows } else { &[] };
     let read: Vec<LowerRow> = rows
         .iter()
-        .map(|row| {
-            if reads_gaps || normalized {
-                LowerRow {
-                    values: y_fields.iter().map(|f| released(row, f)).collect(),
-                    ..project_row(row, &spec.x_field, &[])
-                }
-            } else {
-                project_row(row, &spec.x_field, &y_fields)
-            }
+        .map(|row| LowerRow {
+            values: y_fields.iter().map(|f| released(row, f)).collect(),
+            ..project_row(row, &spec.x_field, &[])
         })
         .collect();
-    let negative_shares = if normalized {
-        let shares = |r: &LowerRow| {
-            let stacked = plotted.iter().zip(&r.values).filter(|(s, _)| s.stacked);
-            stacked.filter(|(_, v)| v.is_some_and(|v| v < 0.0)).count()
-        };
-        read.iter().map(shares).sum()
+    let mut form = chart_form(spec, &plotted, normalized);
+    form.withholds = rows.iter().any(withheld);
+    let refusal = if within_cap {
+        unordered_bins(spec, &y_fields, rows)
+            .or_else(|| unplaced_instants(spec, &read))
+            .or_else(|| shares_below_zero(&plotted, normalized, &read))
+            .or_else(|| {
+                non_positive_logarithms(spec, &form, &plotted, &read, |i, column| {
+                    released(&rows[i], column)
+                })
+            })
     } else {
-        0
+        Some(too_many_series(y_fields.len(), MAX_SERIES))
     };
+    if let (Some(end), None) = (bin_end_of(spec), &refusal) {
+        let bound = |row: &JVal, column: &str| present_value_of(row, column).unwrap_or(0.0);
+        let bins = rows
+            .iter()
+            .map(|row| (bound(row, &spec.x_field), bound(row, end)));
+        form.bins = bins.collect();
+        let name = |(row, read): (&JVal, &LowerRow)| {
+            format!("{}{INTERVAL_DASH}{}", read.category, text_of(row, end))
+        };
+        form.bin_names = rows.iter().zip(&read).map(name).collect();
+    }
     let facts = plotted
         .iter()
         .map(|s| {
@@ -5486,7 +6825,8 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
         rows: read,
         plotted,
         normalized,
-        negative_shares,
+        form,
+        refusal,
         facts,
     }
 }
@@ -5497,29 +6837,180 @@ pub fn lower_read(
     reading: &ChartReading,
     style: &ChartLowerStyle,
 ) -> DrawingSpec {
-    match refusal_of(reading) {
-        Some(refusal) => refusal_drawing(spec.title.as_ref(), &refusal),
+    match &reading.refusal {
+        Some((_, why)) => refusal_drawing(spec.title.as_ref(), why),
         None => lower_admitted(spec, reading, style, false).0,
     }
 }
 
-/// The refusal of a chart plotting more series than [`MAX_SERIES`], or of a chart of
-/// shares holding a negative value (Phase 3126): a share of a total is read off values
-/// that add up to it.
-fn refusal_of(reading: &ChartReading) -> Option<ChartRefusal> {
-    let observed = reading.y_fields.len();
-    if observed > MAX_SERIES {
-        return Some(ChartRefusal {
-            code: "too-many-series",
-            limit: MAX_SERIES,
-            observed,
-        });
+/// Why a chart is not drawn: the finding as data, and its words to follow "Chart not
+/// rendered: ". No drawing may say a withheld value, and neither may these.
+type Refusal = (ChartRefusal, String);
+
+fn refused(code: &'static str, limit: usize, observed: usize, why: String) -> Refusal {
+    let refusal = ChartRefusal {
+        code,
+        limit,
+        observed,
+    };
+    (refusal, why)
+}
+
+fn too_many_series(observed: usize, limit: usize) -> Refusal {
+    let why = format!("{observed} series exceeds the limit of {limit}.");
+    refused("too-many-series", limit, observed, why)
+}
+
+/// ` (n such values)`, where there is more than the one named.
+fn and_others(count: usize) -> String {
+    if count == 1 {
+        String::new()
+    } else {
+        format!(" ({count} such values)")
     }
-    (reading.negative_shares > 0).then_some(ChartRefusal {
-        code: "negative-shares",
-        limit: 0,
-        observed: reading.negative_shares,
-    })
+}
+
+/// The first bin that is wrong, by its place in the rows, with the refusal's code and what
+/// is wrong with it, to follow "bin 3" (Phase 3127, D91). A bin holds its start and not its
+/// end; the bins come in ascending order, do not overlap, and are all one width, so a bar's
+/// height alone says how many a bin holds. Two bounds that differ by a millionth of a bin
+/// are the same bound: adding a width up leaves `0.30000000000000004` beside `0.3`.
+fn first_bin_problem(
+    bins: &[(Option<f64>, Option<f64>)],
+) -> Option<(usize, &'static str, &'static str)> {
+    let whole = |bin: &(Option<f64>, Option<f64>)| bin.0.zip(bin.1).filter(|(a, b)| b > a);
+    let width = bins.iter().find_map(whole).map(|(a, b)| b - a);
+    let slack = 0.000001 * width.unwrap_or(0.0);
+    let mut before: (Option<f64>, Option<f64>) = (None, None);
+    for (at, bin) in bins.iter().enumerate() {
+        let (Some(a), Some(b)) = *bin else {
+            return Some((at, "bin-unbounded", "has a bound that is not a number"));
+        };
+        if b <= a {
+            return Some((at, "bin-empty", "ends at or before its start"));
+        }
+        if before.0.is_some_and(|start| a < start) {
+            return Some((at, "bin-out-of-order", "starts before the bin ahead of it"));
+        }
+        if before.1.is_some_and(|end| a < end - slack) {
+            return Some((at, "bin-overlapping", "overlaps the bin ahead of it"));
+        }
+        if width.is_some_and(|width| (b - a - width).abs() > slack) {
+            return Some((at, "bin-unequal", "is not as wide as the first bin"));
+        }
+        before = *bin;
+    }
+    None
+}
+
+fn unordered_bins(
+    spec: &crate::wire::ChartSpec,
+    y_fields: &[String],
+    rows: &[crate::canonical::JVal],
+) -> Option<Refusal> {
+    if spec.kind != ChartKind::Histogram {
+        return None;
+    }
+    if y_fields.len() != 1 {
+        return Some(too_many_series(y_fields.len(), 1));
+    }
+    let end = |row| bin_end_of(spec).and_then(|end| present_value_of(row, end));
+    let bins: Vec<_> = rows
+        .iter()
+        .map(|row| (present_value_of(row, &spec.x_field), end(row)))
+        .collect();
+    let (at, code, problem) = first_bin_problem(&bins)?;
+    let (bin, count) = (at + 1, rows.len());
+    let why = format!(
+        "bin {bin} of {count} {problem}; a histogram's bins are in order, do not overlap and \
+         are all one width."
+    );
+    Some(refused(code, count, bin, why))
+}
+
+fn unplaced_instants(spec: &crate::wire::ChartSpec, read: &[LowerRow]) -> Option<Refusal> {
+    if spec.x_scale != Some(ChartXScale::Instant) || !draws_time_axis(spec.kind, spec.x_scale) {
+        return None;
+    }
+    let texts = read.iter().map(|r| r.category.as_str());
+    let unplaced: Vec<&str> = texts
+        .filter(|text| time_place(spec.x_scale, text).is_none())
+        .collect();
+    let first = match *unplaced.first()? {
+        "" => "an empty cell".to_string(),
+        text => format!("'{}'", clamp_text(SUMMARY_MAX_NAME_CHARS, text)),
+    };
+    let why = format!(
+        "{first} is not a timestamp the time axis can place{}; write one as 2026-03-01T09:30Z.",
+        and_others(unplaced.len())
+    );
+    Some(refused("not-an-instant", 0, unplaced.len(), why))
+}
+
+fn shares_below_zero(
+    plotted: &[PlottedSeries],
+    normalized: bool,
+    read: &[LowerRow],
+) -> Option<Refusal> {
+    let shares = |r: &LowerRow| {
+        let stacked = plotted.iter().zip(&r.values).filter(|(s, _)| s.stacked);
+        stacked.filter(|(_, v)| v.is_some_and(|v| v < 0.0)).count()
+    };
+    let count: usize = read.iter().filter(|_| normalized).map(shares).sum();
+    let values = match count {
+        0 => return None,
+        1 => "1 negative value".to_string(),
+        _ => format!("{count} negative values"),
+    };
+    let why = format!("{values}; a share of a total has no meaning below zero.");
+    Some(refused("negative-shares", 0, count, why))
+}
+
+/// A value at or below zero has no place on a logarithmic axis, and dropping it or drawing
+/// it at the axis's foot would say something it does not.
+fn non_positive_logarithms(
+    spec: &crate::wire::ChartSpec,
+    form: &ChartForm,
+    plotted: &[PlottedSeries],
+    read: &[LowerRow],
+    released: impl Fn(usize, &str) -> Option<f64>,
+) -> Option<Refusal> {
+    let mut first: Option<String> = None;
+    let mut count = 0;
+    for s in plotted {
+        let (scale, format) = if s.secondary {
+            (&form.y2_scale, &spec.y2_format)
+        } else {
+            (&form.y_scale, &spec.value_format)
+        };
+        if !matches!(scale, Some(ChartYScale::Log10)) {
+            continue;
+        }
+        let ends = s.interval.iter().flat_map(|i| [&i.low, &i.high]);
+        let columns: Vec<&String> = [&s.field].into_iter().chain(ends).collect();
+        for (i, row) in read.iter().enumerate() {
+            for v in columns.iter().filter_map(|column| released(i, column)) {
+                if v > 0.0 {
+                    continue;
+                }
+                count += 1;
+                first.get_or_insert_with(|| {
+                    format!(
+                        "'{}' holds {} at '{}'",
+                        clamp_text(SUMMARY_MAX_NAME_CHARS, &s.words),
+                        exact_value_text(format.as_ref(), v),
+                        clamp_text(SUMMARY_MAX_NAME_CHARS, &row.category)
+                    )
+                });
+            }
+        }
+    }
+    let why = format!(
+        "{}, and a logarithmic axis has no place for a value at or below zero{}.",
+        first?,
+        and_others(count)
+    );
+    Some(refused("non-positive-on-log", 0, count, why))
 }
 
 /// A chart within the caps, lowered with its spec's own declarations.
@@ -5536,9 +7027,9 @@ fn lower_admitted(
         x_title: spec.x_title.as_ref(),
         y_title: spec.y_title.as_ref(),
         subtitle: spec.subtitle.as_ref(),
-        legend_position: spec.legend_position,
+        legend_position: reading.form.legend_position,
         data_labels: spec.data_labels,
-        x_scale: spec.x_scale,
+        x_scale: reading.form.x_scale,
         annotations: spec.annotations.as_deref(),
     };
     let input = ChartInput {
@@ -5553,6 +7044,7 @@ fn lower_admitted(
         value_format: spec.value_format.as_ref(),
         y2_format: spec.y2_format.as_ref(),
         style,
+        form: &reading.form,
         rows: &reading.rows,
     };
     lower_input(&input, measured)
@@ -5740,10 +7232,10 @@ pub fn try_lower_with_diagnostics(
     style: &ChartLowerStyle,
 ) -> ChartLowering {
     let reading = read_chart(spec, rows);
-    if let Some(refusal) = refusal_of(&reading) {
+    if let Some((refusal, why)) = &reading.refusal {
         return ChartLowering::Refused {
-            drawing: refusal_drawing(spec.title.as_ref(), &refusal),
-            refusal,
+            drawing: refusal_drawing(spec.title.as_ref(), why),
+            refusal: refusal.clone(),
         };
     }
     let lowers_all_of_it =
@@ -5772,7 +7264,7 @@ fn declares_an_unread_layout(spec: &crate::wire::ChartSpec, reading: &ChartReadi
             spec.kind,
             ChartKind::Line | ChartKind::Area | ChartKind::Scatter
         );
-    (bar && horizontal && all_bars && spec.x_scale != Some(ChartXScale::Temporal))
+    (bar && horizontal && all_bars && !is_time_scale(spec.x_scale))
         || (faceting_kind && spec.facet_field.is_some())
 }
 
@@ -5787,6 +7279,9 @@ struct LayoutMeasures {
     truncated_legend_labels: usize,
     suppressed_data_labels: usize,
     suppressed_annotation_labels: usize,
+    /// The series whose names were to stand at the ends of their lines and are in the
+    /// legend instead.
+    unplaced_series_labels: usize,
     legend_placement: Option<ChartLegendPosition>,
     legend_band_overflow: Option<(f64, f64)>,
     hidden_legend_entries: usize,
@@ -5815,7 +7310,9 @@ fn declared_annotation_labels(data: &SeriesData<'_>, x_axis: &CategoryAxis<'_>) 
     let value_bands = data.value_bands.iter().map(|(_, _, _, label)| label);
     let markers = x_axis.event_markers.iter().map(|(_, label)| label);
     let x_bands = x_axis.x_bands.iter().map(|(_, _, _, label)| label);
+    let lines_x = data.reference_lines_x.iter().map(|(_, label)| label);
     lines
+        .chain(lines_x)
         .chain(value_bands)
         .chain(markers)
         .chain(x_bands)
@@ -5913,7 +7410,12 @@ fn layout_measures(
             ..shared
         };
     }
-    let ticks = x_axis.x_ticks.len();
+    let ticks = if plot.x_days.is_empty() {
+        x_axis.x_ticks.len()
+    } else {
+        let labels = plot.x_label_texts.iter();
+        labels.filter(|text| !text.is_empty()).count()
+    };
     let positions: std::collections::HashSet<u64> = x_axis
         .x_values
         .iter()
@@ -5934,13 +7436,7 @@ fn layout_measures(
             _ => 1,
         },
         truncated_tick_labels: value_ticks
-            + truncated_count(
-                x_axis
-                    .x_ticks
-                    .iter()
-                    .map(|&t| x_tick_text_with(x_axis.temporal_step, x_axis.x_step, t)),
-                &plot.x_label_texts,
-            ),
+            + truncated_count(&plot.x_labels_authored, &plot.x_label_texts),
         scatter_marks,
         scatter_cells,
         ..shared
@@ -5995,6 +7491,12 @@ fn diagnostics_of(m: &LayoutMeasures) -> ChartLayoutDiagnostics {
         findings.push(finding(counted(
             "legend-entries-hidden",
             m.hidden_legend_entries,
+        )));
+    }
+    if m.unplaced_series_labels > 0 {
+        findings.push(finding(counted(
+            "series-labels-unplaced",
+            m.unplaced_series_labels,
         )));
     }
     if plot_area_fraction < MINIMUM_PLOT_AREA_FRACTION {
@@ -6086,24 +7588,16 @@ pub struct ChartTable {
 /// Whether a chart declares, where it applies, a field this lowering does not
 /// read (see the section comment): such a chart offers no table.
 fn declares_an_unread_field(spec: &crate::wire::ChartSpec, reading: &ChartReading) -> bool {
-    let one_series_kind = matches!(
-        spec.kind,
-        ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter
-    );
     let sortable_kind = matches!(
         spec.kind,
-        ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Pie
+        ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Pie | ChartKind::Donut
     );
     let scatter = matches!(spec.kind, ChartKind::Scatter);
     matches!(spec.kind, ChartKind::Heatmap)
         || spec.withheld_field.is_some()
-        || (spec.interval.is_some()
-            && stated_series(spec).is_none()
-            && reading.y_fields.len() == 1
-            && one_series_kind)
-        || reading.plotted.iter().any(|s| s.unread_interval)
+        || reading.plotted.iter().any(|s| s.interval.is_some())
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
-        || (spec.sort_by.is_some() && sortable_kind && spec.x_scale != Some(ChartXScale::Temporal))
+        || (spec.sort_by.is_some() && sortable_kind && !is_time_scale(spec.x_scale))
 }
 
 /// A row's PRESENT value at `field`: a finite number, a boolean as 1 or 0, else
@@ -6138,7 +7632,7 @@ pub fn table_of_read(
     if rows.is_empty() || rows.len() > TABLE_MAX_POINTS {
         return None;
     }
-    if refusal_of(reading).is_some() || declares_an_unread_field(spec, reading) {
+    if reading.refusal.is_some() || declares_an_unread_field(spec, reading) {
         return None;
     }
     let plotted = &reading.plotted;
@@ -6146,8 +7640,10 @@ pub fn table_of_read(
         let words = summary_kind_words(spec.kind, reading.normalized, plotted);
         TextSource::Literal(format!("{words} data"))
     });
-    let mut columns = Vec::with_capacity(plotted.len() + 1);
+    let bin_end = bin_end_of(spec);
+    let mut columns = Vec::with_capacity(plotted.len() + 2);
     columns.push(spec.x_field.clone());
+    columns.extend(bin_end.cloned());
     // Phase 3126 — each series is headed in the words the legend uses, and its values are
     // the rows' own (never a share of a total) in its own axis's format.
     columns.extend(plotted.iter().map(|s| s.words.clone()));
@@ -6158,15 +7654,15 @@ pub fn table_of_read(
         .map(|(row, read)| {
             let mut cells = Vec::with_capacity(columns.len());
             cells.push(read.category.clone());
+            cells.extend(bin_end.map(|end| text_of(row, end)));
             cells.extend(plotted.iter().map(|s| {
                 let format = if s.secondary {
                     &spec.y2_format
                 } else {
                     &spec.value_format
                 };
-                present_value_of(row, &s.field).map_or_else(String::new, |v| {
-                    format_value(format.as_ref(), 1.0, false, v, v)
-                })
+                present_value_of(row, &s.field)
+                    .map_or_else(String::new, |v| exact_value_text(format.as_ref(), v))
             }));
             cells
         })

@@ -19,8 +19,8 @@ use fuaran_rs::canonical::{JVal, parse};
 use fuaran_rs::render::BindingSources;
 use fuaran_rs::render::chart_lowering::{
     ChartAxisUnitMode, ChartLowerStyle, ChartLowering, ChartTable, ChartTitles, MAX_SERIES,
-    TABLE_ROW_LIMIT, derived_series_fields, lower_chart_with, lower_spec, project_row, table_model,
-    try_lower_with_diagnostics,
+    TABLE_ROW_LIMIT, derived_series_fields, lower_chart_with, lower_spec, project_row, read_chart,
+    table_model, try_lower_with_diagnostics,
 };
 use fuaran_rs::render::egress::deny_non_local_egress;
 use fuaran_rs::render::server::{ChartTablePolicy, render_to_html_with_chart_table};
@@ -430,15 +430,6 @@ fn lowering_is_deterministic() {
 // read as the wire `Chart` it describes and lowered through `lower_spec`, the path
 // the server renderer takes.
 
-/// The derived-series cases whose golden draws a MISSING value as a gap (WIRE_FORMAT
-/// §3.6.36's gap rule, re-cut by the reference host's Phase 2809), which this host's
-/// lowering does not yet apply: it still draws a missing value as a zero-height mark.
-/// The gap rule, and the byte-identity of these cases with it, are Phase 2808's
-/// (fuaran#2808). Until then each is pinned to the derived SERIES the reference
-/// reads and to the substitution law below, and asserted to differ from its golden,
-/// so the entry turns red the moment the gap rule lands and must then be removed.
-const DERIVED_AWAITING_THE_GAP_RULE: &[&str] = &["derived-mixed-columns"];
-
 fn derived_dir() -> std::path::PathBuf {
     common::corpus_root()
         .join("chart-lowering")
@@ -482,35 +473,19 @@ fn every_derived_series_case_lowers_to_its_golden() {
             "{name} is no longer a case"
         );
     }
-    for awaiting in DERIVED_AWAITING_THE_GAP_RULE {
-        assert!(
-            names.iter().any(|n| n == awaiting),
-            "{awaiting} is no longer a case"
-        );
-    }
-    let mut certified = 0;
     for name in &names {
         let (spec, rows) = derived_case(name);
         assert!(spec.y_fields.is_empty(), "{name}: names its series");
         let golden = std::fs::read_to_string(derived_dir().join(format!("{name}.expected.json")))
             .expect("golden");
         let produced = derived_lowered(&format!("chart-{name}"), &spec, &rows);
-        if DERIVED_AWAITING_THE_GAP_RULE.contains(&name.as_str()) {
-            assert_ne!(
-                produced,
-                golden.trim(),
-                "{name} now matches its golden: remove it from DERIVED_AWAITING_THE_GAP_RULE"
-            );
-        } else {
-            assert_eq!(
-                produced,
-                golden.trim(),
-                "{name}: lowering drifted from the F# golden"
-            );
-            certified += 1;
-        }
+        assert_eq!(
+            produced,
+            golden.trim(),
+            "{name}: lowering drifted from the F# golden"
+        );
     }
-    assert!(certified >= 5, "only {certified} derived cases certified");
+    assert!(names.len() >= 6, "only {} derived cases", names.len());
 }
 
 #[test]
@@ -556,6 +531,16 @@ fn derived_series_lower_to_the_bytes_of_the_chart_naming_the_same_columns() {
     );
 }
 
+fn label_text(shape: &fuaran_rs::wire::Shape) -> Option<&str> {
+    match shape {
+        fuaran_rs::wire::Shape::Label {
+            text: fuaran_rs::wire::TextSource::Literal(words),
+            ..
+        } => Some(words),
+        _ => None,
+    }
+}
+
 #[test]
 fn over_the_series_cap_is_the_refusal_never_a_truncation() {
     let (spec, rows) = derived_case("derived-over-series-cap");
@@ -564,7 +549,11 @@ fn over_the_series_cap_is_the_refusal_never_a_truncation() {
         MAX_SERIES + 1
     );
     let drawing = lower_spec(&spec, &rows, &ChartLowerStyle::default());
-    assert!(drawing.shapes.is_empty());
+    // Phase 3127 — the title and the refusal in words, and nothing of the data.
+    let texts: Vec<_> = drawing.shapes.iter().filter_map(label_text).collect();
+    assert_eq!(texts.len(), drawing.shapes.len());
+    let limit = format!("Chart not rendered: {} series exceeds", MAX_SERIES + 1);
+    assert!(texts.last().is_some_and(|words| words.starts_with(&limit)));
     assert_eq!(table_model(&spec, &rows), None);
 }
 
@@ -1096,12 +1085,18 @@ fn series_case(
     (node.id, spec, rows.clone())
 }
 
-#[test]
-fn every_series_case_is_its_three_goldens_or_a_listed_absence() {
-    let dir = common::corpus_root().join("chart-lowering").join("series");
+/// Every case of a family whose cases each have three goldens is all three, or is one of
+/// the `absent`, which this host must still draw otherwise than its golden.
+fn certify_three_goldens(family: &str, at_least: usize, absent: &[&str]) {
+    let dir = common::corpus_root().join("chart-lowering").join(family);
     let names = table_model_cases(&dir);
-    assert!(names.len() >= 26, "series/ holds {} cases", names.len());
+    assert!(
+        names.len() >= at_least,
+        "{family}/ holds {} cases",
+        names.len()
+    );
     let mut not_lowered = Vec::new();
+    let mut drifted = Vec::new();
     for name in &names {
         let golden = |part: &str| {
             let text = std::fs::read_to_string(dir.join(format!("{name}.{part}.json")));
@@ -1117,23 +1112,122 @@ fn every_series_case_is_its_three_goldens_or_a_listed_absence() {
             } => (drawing, diagnostics.to_json()),
             ChartLowering::Refused { drawing, refusal } => (drawing, refusal.to_json()),
             ChartLowering::NotLowered { drawing } => {
-                let drawn = drawing_json(&id, drawing);
-                assert_ne!(drawn, golden("expected"), "{name}: now drawn as its golden");
+                // A chart that is not drawn at all has nothing of the absence to show.
+                let (drawn, golden) = (drawing_json(&id, drawing), golden("expected"));
+                let refused = golden.contains("Chart not rendered: ");
+                assert!(
+                    refused || drawn != golden,
+                    "{name}: now drawn as its golden"
+                );
                 not_lowered.push(name.as_str());
                 continue;
             }
         };
-        let drawn = drawing_json(&id, drawing);
-        assert_eq!(drawn, golden("expected"), "{name}: the drawing drifted");
-        assert_eq!(
-            measured,
-            golden("diagnostics"),
-            "{name}: diagnostics drifted"
-        );
-        assert_eq!(table, golden("table"), "{name}: the table drifted");
+        for (part, got) in [
+            ("expected", drawing_json(&id, drawing)),
+            ("diagnostics", measured),
+            ("table", table),
+        ] {
+            let want = golden(part);
+            if got != want {
+                let at = got.bytes().zip(want.bytes()).take_while(|(a, b)| a == b);
+                let from = at.count().saturating_sub(60);
+                let near = |text: &str| -> String {
+                    let bytes = &text.as_bytes()[from.min(text.len())..];
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned()
+                };
+                drifted.push(format!(
+                    "{name} ({part}):\n   got {}\n  want {}",
+                    near(&got),
+                    near(&want)
+                ));
+            }
+        }
     }
-    assert_eq!(
-        not_lowered, SERIES_NOT_LOWERED,
-        "SERIES_NOT_LOWERED is stale"
-    );
+    assert!(drifted.is_empty(), "drifted:\n{}", drifted.join("\n"));
+    assert_eq!(not_lowered, absent, "the absences of {family}/ are stale");
+}
+
+#[test]
+fn every_series_case_is_its_three_goldens_or_a_listed_absence() {
+    certify_three_goldens("series", 26, SERIES_NOT_LOWERED);
+}
+
+/// The cases of Phase 3127's family that declare something this host does not lower, for the
+/// reasons [`SERIES_NOT_LOWERED`] gives.
+const FORMS_NOT_LOWERED: &[&str] = &[
+    "curve-smooth-interval",
+    "curve-smooth-past-a-withheld-value",
+    "donut-nothing-shown-refused",
+    "donut-sorted",
+    "donut-withheld",
+    "histogram-withheld",
+    "scale-fit-withheld",
+    "scale-log-interval",
+    "scale-log-zero-withheld",
+    "time-faceted",
+];
+
+#[test]
+fn every_forms_case_is_its_three_goldens_or_a_listed_absence() {
+    certify_three_goldens("forms", 99, FORMS_NOT_LOWERED);
+}
+
+// ── Phase 3127 — what the goldens do not reach ───────────────────────────────
+
+fn forms_case(name: &str) -> (String, fuaran_rs::wire::ChartSpec, Vec<JVal>) {
+    let dir = common::corpus_root().join("chart-lowering").join("forms");
+    series_case(&dir, name)
+}
+
+/// This host does not draw a withheld row's placeholder, and before Phase 3127 it drew the
+/// value itself where the chart named its columns. No text of any case may hold one.
+#[test]
+fn no_drawing_of_a_withheld_row_changes_with_the_value_it_hides() {
+    let mut checked = 0;
+    let dir = common::corpus_root().join("chart-lowering").join("forms");
+    for name in table_model_cases(&dir) {
+        let (id, spec, rows) = forms_case(&name);
+        let Some(flag) = spec.withheld_field.clone() else {
+            continue;
+        };
+        let columns = read_chart(&spec, &rows).y_fields;
+        let revalued: Vec<JVal> = rows
+            .iter()
+            .map(|row| match row {
+                JVal::Obj(cells) if row.field(&flag) == Some(&JVal::Bool(true)) => JVal::Obj(
+                    cells
+                        .iter()
+                        .map(|(column, cell)| match columns.contains(column) {
+                            true => (column.clone(), JVal::Num(-987_654.0)),
+                            false => (column.clone(), cell.clone()),
+                        })
+                        .collect(),
+                ),
+                _ => row.clone(),
+            })
+            .collect();
+        assert_ne!(rows, revalued, "{name}: withholds nothing");
+        let style = ChartLowerStyle::default();
+        assert_eq!(
+            drawing_json(&id, lower_spec(&spec, &rows, &style)),
+            drawing_json(&id, lower_spec(&spec, &revalued, &style)),
+            "{name}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 5, "only {checked} cases withhold a row");
+}
+
+/// An axis of any extent has a finite number of ticks: a range past the greatest double
+/// must not leave the search for its decade running for ever.
+#[test]
+fn an_extent_past_the_greatest_double_still_lowers() {
+    let (_, spec, _) = forms_case("scale-fit");
+    let row = |x: &str, v: &str| {
+        let cells: Vec<String> = spec.y_fields.iter().map(|f| format!("{f:?}:{v}")).collect();
+        parse(&format!("{{{:?}:{x:?},{}}}", spec.x_field, cells.join(","))).unwrap()
+    };
+    let rows = [row("a", "-1.7e308"), row("b", "1.7e308")];
+    lower_spec(&spec, &rows, &ChartLowerStyle::default());
 }

@@ -250,6 +250,24 @@ fn chart_schema_grounding_family_fuaran086_089() {
     let found = codes(&chart("Line", "true", "dept", "\"amount\""));
     assert_eq!(found, vec!["FUARAN089"], "{found:?}");
 
+    // Phase 3127 — a donut is a pie; a histogram's two bounds and its count are numbers; and
+    // an instant axis wants dates.
+    let found = codes(&chart("Donut", "true", "dept", "\"amount\",\"amount\""));
+    assert_eq!(found, vec!["FUARAN088", "FUARAN089"], "{found:?}");
+    let with = |kind: &str, x: &str, member: &str| {
+        let plain = chart(kind, "false", x, "\"amount\"");
+        codes(&plain.replacen(r#""source""#, &format!(r#"{member},"source""#), 1))
+    };
+    assert!(with("Histogram", "amount", r#""binEndField":"amount""#).is_empty());
+    let found = with("Histogram", "dept", r#""binEndField":"amount""#);
+    assert_eq!(found, vec!["FUARAN087"], "{found:?}");
+    let found = with("Histogram", "amount", r#""binEndField":"dept""#);
+    assert_eq!(found, vec!["FUARAN087"], "{found:?}");
+    let found = with("Histogram", "amount", r#""binEndField":"ghost""#);
+    assert_eq!(found, vec!["FUARAN086"], "{found:?}");
+    let found = with("Line", "dept", r#""xScale":"Instant""#);
+    assert_eq!(found, vec!["FUARAN097"], "{found:?}");
+
     // An unknowable source (a Query) deliberately passes ungrounded.
     let query = r#"{"id":"c","kind":{"$type":"Chart","kind":"Bar","source":{"$type":"Query","name":"rows"},"stacked":false,"xField":"ghost","yFields":["also-ghost"]}}"#;
     assert!(codes(query).is_empty());

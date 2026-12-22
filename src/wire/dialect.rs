@@ -1398,7 +1398,8 @@ picture."#,
     (
         "ChartSpec.x_scale",
         r#"Phase 882 — what the x column MEANS: discrete categories, or dates on a
-continuous temporal scale. Semantic in the same way (D8): whether a column
+continuous temporal scale, or instants to the millisecond in UTC (`Instant`,
+Phase 3127). Semantic in the same way (D8): whether a column
 is a set of categories or a run of dates is a fact about the data; the tick
 ladder, the label format and the margins that realise it are the host's.
 
@@ -1426,7 +1427,8 @@ absent field and round-trips as `"annotations":[]`."#,
         "ChartAnnotationX",
         r#"Phase 1491 — an annotation's X ADDRESS (§4l "The three addressing forms"), in
 the two forms the x axis already distinguishes: a `Category` key naming a
-band, and an ISO-8601 `Date` read under `ChartXScale::Temporal`.
+band, and an ISO-8601 `Date` read under `ChartXScale::Temporal`, or to the
+millisecond under `ChartXScale::Instant` (Phase 3127).
 
 Its own type rather than two inline fields, because Phase 1492's range band
 addresses an x-axis interval with a PAIR of these."#,

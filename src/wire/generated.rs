@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "56dcdb804418572a8dcacb3369b4561baa877975d01f5cb008bd246c9adfc5b3";
+pub const IDL_SHA256: &str = "424aa540e41a41d6cd9cb5e3c0c7401d347fab1da1f91ed1b76110c7e38d8398";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -27,12 +27,12 @@ bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Nav
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
 bare_enum!(ChartDataLabels { Off => "Off", Ends => "Ends" });
-bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap" });
-bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None" });
+bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap", Donut => "Donut", Histogram => "Histogram" });
+bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None", EndsWithSeries => "EndsWithSeries" });
 bare_enum!(ChartSeriesAxis { Primary => "Primary", Secondary => "Secondary" });
 bare_enum!(ChartSeriesKind { Bar => "Bar", Line => "Line", Area => "Area" });
 bare_enum!(ChartSeriesRole { Actual => "Actual", Forecast => "Forecast", Comparison => "Comparison" });
-bare_enum!(ChartXScale { Category => "Category", Temporal => "Temporal" });
+bare_enum!(ChartXScale { Category => "Category", Temporal => "Temporal", Instant => "Instant" });
 bare_enum!(CompareOp { Eq => "eq", Neq => "neq", Lt => "lt", Lte => "lte", Gt => "gt", Gte => "gte" });
 bare_enum!(CurveMethod { Linear => "linear", Step => "step", MonotoneCubic => "monotoneCubic" });
 bare_enum!(DateStyle { Short => "Short", Medium => "Medium", Long => "Long", Full => "Full" });
@@ -334,6 +334,13 @@ pub(crate) const CHART_SCALE_TAGS: &[&str] = &[
     "Diverging",
 ];
 
+pub(crate) const CHART_Y_SCALE_TAGS: &[&str] = &[
+    "IncludeZero",
+    "FitData",
+    "Log10",
+    "SymLog",
+];
+
 pub(crate) const COLUMN_WIDTH_TAGS: &[&str] = &[
     "Auto",
     "Fixed",
@@ -561,7 +568,8 @@ pub struct ChartSpec {
     /// picture.
     pub data_labels: Option<ChartDataLabels>,
     /// Phase 882 — what the x column MEANS: discrete categories, or dates on a
-    /// continuous temporal scale. Semantic in the same way (D8): whether a column
+    /// continuous temporal scale, or instants to the millisecond in UTC (`Instant`,
+    /// Phase 3127). Semantic in the same way (D8): whether a column
     /// is a set of categories or a run of dates is a fact about the data; the tick
     /// ladder, the label format and the margins that realise it are the host's.
     ///
@@ -597,6 +605,13 @@ pub struct ChartSpec {
     pub y2_title: Option<TextSource>,
     pub y2_format: Option<Format>,
     pub fact_field: Option<String>,
+    pub y_scale: Option<ChartYScale>,
+    pub y2_scale: Option<ChartYScale>,
+    pub curve: Option<CurveMethod>,
+    pub markers: bool,
+    pub inner_radius: Option<f64>,
+    pub centre_label: Option<TextSource>,
+    pub bin_end_field: Option<String>,
     pub on_point_click: Option<Closure>,
 }
 
@@ -1995,7 +2010,8 @@ pub enum ChartAnnotationRange {
 
 /// Phase 1491 — an annotation's X ADDRESS (§4l "The three addressing forms"), in
 /// the two forms the x axis already distinguishes: a `Category` key naming a
-/// band, and an ISO-8601 `Date` read under `ChartXScale::Temporal`.
+/// band, and an ISO-8601 `Date` read under `ChartXScale::Temporal`, or to the
+/// millisecond under `ChartXScale::Instant` (Phase 3127).
 ///
 /// Its own type rather than two inline fields, because Phase 1492's range band
 /// addresses an x-axis interval with a PAIR of these.
@@ -2015,6 +2031,16 @@ pub enum ChartScale {
         midpoint: Option<f64>,
         min: Option<f64>,
         max: Option<f64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartYScale {
+    IncludeZero,
+    FitData,
+    Log10,
+    SymLog {
+        linear_threshold: f64,
     },
 }
 
@@ -2637,6 +2663,7 @@ pub(crate) mod defaults {
     pub(crate) const CHART_ORIENTATION: Orientation = Orientation::Vertical;
     pub(crate) const CHART_EXPORTABLE: bool = false;
     pub(crate) const CHART_NORMALIZED: bool = false;
+    pub(crate) const CHART_MARKERS: bool = false;
     pub(crate) const CODE_BLOCK_COPYABLE: bool = true;
     pub(crate) const CODE_BLOCK_LINE_NUMBERS: bool = false;
     pub(crate) const DATA_GRID_EDITABLE: bool = false;
@@ -2768,7 +2795,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2843,6 +2870,27 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_fact_field {
             f.push(field("factField", s(x)));
+        }
+        if let Some(x) = m_y_scale {
+            f.push(field("yScale", chart_y_scale(x)));
+        }
+        if let Some(x) = m_y2_scale {
+            f.push(field("y2Scale", chart_y_scale(x)));
+        }
+        if let Some(x) = m_curve {
+            f.push(field("curve", s(x.as_str())));
+        }
+        if *m_markers != defaults::CHART_MARKERS {
+            f.push(field("markers", boolean(*m_markers)));
+        }
+        if let Some(x) = m_inner_radius {
+            f.push(field("innerRadius", num(*x)));
+        }
+        if let Some(x) = m_centre_label {
+            f.push(field("centreLabel", text_source(x)));
+        }
+        if let Some(x) = m_bin_end_field {
+            f.push(field("binEndField", s(x)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -4432,6 +4480,23 @@ pub(super) mod gen_encode {
         }
     }
 
+    pub(in super::super) fn chart_y_scale(v: &ChartYScale) -> String {
+        match v {
+            ChartYScale::IncludeZero => {
+            case_obj("IncludeZero", vec![])
+            }
+            ChartYScale::FitData => {
+            case_obj("FitData", vec![])
+            }
+            ChartYScale::Log10 => {
+            case_obj("Log10", vec![])
+            }
+            ChartYScale::SymLog { linear_threshold: m_linear_threshold } => {
+            case_obj("SymLog", vec![field("linearThreshold", num(*m_linear_threshold))])
+            }
+        }
+    }
+
     pub(in super::super) fn column_width(v: &ColumnWidth) -> String {
         match v {
             ColumnWidth::Auto => {
@@ -4828,8 +4893,15 @@ pub(super) mod gen_decode {
         let m_y2_title = field_opt(path, fields, "y2Title", &[], decode_text_source)?;
         let m_y2_format = field_opt(path, fields, "y2Format", &[], decode_format)?;
         let m_fact_field = field_opt(path, fields, "factField", &[], dec_string)?;
+        let m_y_scale = field_opt(path, fields, "yScale", &[], decode_chart_y_scale)?;
+        let m_y2_scale = field_opt(path, fields, "y2Scale", &[], decode_chart_y_scale)?;
+        let m_curve = field_opt(path, fields, "curve", &[], decode_curve_method)?;
+        let m_markers = field_or(path, fields, "markers", &[], defaults::CHART_MARKERS, as_bool)?;
+        let m_inner_radius = field_opt(path, fields, "innerRadius", &[], as_float)?;
+        let m_centre_label = field_opt(path, fields, "centreLabel", &[], decode_text_source)?;
+        let m_bin_end_field = field_opt(path, fields, "binEndField", &[], dec_string)?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -6360,6 +6432,35 @@ pub(super) mod gen_decode {
     }
 
 
+    pub(in super::super) fn decode_chart_y_scale(path: &str, j: &JVal) -> DResult<ChartYScale> {
+        let fields = as_obj(path, j)?;
+        match disc(path, fields)? {
+            "IncludeZero" => decode_chart_y_scale_include_zero(path, fields),
+            "FitData" => decode_chart_y_scale_fit_data(path, fields),
+            "Log10" => decode_chart_y_scale_log10(path, fields),
+            "SymLog" => decode_chart_y_scale_sym_log(path, fields),
+            other => Err(unknown_du_case(path, other, CHART_Y_SCALE_TAGS)),
+        }
+    }
+
+    pub(in super::super) fn decode_chart_y_scale_include_zero(_path: &str, _fields: &Fields) -> DResult<ChartYScale> {
+        Ok(ChartYScale::IncludeZero)
+    }
+
+    pub(in super::super) fn decode_chart_y_scale_fit_data(_path: &str, _fields: &Fields) -> DResult<ChartYScale> {
+        Ok(ChartYScale::FitData)
+    }
+
+    pub(in super::super) fn decode_chart_y_scale_log10(_path: &str, _fields: &Fields) -> DResult<ChartYScale> {
+        Ok(ChartYScale::Log10)
+    }
+
+    pub(in super::super) fn decode_chart_y_scale_sym_log(path: &str, fields: &Fields) -> DResult<ChartYScale> {
+        let m_linear_threshold = field_req(path, fields, "linearThreshold", &[], "ChartYScale.SymLog.linearThreshold: number", as_float)?;
+        Ok(ChartYScale::SymLog { linear_threshold: m_linear_threshold })
+    }
+
+
     pub(in super::super) fn decode_column_width(path: &str, j: &JVal) -> DResult<ColumnWidth> {
         let fields = as_obj(path, j)?;
         match disc(path, fields)? {
@@ -7396,6 +7497,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ChartSeriesSpec.stackGroup",
     "ChartSort.direction",
     "ChartSort.field",
+    "ChartYScale.FitData",
+    "ChartYScale.IncludeZero",
+    "ChartYScale.Log10",
+    "ChartYScale.SymLog",
+    "ChartYScale.SymLog.linearThreshold",
     "ColumnErased.editable",
     "ColumnErased.field",
     "ColumnErased.format",
@@ -7646,13 +7752,18 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Callout.icon",
     "Kind.Chart",
     "Kind.Chart.annotations",
+    "Kind.Chart.binEndField",
+    "Kind.Chart.centreLabel",
+    "Kind.Chart.curve",
     "Kind.Chart.dataLabels",
     "Kind.Chart.exportable",
     "Kind.Chart.facetField",
     "Kind.Chart.factField",
+    "Kind.Chart.innerRadius",
     "Kind.Chart.interval",
     "Kind.Chart.kind",
     "Kind.Chart.legendPosition",
+    "Kind.Chart.markers",
     "Kind.Chart.normalized",
     "Kind.Chart.onPointClick",
     "Kind.Chart.orientation",
@@ -7671,8 +7782,10 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.xScale",
     "Kind.Chart.xTitle",
     "Kind.Chart.y2Format",
+    "Kind.Chart.y2Scale",
     "Kind.Chart.y2Title",
     "Kind.Chart.yFields",
+    "Kind.Chart.yScale",
     "Kind.Chart.yTitle",
     "Kind.CodeBlock",
     "Kind.CodeBlock.code",
@@ -8095,6 +8208,13 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "y2Title", false),
     ("Chart", "y2Format", false),
     ("Chart", "factField", false),
+    ("Chart", "yScale", false),
+    ("Chart", "y2Scale", false),
+    ("Chart", "curve", false),
+    ("Chart", "markers", false),
+    ("Chart", "innerRadius", false),
+    ("Chart", "centreLabel", false),
+    ("Chart", "binEndField", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),
