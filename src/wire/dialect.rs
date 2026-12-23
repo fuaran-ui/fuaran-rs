@@ -130,8 +130,23 @@ pub(super) type FieldEntry = (
     &'static str,
 );
 
+const CHART_KEPT_SMALL: &str =
+    "boxed to keep NodeKind small: Chart is its largest kind, and few charts name this";
+
 pub(super) const FIELDS: &[FieldEntry] = &[
     // ── Kinds ──────────────────────────────────────────────────────────────
+    (
+        "Chart",
+        "interval",
+        &[("interval", "Option<Box<ChartInterval>>")],
+        CHART_KEPT_SMALL,
+    ),
+    (
+        "Chart",
+        "scale",
+        &[("scale", "Option<Box<ChartScale>>")],
+        CHART_KEPT_SMALL,
+    ),
     (
         "Custom",
         "exposedNodeIds",

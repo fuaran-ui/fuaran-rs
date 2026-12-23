@@ -645,6 +645,9 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             viewport_state_key: spec.viewport_state_key.clone(),
             brush_state_key: spec.brush_state_key.clone(),
             show_navigator: spec.show_navigator,
+            // Phase 3130 — column names.
+            outlier_field: spec.outlier_field.clone(),
+            group_field: spec.group_field.clone(),
             // Phase 3129 — a handle's name is text, written beside the line it moves.
             handles: spec
                 .handles

@@ -30,7 +30,7 @@
 //! | `FUARAN086` | Error | chart field reference absent from the statically-known data schema (Phase 640) |
 //! | `FUARAN087` | Error | grounded chart value field of a non-numeric column type (silently flat series; Phase 640) |
 //! | `FUARAN088` | Error | Pie with other than exactly one `yFields` series (the lowering refuses; Phase 638/640) |
-//! | `FUARAN089` | Warning | `stacked` on a kind where stacking is meaningless (Line/Scatter/Pie; Phase 637/640) |
+//! | `FUARAN089` | Warning | `stacked` on a kind where stacking is meaningless (every kind but Bar and Area; Phase 637/640) |
 //! | `FUARAN097` | Error | a declared TEMPORAL x-axis over a grounded non-date column (Phase 882) |
 //! | `FUARAN108` | Error | a `Media` node with an empty literal label — a transport has no decorative case (Phase 1076) |
 //! | `FUARAN084` | Warning / Error | `Binding.Computed` — host-only, erases on the wire (Error in orchestrated runs) |
@@ -52,6 +52,7 @@
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
 //! | `FUARAN216` | Error | `Drawing.handles[i].xScale`/`yScale` cannot be turned back into a value: one value or one place where it needs two, or no place for one of them or for the lower bound (Phase 3129) |
 //! | `FUARAN217` | Error | `Chart.handles[i]` could not be dragged on this chart, or its value could not be held (Phase 3129) |
+//! | `FUARAN218` | Error | a `BoxPlot`, `RangeBar`, `Treemap` or `Sankey` names columns, or holds rows, it cannot be drawn from (Phase 3130) |
 //! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
 //! | `FUARAN200` | Error | `Embed` violates `src XOR srcDoc` (both set or both absent) (Phase 3179 / D80) |
 //! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
@@ -66,6 +67,9 @@ use std::collections::HashSet;
 use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
 use crate::render::chart_handles::{ValueScales, handle_problem, scale_problem};
+use crate::render::chart_lowering::mark_rows::{
+    draws_marks, ends_on_time, mark_field_problem, mark_rows_problem,
+};
 use crate::render::sanitize::{
     find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
 };
@@ -1387,16 +1391,15 @@ impl Walker {
         }
 
         // FUARAN089 — Stacked is dead intent outside Bar/Area.
-        if s.stacked
-            && matches!(
-                s.kind,
-                ChartKind::Line
-                    | ChartKind::Scatter
-                    | ChartKind::Pie
-                    | ChartKind::Donut
-                    | ChartKind::Histogram
-            )
-        {
+        let stands_alone = matches!(
+            s.kind,
+            ChartKind::Line
+                | ChartKind::Scatter
+                | ChartKind::Pie
+                | ChartKind::Donut
+                | ChartKind::Histogram
+        );
+        if s.stacked && (stands_alone || draws_marks(s.kind)) {
             self.push(
                 Severity::Warning,
                 "FUARAN089",
@@ -1419,6 +1422,36 @@ impl Walker {
                     format!("chart '{id}' handles[{i}] {problem} (Phase 3129)"),
                 );
             }
+        }
+
+        // FUARAN218 — what a box plot, a range bar, a treemap or a flow diagram is given to
+        // draw: its columns, and its rows where they are in the tree.
+        let refuse_marks = |v: &mut Self, problem: &str| {
+            v.push(
+                Severity::Error,
+                "FUARAN218",
+                id,
+                format!("chart '{id}' {problem} (Phase 3130)"),
+            );
+        };
+        let dated_ends = ends_on_time(s);
+        if dated_ends && s.value_format.is_some() {
+            refuse_marks(
+                self,
+                "declares valueFormat for ends that are dates, which the axis writes itself; drop valueFormat",
+            );
+        }
+        let problem = mark_field_problem(s).or_else(|| match &s.source {
+            Binding::Static {
+                value: StaticValue::Rows(rows),
+            } => {
+                let rows: Vec<JVal> = rows.iter().cloned().map(JVal::Obj).collect();
+                mark_rows_problem(s, &rows.iter().collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+        if let Some(problem) = problem {
+            refuse_marks(self, &problem);
         }
 
         // FUARAN086/087 — grounding, only where the schema is statically known
@@ -1513,7 +1546,8 @@ impl Walker {
         }
         // On a Heatmap, yFields[0] is the categorical row field and only yFields[1]
         // is the numeric value field: ground both (FUARAN086), exempting yFields[0]
-        // from FUARAN087's numeric requirement.
+        // from FUARAN087's numeric requirement. A Sankey's is the node its flow goes to, which
+        // is a name as well, and a RangeBar's ends on an axis of dates are dates (Phase 3130).
         // Phase 3126 — a stated series names a value column the same way.
         // Phase 3127 — so does the column a histogram's bins end at.
         let stated = s.series.iter().flatten().map(|series| &series.field);
@@ -1523,7 +1557,16 @@ impl Walker {
             match col_type(yf) {
                 None => ungrounded(self, yf),
                 Some(t) => {
-                    if !(matches!(s.kind, ChartKind::Heatmap) && i == 0) && !numeric(t) {
+                    let named = matches!(s.kind, ChartKind::Heatmap | ChartKind::Sankey) && i == 0;
+                    if dated_ends && !dated(t) {
+                        let held = t.as_str();
+                        refuse_marks(
+                            self,
+                            &format!(
+                                "reads '{yf}' as dates, and that column holds {held}; name a date column, or drop yScale"
+                            ),
+                        );
+                    } else if !dated_ends && !named && !numeric(t) {
                         mismatch(self, yf, t);
                     }
                 }

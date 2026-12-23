@@ -439,6 +439,13 @@ body {
   transform: translate(-50%, -50%);
 }
 
+.fuaran-chart-mark {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .fuaran-chart-selection {
   position: absolute;
   box-sizing: border-box;
@@ -2403,7 +2410,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:787c6c83dac42d77
+/* fuaran-vocabulary-fingerprint: fv1:b695b99cefe81265
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -3068,6 +3075,14 @@ body {
   height: 11px;
   border-width: 2px;
   box-shadow: 0 0 0 1px var(--fuaran-surface-ink, #1f2937);
+}
+
+/* The halo keeps the edge clear of a mark of any colour. */
+.fuaran-chart-mark path {
+  stroke: var(--fuaran-surface-ink, #1f2937);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 1px var(--fuaran-surface-bg, #ffffff)) drop-shadow(0 0 1px var(--fuaran-surface-bg, #ffffff));
 }
 
 .fuaran-chart-selection {

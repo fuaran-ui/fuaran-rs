@@ -556,6 +556,14 @@ cubic-approximated wedges), `Donut` (the same with a hole, and its total in it) 
 `markId` (emitted as `data-fuaran-mark` in the SVG) for object constancy.
 `Heatmap` yields an empty (but titled) drawing region, never a silent blank.
 
+**Boxes, spans, tiles and flows** (`chart-lowering/marks/`, every case of it) are drawn
+whole: `BoxPlot` from five numbers a group and its outliers, `RangeBar` from a start and an
+end that are numbers, days or instants, `Treemap` with one level of grouping, and `Sankey`
+from rows of a source, a target and a value. Both kinds with an axis lie on their side too.
+Rows that cannot be drawn (a box whose numbers are out of order, a span that ends before it
+starts, a negative tile, flows in a circle) are refused in the same words by the validator
+(`FUARAN218`), where the rows are in the tree, and in the drawing, which keeps its table.
+
 **Series stated one by one** (`ChartSpec.series`) are lowered for a `Bar`, `Line` or
 `Area`: each series has its own mark, axis, stack group, role and label, a right
 axis has its own ticks and title on the left axis's gridlines, and `normalized`
