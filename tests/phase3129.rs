@@ -35,7 +35,7 @@ fn drawn(node: &Node, rows: &[JVal]) -> String {
 
 /// What this host does not draw (tests/chart_lowering.rs, `SERIES_NOT_LOWERED`): a withheld
 /// row's placeholder, an interval, bars in a stated order, and bars along the page.
-const NOT_LOWERED: &[&str] = &["bar-cap", "forecast", "horizontal", "not-drawn"];
+const NOT_LOWERED: &[&str] = &["bar-cap", "forecast", "horizontal", "not-drawn", "repeated"];
 
 #[test]
 fn a_chart_with_handles_is_drawn_at_rest() {
@@ -72,7 +72,7 @@ fn a_chart_with_handles_is_drawn_at_rest() {
                 let of = kind.field("kind").and_then(|k| k.field("handles"));
                 of.map(render_canonical)
             };
-            if !["horizontal", "bar-cap"].contains(&name.as_str()) {
+            if !["horizontal", "bar-cap", "repeated"].contains(&name.as_str()) {
                 assert_eq!(handles(&got), handles(&rest), "{name}: handles");
             }
             if got != rest {
@@ -103,6 +103,24 @@ fn monday(key: &str) -> String {
     format!(
         r#"{{"label":"Monday","moves":{{"$type":"Point","series":"orders","x":"Mon","min":0,"max":60}},"stateKey":"{key}"}}"#
     )
+}
+
+#[test]
+fn a_handles_line_keeps_its_name_at_the_top_and_a_stated_line_does_not() {
+    let names = |members: &str| {
+        let text = drawn(&chart(&format!("{BARE},{members}")), &[]);
+        let kind = parse(&text).expect("parses");
+        let shapes = kind.field("kind").and_then(|k| k.field("shapes"));
+        let Some(JVal::Arr(shapes)) = shapes else {
+            panic!("no shapes: {text}");
+        };
+        let said = |shape: &&JVal| render_canonical(shape).contains(r#""text":"Top""#);
+        shapes.iter().filter(said).count()
+    };
+    let moves = r#"{"$type":"ReferenceLine","value":60,"min":0,"max":60}"#;
+    let handle = format!(r#""handles":[{{"label":"Top","moves":{moves},"stateKey":"top"}}]"#);
+    let stated = r#""annotations":[{"$type":"ReferenceLine","label":"Top","value":60}]"#;
+    assert_eq!((names(&handle), names(stated)), (1, 0));
 }
 
 const JANUARY: &str = r#"{"label":"M","moves":{"$type":"EventMarker","at":"2026-01-15","min":"2026-01-01","max":"2026-02-01"},"stateKey":"m"}"#;

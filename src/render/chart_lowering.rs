@@ -2406,6 +2406,9 @@ struct SeriesData<'a> {
     names: Vec<&'a str>,
     declared: &'a [ChartAnnotation],
     reference_lines: Vec<(f64, Option<&'a TextSource>)>,
+    /// How many of those the chart states itself (Phase 3129). The rest are its handles' own,
+    /// which may stand at the top of the axis, so their labels need somewhere to go there.
+    stated_lines: usize,
     /// The same line standing at a numeric x.
     reference_lines_x: Vec<(f64, Option<&'a TextSource>)>,
     range_bands_declared: Vec<(usize, &'a ChartAnnotationRange, Option<&'a TextSource>)>,
@@ -2517,10 +2520,11 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
     // the authoring path, so this filter is the third gate and not the first: what
     // it buys is that a lowering handed one anyway draws the chart it can rather
     // than taking `nice_domain`, every gridline and every mark to NaN.
-    let reference_lines: Vec<(f64, Option<&TextSource>)> = if is_pie {
-        Vec::new()
-    } else {
-        declared
+    let lines_of = |annotations: &'a [ChartAnnotation]| -> Vec<(f64, Option<&'a TextSource>)> {
+        if is_pie {
+            return Vec::new();
+        }
+        annotations
             .iter()
             .filter_map(|a| match a {
                 ChartAnnotation::ReferenceLine { value, label } if addressable(*value) => {
@@ -2530,6 +2534,10 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
             })
             .collect()
     };
+    let reference_lines = lines_of(declared);
+    // The handles' own were put after the chart's (`handle_lines`).
+    let own = input.handles.iter().filter(|h| h.point.is_none()).count();
+    let stated_lines = lines_of(&declared[..declared.len() - own]).len();
     // ── Range bands (Phase 1492 — §4l) ───────────────────────────────────────
     //
     // The band subsequence in DOCUMENT ORDER, carrying its per-case index — `<n>`
@@ -2648,6 +2656,7 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
         names,
         declared,
         reference_lines,
+        stated_lines,
         reference_lines_x,
         range_bands_declared,
         value_bands,
@@ -5168,9 +5177,23 @@ fn annotation_marks<'a>(
             });
         }
     };
-    for (v, label) in reference_lines {
+    for (i, (v, label)) in reference_lines.iter().enumerate() {
         if let Some(t) = label {
-            let baseline = y_scale(*v) - ANNOTATION_LABEL_NUDGE_Y;
+            let y = y_scale(*v);
+            let above = y - ANNOTATION_LABEL_NUDGE_Y;
+            let room_above = (above - plot_y0 - ANNOTATION_LABEL_PADDING).max(0.0);
+            // Phase 3129 — a handle's line may stand at the top of the axis, and its name
+            // goes with it: below the line where no line of text fits above. A line the
+            // chart states keeps Phase 1490's rule.
+            let line = text_line_height(ANNOTATION_LABEL_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR);
+            let (baseline, room) = if i < data.stated_lines || line <= room_above {
+                (above, room_above)
+            } else {
+                (
+                    y + ANNOTATION_LABEL_FONT_SIZE + ANNOTATION_LABEL_NUDGE_Y,
+                    (plot_y1 - y - ANNOTATION_LABEL_PADDING).max(0.0),
+                )
+            };
             let x = plot_x0 + ANNOTATION_LABEL_OFFSET_X;
             push_annotation_label(
                 &mut annotation_label_shapes,
@@ -5180,7 +5203,7 @@ fn annotation_marks<'a>(
                 // the legend column or the right margin, and a label that ran into
                 // either is the collision the gate exists to refuse.
                 (plot_x1 - x - ANNOTATION_LABEL_PADDING).max(0.0),
-                (baseline - plot_y0 - ANNOTATION_LABEL_PADDING).max(0.0),
+                room,
                 t,
             );
         }
