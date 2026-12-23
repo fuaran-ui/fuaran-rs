@@ -1173,10 +1173,10 @@ fn every_forms_case_is_its_three_goldens_or_a_listed_absence() {
     certify_three_goldens("forms", 99, FORMS_NOT_LOWERED);
 }
 
-/// Phase 3130 — boxes, spans, tiles and flows, which this host draws whole.
+/// Phases 3130 and 3131 — boxes, spans, tiles, flows and regions, which this host draws whole.
 #[test]
 fn every_marks_case_is_its_three_goldens() {
-    certify_three_goldens("marks", 62, &[]);
+    certify_three_goldens("marks", 86, &[]);
 }
 
 // ── Phase 3127 — what the goldens do not reach ───────────────────────────────

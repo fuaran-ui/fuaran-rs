@@ -95,6 +95,7 @@ fn place_problem(spec: &ChartSpec) -> Option<String> {
         ChartKind::BoxPlot => Some("has nothing to move on a box plot".to_string()),
         ChartKind::RangeBar => Some("has nothing to move on a range bar".to_string()),
         ChartKind::Sankey => Some("has nothing to move on a flow diagram".to_string()),
+        ChartKind::Choropleth => Some("has nothing to move on a map".to_string()),
         _ if spec.facet_field.is_some() => {
             Some("cannot move on a faceted chart, which has an axis in every panel".to_string())
         }

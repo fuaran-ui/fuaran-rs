@@ -36,13 +36,13 @@ use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::render::bindings::{try_scalar_number, try_scalar_string};
 use crate::wire::{
-    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartHandle, ChartSeriesSpec, ChartSpec,
-    DisclosureSpec, DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec,
-    FilterSpec, FormField, FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec,
-    HeadingSpec, LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec,
-    ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape,
-    SplitPanelSpec, StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader,
-    TableCitation, TabsSpec, TextSource, ToastSpec,
+    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartHandle, ChartRegion, ChartSeriesSpec,
+    ChartSpec, DisclosureSpec, DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec,
+    FactSpec, FilterSpec, FormField, FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec,
+    GridSpec, HeadingSpec, LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison,
+    MetricSpec, ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec,
+    Shape, SplitPanelSpec, StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec,
+    TabHeader, TableCitation, TabsSpec, TextSource, ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -648,6 +648,15 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             // Phase 3130 — column names.
             outlier_field: spec.outlier_field.clone(),
             group_field: spec.group_field.clone(),
+            // Phase 3131 — a region's label is text, written over it.
+            regions: spec
+                .regions
+                .iter()
+                .map(|region| ChartRegion {
+                    label: map_opt_text(sources, &region.label),
+                    ..region.clone()
+                })
+                .collect(),
             // Phase 3129 — a handle's name is text, written beside the line it moves.
             handles: spec
                 .handles

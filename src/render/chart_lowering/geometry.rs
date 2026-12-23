@@ -1,5 +1,6 @@
-//! Where a treemap's tiles and a flow diagram's nodes and ribbons stand (Phase 3130, D95), the
-//! twin of the reference host's `ChartGeometry`.
+//! Where a treemap's tiles and a flow diagram's nodes and ribbons stand (Phase 3130, D95), and
+//! what the rings of a map's region hold (Phase 3131, D96): the twin of the reference host's
+//! `ChartGeometry`.
 //!
 //! Every host draws these to the byte, so nothing here but adds, subtracts, multiplies and
 //! divides, in the order it is written, and every sort is stable: what is equal keeps the order
@@ -411,6 +412,129 @@ pub(super) fn flow_in(room: FlowRoom, node_count: usize, links: &[Link]) -> Flow
     }
 }
 
+// ── Rings (Phase 3131, D96) ──────────────────────────────────────────────────
+
+/// A ring's points in turn, as `x, y, x, y`; it is joined back to its first.
+pub(super) type Ring = Vec<f64>;
+
+/// The least box round some rings.
+pub(super) fn ring_box<'a>(rings: impl IntoIterator<Item = &'a Ring>) -> Rect {
+    let none = Rect {
+        x0: f64::INFINITY,
+        y0: f64::INFINITY,
+        x1: f64::NEG_INFINITY,
+        y1: f64::NEG_INFINITY,
+    };
+    let points = rings.into_iter().flat_map(|ring| ring.chunks_exact(2));
+    points.fold(none, |held, at| Rect {
+        x0: held.x0.min(at[0]),
+        y0: held.y0.min(at[1]),
+        x1: held.x1.max(at[0]),
+        y1: held.y1.max(at[1]),
+    })
+}
+
+/// Every edge of a ring as the two points it joins, each point with the one before it.
+fn edges(ring: &[f64]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> {
+    let points = ring.chunks_exact(2).map(|at| [at[0], at[1]]);
+    let before = points.clone().next_back().into_iter().chain(points.clone());
+    points.zip(before)
+}
+
+/// Whether a point is inside some rings: in an odd number of them, so that a ring within a ring
+/// is a hole.
+pub(super) fn inside_rings<'a>(rings: impl IntoIterator<Item = &'a Ring>, x: f64, y: f64) -> bool {
+    let crossed = rings.into_iter().flat_map(|ring| edges(ring));
+    let crossed = crossed.filter(|&([xi, yi], [xj, yj])| {
+        (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi
+    });
+    crossed.count() % 2 == 1
+}
+
+/// Whether one ring is inside another. No two rings cross, so one point says; three are asked
+/// and two believed, for one may stand on an edge that both share.
+fn holds((outer, within): (&Ring, &Rect), (inner, own): (&Ring, &Rect)) -> bool {
+    if own.x0 < within.x0 || own.y0 < within.y0 || own.x1 > within.x1 || own.y1 > within.y1 {
+        return false;
+    }
+    let count = inner.len() / 2;
+    let asked = [0, count / 3, 2 * count / 3].into_iter();
+    asked
+        .filter(|at| inside_rings([outer], inner[2 * at], inner[2 * at + 1]))
+        .count()
+        >= 2
+}
+
+/// Rings turned so that a surface that fills by the way a path winds, as every one here does,
+/// fills what [`inside_rings`] calls inside: a ring within an odd number of the others runs
+/// against those that are not.
+pub(super) fn wound(rings: Vec<Ring>) -> Vec<Ring> {
+    if rings.len() < 2 {
+        return rings;
+    }
+    let boxes: Vec<Rect> = rings.iter().map(|ring| ring_box([ring])).collect();
+    let boxed: Vec<(&Ring, &Rect)> = rings.iter().zip(&boxes).collect();
+    let turned = boxed.iter().enumerate().map(|(i, own)| {
+        let others = boxed.iter().enumerate().filter(|(other, _)| *other != i);
+        let depth = others.filter(|(_, outer)| holds(**outer, *own)).count();
+        let area = sum_of(edges(own.0).map(|([xi, yi], [xj, yj])| xj * yi - xi * yj));
+        if (area > 0.0) == (depth % 2 == 0) {
+            own.0.clone()
+        } else {
+            own.0.rchunks_exact(2).flatten().copied().collect()
+        }
+    });
+    turned.collect()
+}
+
+/// Lines at 45 degrees across what is inside some rings, each from (`x0`, `y0`) to
+/// (`x1`, `y1`), `step` apart along either axis and in the same places whatever the rings, less
+/// what falls in `gap`. A line shorter than `step / 6` is left out.
+pub(super) fn hatch(step: f64, gap: Option<&Rect>, rings: &[Ring]) -> Vec<Rect> {
+    let own = ring_box(rings);
+    let first = ((own.x0 + own.y0) / step).floor() as i64;
+    let last = ((own.x1 + own.y1) / step).ceil() as i64;
+    // Where each line crosses an edge, as `x - y`: along the line itself `x + y` holds.
+    let mut crossings: Vec<Vec<f64>> = vec![Vec::new(); (last - first + 1).max(0) as usize];
+    for ([xi, yi], [xj, yj]) in rings.iter().flat_map(|ring| edges(ring)) {
+        let (a, b) = (xi + yi, xj + yj);
+        let mut line = (a.min(b) / step).ceil() as i64;
+        while line as f64 * step < a.max(b) {
+            let t = (line as f64 * step - a) / (b - a);
+            crossings[(line - first) as usize].push(xi - yi + t * (xj - yj - (xi - yi)));
+            line += 1;
+        }
+    }
+    let mut lines = Vec::new();
+    for (k, mut held) in crossings.into_iter().enumerate() {
+        let total = (first + k as i64) as f64 * step;
+        held.sort_by(|a, b| ascending(*a, *b));
+        let (out, back) = gap.map_or((0.0, 0.0), |gap| {
+            (
+                (2.0 * gap.x0 - total).max(total - 2.0 * gap.y1),
+                (2.0 * gap.x1 - total).min(total - 2.0 * gap.y0),
+            )
+        });
+        for pair in held.chunks_exact(2) {
+            let (from, till) = (pair[0], pair[1]);
+            let whole = [Some((from, till)), None];
+            let parted = [Some((from, till.min(out))), Some((from.max(back), till))];
+            let drawn = if out < back { parted } else { whole };
+            for (from, till) in drawn.into_iter().flatten() {
+                if till - from >= step / 3.0 {
+                    lines.push(Rect {
+                        x0: (total + from) / 2.0,
+                        y0: (total - from) / 2.0,
+                        x1: (total + till) / 2.0,
+                        y1: (total - till) / 2.0,
+                    });
+                }
+            }
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +631,61 @@ mod tests {
                 stood.sort_by(|a, b| ascending(a.0, b.0));
                 assert!(stood[0].0 >= 32.0 - 1e-6 && stood[stood.len() - 1].1 <= 330.0 + 1e-6);
                 assert!(stood.windows(2).all(|pair| pair[1].0 >= pair[0].1 - 1e-6));
+            }
+        }
+    }
+
+    fn square(from: f64, to: f64) -> Ring {
+        vec![from, from, to, from, to, to, from, to]
+    }
+
+    #[test]
+    fn rings_are_turned_so_that_winding_fills_what_is_inside() {
+        let turn = |ring: Ring| -> Ring { ring.rchunks_exact(2).flatten().copied().collect() };
+        let [outer, hole, island] = [square(0.0, 100.0), square(20.0, 80.0), square(40.0, 60.0)];
+        for rings in [
+            vec![outer.clone(), hole.clone(), island.clone()],
+            vec![turn(island.clone()), outer.clone(), turn(hole.clone())],
+            vec![hole, turn(island), turn(outer)],
+        ] {
+            let turned = wound(rings.clone());
+            for (x, y) in (1..100)
+                .step_by(7)
+                .flat_map(|x| (2..100).step_by(7).map(move |y| (x, y)))
+            {
+                let (x, y) = (f64::from(x), f64::from(y));
+                let winds: i32 = turned
+                    .iter()
+                    .flat_map(|ring| edges(ring))
+                    .filter(|([xi, yi], [xj, yj])| {
+                        (*yi > y) != (*yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi
+                    })
+                    .map(|([_, yi], [_, yj])| if yi > yj { 1 } else { -1 })
+                    .sum();
+                assert_eq!(winds != 0, inside_rings(&rings, x, y), "{x}, {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hatch_stays_inside_its_region_and_off_its_words() {
+        let rings = [square(0.0, 100.0), square(30.0, 50.0)];
+        let gap = Rect {
+            x0: 60.0,
+            y0: 60.0,
+            x1: 90.0,
+            y1: 75.0,
+        };
+        let lines = hatch(6.0, Some(&gap), &rings);
+        assert!(lines.len() > 30);
+        for line in lines {
+            for t in [0.01, 0.25, 0.5, 0.75, 0.99] {
+                let (x, y) = (line.x0 + line.width() * t, line.y0 + line.height() * t);
+                assert!(inside_rings(&rings, x, y), "{line:?}");
+                assert!(
+                    !(gap.x0 < x && x < gap.x1 && gap.y0 < y && y < gap.y1),
+                    "{line:?}"
+                );
             }
         }
     }

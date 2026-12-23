@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "49342820a694a567f77eefd79d12938859478005ecbfb58d2c853e91dddb841c";
+pub const IDL_SHA256: &str = "ed1379f1b976fccbdf60920b07aace83529c986d483cca7f977412102b2429d4";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -27,7 +27,7 @@ bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Nav
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
 bare_enum!(ChartDataLabels { Off => "Off", Ends => "Ends" });
-bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap", Donut => "Donut", Histogram => "Histogram", BoxPlot => "BoxPlot", RangeBar => "RangeBar", Treemap => "Treemap", Sankey => "Sankey" });
+bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap", Donut => "Donut", Histogram => "Histogram", BoxPlot => "BoxPlot", RangeBar => "RangeBar", Treemap => "Treemap", Sankey => "Sankey", Choropleth => "Choropleth" });
 bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None", EndsWithSeries => "EndsWithSeries" });
 bare_enum!(ChartSeriesAxis { Primary => "Primary", Secondary => "Secondary" });
 bare_enum!(ChartSeriesKind { Bar => "Bar", Line => "Line", Area => "Area" });
@@ -635,6 +635,7 @@ pub struct ChartSpec {
     pub handles: Vec<ChartHandle>,
     pub outlier_field: Option<String>,
     pub group_field: Option<String>,
+    pub regions: Vec<ChartRegion>,
     pub on_point_click: Option<Closure>,
 }
 
@@ -1220,6 +1221,14 @@ pub struct ChartHandle {
 pub struct ChartInterval {
     pub low: String,
     pub high: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartRegion {
+    pub key: String,
+    pub outline: Vec<Vec<f64>>,
+    pub label: Option<TextSource>,
+    pub label_at: Option<DrawPoint>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2880,7 +2889,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2994,6 +3003,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_group_field {
             f.push(field("groupField", s(x)));
+        }
+        if !m_regions.is_empty() {
+            f.push(field("regions", enc_list(m_regions, chart_region)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -3716,6 +3728,18 @@ pub(super) mod gen_encode {
     pub(in super::super) fn chart_interval(v: &ChartInterval) -> String {
         let ChartInterval { low: m_low, high: m_high } = v;
         obj(vec![field("low", s(m_low)), field("high", s(m_high))])
+    }
+
+    pub(in super::super) fn chart_region(v: &ChartRegion) -> String {
+        let ChartRegion { key: m_key, outline: m_outline, label: m_label, label_at: m_label_at } = v;
+        let mut f: Vec<Field> = vec![field("key", s(m_key)), field("outline", enc_list(m_outline, |v| enc_list(v, |v| num(*v))))];
+        if let Some(x) = m_label {
+            f.push(field("label", text_source(x)));
+        }
+        if let Some(x) = m_label_at {
+            f.push(field("labelAt", draw_point(x)));
+        }
+        obj(f)
     }
 
     pub(in super::super) fn chart_series_spec(v: &ChartSeriesSpec) -> String {
@@ -5080,8 +5104,9 @@ pub(super) mod gen_decode {
         let m_handles = field_or(path, fields, "handles", &[], Vec::new(), |p, j| dec_list(p, j, decode_chart_handle))?;
         let m_outlier_field = field_opt(path, fields, "outlierField", &[], dec_string)?;
         let m_group_field = field_opt(path, fields, "groupField", &[], dec_string)?;
+        let m_regions = field_or(path, fields, "regions", &[], Vec::new(), |p, j| dec_list(p, j, decode_chart_region))?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -5787,6 +5812,15 @@ pub(super) mod gen_decode {
         let m_low = field_req(path, fields, "low", &[], "ChartInterval.low: string", dec_string)?;
         let m_high = field_req(path, fields, "high", &[], "ChartInterval.high: string", dec_string)?;
         Ok(ChartInterval { low: m_low, high: m_high })
+    }
+
+    pub(in super::super) fn decode_chart_region(path: &str, j: &JVal) -> DResult<ChartRegion> {
+        let fields = as_obj(path, j)?;
+        let m_key = field_req(path, fields, "key", &[], "ChartRegion.key: string", dec_string)?;
+        let m_outline = field_req(path, fields, "outline", &[], "ChartRegion.outline: list of list of number", |p, j| dec_list(p, j, |p, j| dec_list(p, j, as_float)))?;
+        let m_label = field_opt(path, fields, "label", &[], decode_text_source)?;
+        let m_label_at = field_opt(path, fields, "labelAt", &[], decode_draw_point)?;
+        Ok(ChartRegion { key: m_key, outline: m_outline, label: m_label, label_at: m_label_at })
     }
 
     pub(in super::super) fn decode_chart_series_spec(path: &str, j: &JVal) -> DResult<ChartSeriesSpec> {
@@ -7795,6 +7829,10 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ChartHandleMove.ReferenceLineX.value",
     "ChartInterval.high",
     "ChartInterval.low",
+    "ChartRegion.key",
+    "ChartRegion.label",
+    "ChartRegion.labelAt",
+    "ChartRegion.outline",
     "ChartScale.Diverging",
     "ChartScale.Diverging.max",
     "ChartScale.Diverging.midpoint",
@@ -8103,6 +8141,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.orientation",
     "Kind.Chart.outlierField",
     "Kind.Chart.pathField",
+    "Kind.Chart.regions",
     "Kind.Chart.scale",
     "Kind.Chart.series",
     "Kind.Chart.showNavigator",
@@ -8559,6 +8598,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "handles", false),
     ("Chart", "outlierField", false),
     ("Chart", "groupField", false),
+    ("Chart", "regions", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

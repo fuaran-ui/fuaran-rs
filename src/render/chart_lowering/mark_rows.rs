@@ -1,5 +1,5 @@
-//! What the rows of a `BoxPlot`, a `RangeBar`, a `Treemap` and a `Sankey` hold (Phase 3130,
-//! D95), the twin of the reference host's `ChartMarks`.
+//! What the rows of a `BoxPlot`, a `RangeBar`, a `Treemap`, a `Sankey` (Phase 3130, D95) and a
+//! `Choropleth` (Phase 3131, D96) hold, the twin of the reference host's `ChartMarks`.
 //!
 //! The pre-emit validator reads the rows it can see and the lowering every row it is given, so a
 //! chart is refused in the same words before emission and at the drawing. A refusal's words
@@ -7,11 +7,12 @@
 //! there.
 
 use super::{
-    SUMMARY_MAX_NAME_CHARS, clamp_text, geometry::sum_of, present_value_of, temporal, text_of,
-    withheld_row,
+    SUMMARY_MAX_NAME_CHARS, clamp_text,
+    geometry::{ring_box, sum_of},
+    present_value_of, temporal, text_of, withheld_row,
 };
 use crate::canonical::{JVal, ordinal_cmp};
-use crate::wire::{ChartKind, ChartSpec, ChartYScale};
+use crate::wire::{ChartKind, ChartRegion, ChartSpec, ChartYScale, TextSource};
 use std::collections::HashMap;
 
 // ── The columns a chart names ────────────────────────────────────────────────
@@ -20,7 +21,11 @@ use std::collections::HashMap;
 pub(crate) const fn draws_marks(kind: ChartKind) -> bool {
     matches!(
         kind,
-        ChartKind::BoxPlot | ChartKind::RangeBar | ChartKind::Treemap | ChartKind::Sankey
+        ChartKind::BoxPlot
+            | ChartKind::RangeBar
+            | ChartKind::Treemap
+            | ChartKind::Sankey
+            | ChartKind::Choropleth
     )
 }
 
@@ -56,7 +61,7 @@ pub(super) fn mark_values(spec: &ChartSpec) -> Vec<&String> {
     }
 }
 
-/// What is wrong with the columns one of the four names, or `None`. A chart that states
+/// What is wrong with the columns one of the five names, or `None`. A chart that states
 /// `series` before emission is refused for those, and may name any number of columns.
 pub(crate) fn mark_field_problem(spec: &ChartSpec) -> Option<String> {
     columns_problem(spec).filter(|_| spec.series.is_none())
@@ -81,6 +86,10 @@ fn columns_problem(spec: &ChartSpec) -> Option<String> {
             2,
             "a flow has an end and a size, so name the columns of its target and its value, in \
              that order",
+        ),
+        ChartKind::Choropleth => (
+            1,
+            "a region has one fill, so name the one column that holds its value",
         ),
         _ => return None,
     };
@@ -147,6 +156,18 @@ pub(super) struct Flow {
     pub fact: Option<String>,
 }
 
+/// What a map's row says of one of its regions, which `ChartSpec::regions` holds at the same
+/// place.
+#[derive(Debug, Clone)]
+pub(super) struct Place {
+    /// The region in words: its label where that is literal text, else its key.
+    pub name: String,
+    /// The row's value; `None` where there is no row, or it holds none or is withheld.
+    pub value: Option<f64>,
+    pub fact: Option<String>,
+    pub withheld: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum MarkRows {
     /// A box plot's groups, and how many rows hold too little to draw.
@@ -169,6 +190,11 @@ pub(super) enum MarkRows {
         flows: Vec<Flow>,
         withheld: Vec<(String, String)>,
         empty: usize,
+    },
+    /// A map's regions, in the document's order, and how many rows name none of them.
+    Places {
+        places: Vec<Place>,
+        unmatched: usize,
     },
 }
 
@@ -541,7 +567,153 @@ fn flows_of(spec: &ChartSpec, rows: &[&JVal]) -> Result<MarkRows, String> {
     })
 }
 
-/// The rows of one of the four kinds as what the kind draws, or what is wrong with them or with
+// ── Regions (Phase 3131, D96) ────────────────────────────────────────────────
+
+/// The most regions a map holds, and the most points their outlines hold between them. The two
+/// keep a map inside what a drawing may be as text, so that a reader without a script has it too.
+const MAX_REGIONS: usize = 2_000;
+const MAX_REGION_POINTS: usize = 30_000;
+
+/// The most rings one region holds, each of which is looked for inside the others.
+const MAX_REGION_RINGS: usize = 500;
+
+/// Whether a number is one a map can place: finite, and far enough from the largest a float
+/// holds that two of them can be subtracted.
+fn placed(v: f64) -> bool {
+    v.abs() < 1e100
+}
+
+/// What is wrong with one region's outline.
+fn outline_problem(region: &ChartRegion) -> Option<String> {
+    if region.key.is_empty() {
+        return Some("has a region with no key, which no row can name".to_string());
+    }
+    let outline = &region.outline;
+    let misshapen = |ring: &Vec<f64>| match ring.len() {
+        odd if odd % 2 != 0 => Some(format!(
+            "with a ring of {odd} numbers; a ring is points, so each needs an x and a y"
+        )),
+        few if few < 6 => Some(format!(
+            "with a ring of {} points; a ring needs at least 3",
+            few / 2
+        )),
+        _ => None,
+    };
+    let problem = if outline.is_empty() {
+        "with no outline; give it at least one ring".to_string()
+    } else if outline.len() > MAX_REGION_RINGS {
+        let rings = outline.len();
+        format!("with an outline of {rings} rings, and a region holds at most {MAX_REGION_RINGS}")
+    } else if let Some(problem) = outline.iter().find_map(misshapen) {
+        problem
+    } else if !outline.iter().flatten().copied().all(placed) {
+        "with a coordinate that is no finite number".to_string()
+    } else if region
+        .label_at
+        .as_ref()
+        .is_some_and(|at| !(placed(at.x) && placed(at.y)))
+    {
+        "with a place for its label that is no finite number".to_string()
+    } else {
+        let own = ring_box(outline);
+        if own.width() > 1e-100 && own.height() > 1e-100 {
+            return None;
+        }
+        "whose outline has no area".to_string()
+    };
+    Some(format!("has a region {} {problem}", quoted(&region.key)))
+}
+
+/// What is wrong with the regions a `Choropleth` states, whatever its rows hold, or `None`.
+pub(crate) fn region_problem(spec: &ChartSpec) -> Option<String> {
+    if spec.kind != ChartKind::Choropleth {
+        return None;
+    }
+    let regions = &spec.regions;
+    if regions.is_empty() {
+        return Some(
+            "has no regions; a map colours the outlines it is given, so state them in regions"
+                .to_string(),
+        );
+    }
+    if regions.len() > MAX_REGIONS {
+        let count = regions.len();
+        return Some(format!(
+            "has {count} regions, and a map holds at most {MAX_REGIONS}"
+        ));
+    }
+    let rings = regions.iter().flat_map(|region| &region.outline);
+    let points: usize = rings.map(|ring| ring.len() / 2).sum();
+    if points > MAX_REGION_POINTS {
+        return Some(format!(
+            "has outlines of {points} points between them, and a map holds at most \
+             {MAX_REGION_POINTS}; simplify them"
+        ));
+    }
+    if let Some(problem) = regions.iter().find_map(outline_problem) {
+        return Some(problem);
+    }
+    let mut held: HashMap<&str, usize> = HashMap::new();
+    for region in regions {
+        *held.entry(&region.key).or_default() += 1;
+    }
+    let twice = regions
+        .iter()
+        .find(|region| held[region.key.as_str()] > 1)?;
+    Some(format!(
+        "has {} regions with the key {}; each needs its own",
+        held[twice.key.as_str()],
+        quoted(&twice.key)
+    ))
+}
+
+fn places_of(spec: &ChartSpec, rows: &[&JVal]) -> Result<MarkRows, String> {
+    if let Some(problem) = region_problem(spec) {
+        return Err(problem);
+    }
+    let value_field = spec.y_fields.first().map_or("", String::as_str);
+    let regions = &spec.regions;
+    let keys: HashMap<&str, usize> = regions.iter().zip(0..).map(|(r, i)| (&*r.key, i)).collect();
+    let mut about: Vec<Vec<&JVal>> = vec![Vec::new(); regions.len()];
+    let mut said_first: Vec<usize> = Vec::new();
+    let mut unmatched = 0;
+    for row in rows {
+        match keys.get(text_of(row, &spec.x_field).as_str()) {
+            Some(&at) => {
+                about[at].push(row);
+                said_first.push(at);
+            }
+            None => unmatched += 1,
+        }
+    }
+    if let Some(&at) = said_first.iter().find(|&&at| about[at].len() > 1) {
+        return Err(format!(
+            "has {} rows for the region {}; a region has one fill, so give it one row",
+            about[at].len(),
+            quoted(&regions[at].key)
+        ));
+    }
+    let places = regions.iter().zip(about).map(|(region, held)| {
+        let row = held.first().copied();
+        let released = row.filter(|row| !withheld_row(spec, row));
+        let value = released.and_then(|row| present_value_of(row, value_field));
+        Place {
+            name: match &region.label {
+                Some(TextSource::Literal(label)) if !label.is_empty() => label.clone(),
+                _ => region.key.clone(),
+            },
+            value,
+            fact: value.and(row).and_then(|row| fact_of(spec, row)),
+            withheld: row.is_some() && released.is_none(),
+        }
+    });
+    Ok(MarkRows::Places {
+        places: places.collect(),
+        unmatched,
+    })
+}
+
+/// The rows of one of the five kinds as what the kind draws, or what is wrong with them or with
 /// the columns it names.
 pub(super) fn read_mark_rows(spec: &ChartSpec, rows: &[&JVal]) -> Result<MarkRows, String> {
     if let Some(problem) = columns_problem(spec) {
@@ -551,6 +723,7 @@ pub(super) fn read_mark_rows(spec: &ChartSpec, rows: &[&JVal]) -> Result<MarkRow
         ChartKind::BoxPlot => groups_of(spec, rows),
         ChartKind::RangeBar => lanes_of(spec, rows),
         ChartKind::Treemap => tiles_of(spec, rows),
+        ChartKind::Choropleth => places_of(spec, rows),
         _ => flows_of(spec, rows),
     }
 }

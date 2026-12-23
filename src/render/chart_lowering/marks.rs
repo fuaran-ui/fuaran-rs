@@ -1,5 +1,5 @@
 //! Boxes, spans, tiles and flows (Phase 3130, D95, WIRE_FORMAT §3.6.51): `BoxPlot`, `RangeBar`,
-//! `Treemap` and `Sankey`, whose marks are not a value a category.
+//! `Treemap` and `Sankey`, whose marks are not a value a category. [`regions`] draws a fifth.
 //!
 //! [`mark_rows`](super::mark_rows) reads the rows and says what is wrong with them,
 //! [`geometry`](super::geometry) places tiles, nodes and ribbons, and this module draws them. A
@@ -20,6 +20,8 @@ use super::*;
 use crate::canonical::JVal;
 use crate::wire::{ChartSpec, Orientation, SortDirection};
 use std::collections::HashSet;
+
+mod regions;
 
 /// The ribbons of a flow diagram and the nodes they run between, past which its height can tell
 /// none apart: the reference host's `ChartLimits.defaults`.
@@ -220,7 +222,7 @@ pub(super) fn table(spec: &ChartSpec, rows: &[JVal], caption: TextSource) -> Cha
     }
 }
 
-/// One of the four kinds, drawn from what its rows hold.
+/// One of the five kinds, drawn from what its rows hold.
 pub(super) fn lower(
     spec: &ChartSpec,
     form: &ChartForm,
@@ -242,6 +244,7 @@ pub(super) fn lower(
             withheld,
             empty,
         } => lower_flows(spec, flows, withheld, *empty),
+        MarkRows::Places { places, unmatched } => regions::lower_regions(spec, places, *unmatched),
     }
 }
 

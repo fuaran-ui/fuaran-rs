@@ -40,6 +40,9 @@
 //! either way up, by the child module [`marks`]; `mark_rows` reads their rows, for the
 //! validator too, and `geometry` places tiles, nodes and ribbons.
 //!
+//! **Regions (Phase 3131).** `Choropleth` colours the outlines it states by its rows' values,
+//! on the reference's heatmap scale, in `marks::regions`.
+//!
 //! **Legend placement (Phase 880).** ONE legend with four placements
 //! (`legendPosition`: `Top | Right | Bottom | None`), the default `Right` — a
 //! vertical column whose width is the MAX of its entries (bounded, truncated)
@@ -2086,6 +2089,7 @@ fn summary_kind_words(kind: ChartKind, normalized: bool, plotted: &[PlottedSerie
         None if kind == ChartKind::RangeBar => "Range bar chart".to_string(),
         None if kind == ChartKind::Treemap => "Treemap".to_string(),
         None if kind == ChartKind::Sankey => "Flow diagram".to_string(),
+        None if kind == ChartKind::Choropleth => "Region map".to_string(),
         None => format!("{} chart", kind.as_str()),
         Some((last, [])) => format!("{} chart", capitalise(last)),
         Some((last, rest)) => format!("Combined {} and {last} chart", rest.join(", ")),
@@ -6558,7 +6562,7 @@ pub fn lower_chart_with(
         return refusal_drawing(title, words);
     }
     if draws_marks(kind) {
-        let words = "a box, a span, a tile or a flow is drawn from what its row holds, which only \
+        let words = "a box, a span, a tile, a flow or a region is drawn from what its row holds, which only \
                      a chart's own rows say.";
         return refusal_drawing(title, words);
     }
@@ -7534,6 +7538,8 @@ struct LayoutMeasures {
     plot_units: f64,
     scatter_marks: usize,
     scatter_cells: usize,
+    /// The rows that name no region of a map.
+    unmatched_rows: usize,
 }
 
 /// The data labels `Ends` declares: a value per bar, a total per stack (none for a stack
@@ -7757,6 +7763,9 @@ fn diagnostics_of(m: &LayoutMeasures) -> ChartLayoutDiagnostics {
             MAXIMUM_OVERPLOT_RATIO,
             overplot_ratio,
         )));
+    }
+    if m.unmatched_rows > 0 {
+        findings.push(finding(counted("rows-unmatched", m.unmatched_rows)));
     }
 
     ChartLayoutDiagnostics {

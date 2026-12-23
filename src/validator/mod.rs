@@ -52,7 +52,7 @@
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
 //! | `FUARAN216` | Error | `Drawing.handles[i].xScale`/`yScale` cannot be turned back into a value: one value or one place where it needs two, or no place for one of them or for the lower bound (Phase 3129) |
 //! | `FUARAN217` | Error | `Chart.handles[i]` could not be dragged on this chart, or its value could not be held (Phase 3129) |
-//! | `FUARAN218` | Error | a `BoxPlot`, `RangeBar`, `Treemap` or `Sankey` names columns, or holds rows, it cannot be drawn from (Phase 3130) |
+//! | `FUARAN218` | Error | a `BoxPlot`, `RangeBar`, `Treemap`, `Sankey` or `Choropleth` names columns, states regions, or holds rows, it cannot be drawn from (Phases 3130 and 3131) |
 //! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
 //! | `FUARAN200` | Error | `Embed` violates `src XOR srcDoc` (both set or both absent) (Phase 3179 / D80) |
 //! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
@@ -68,7 +68,7 @@ use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
 use crate::render::chart_handles::{ValueScales, handle_problem, scale_problem};
 use crate::render::chart_lowering::mark_rows::{
-    draws_marks, ends_on_time, mark_field_problem, mark_rows_problem,
+    draws_marks, ends_on_time, mark_field_problem, mark_rows_problem, region_problem,
 };
 use crate::render::sanitize::{
     find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
@@ -1424,14 +1424,19 @@ impl Walker {
             }
         }
 
-        // FUARAN218 — what a box plot, a range bar, a treemap or a flow diagram is given to
-        // draw: its columns, and its rows where they are in the tree.
+        // FUARAN218 — what a box plot, a range bar, a treemap, a flow diagram or a map is given
+        // to draw: its columns, its regions, and its rows where they are in the tree.
+        let phase = if s.kind == ChartKind::Choropleth {
+            3131
+        } else {
+            3130
+        };
         let refuse_marks = |v: &mut Self, problem: &str| {
             v.push(
                 Severity::Error,
                 "FUARAN218",
                 id,
-                format!("chart '{id}' {problem} (Phase 3130)"),
+                format!("chart '{id}' {problem} (Phase {phase})"),
             );
         };
         let dated_ends = ends_on_time(s);
@@ -1441,15 +1446,18 @@ impl Walker {
                 "declares valueFormat for ends that are dates, which the axis writes itself; drop valueFormat",
             );
         }
-        let problem = mark_field_problem(s).or_else(|| match &s.source {
-            Binding::Static {
-                value: StaticValue::Rows(rows),
-            } => {
-                let rows: Vec<JVal> = rows.iter().cloned().map(JVal::Obj).collect();
-                mark_rows_problem(s, &rows.iter().collect::<Vec<_>>())
-            }
-            _ => None,
-        });
+        let outlines = || region_problem(s).filter(|_| s.series.is_none());
+        let problem = mark_field_problem(s)
+            .or_else(outlines)
+            .or_else(|| match &s.source {
+                Binding::Static {
+                    value: StaticValue::Rows(rows),
+                } => {
+                    let rows: Vec<JVal> = rows.iter().cloned().map(JVal::Obj).collect();
+                    mark_rows_problem(s, &rows.iter().collect::<Vec<_>>())
+                }
+                _ => None,
+            });
         if let Some(problem) = problem {
             refuse_marks(self, &problem);
         }

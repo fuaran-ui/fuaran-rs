@@ -564,6 +564,12 @@ Rows that cannot be drawn (a box whose numbers are out of order, a span that end
 starts, a negative tile, flows in a circle) are refused in the same words by the validator
 (`FUARAN218`), where the rows are in the tree, and in the drawing, which keeps its table.
 
+**A map of regions** is drawn too (`chart-lowering/marks/map*`, every case of it):
+`Choropleth` colours the outlines in `regions` by its rows' values, on the ramp a heatmap has.
+A region with no value is dashed, a withheld one is hatched, and rows that name no region are
+counted under the map and in the diagnostics. Outlines are drawn as they are given, so they
+are projected before they are stated.
+
 **Series stated one by one** (`ChartSpec.series`) are lowered for a `Bar`, `Line` or
 `Area`: each series has its own mark, axis, stack group, role and label, a right
 axis has its own ticks and title on the left axis's gridlines, and `normalized`
