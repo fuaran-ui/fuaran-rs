@@ -3743,9 +3743,11 @@ fn boundary_x_with(plot_x0: f64, band_w: f64, i: usize) -> f64 {
 struct PlotArea {
     plot_x1: f64,
     plot_w: f64,
-    /// The extent the marks and the x axis run over: the plot's own, but where the names at
-    /// the ends of the lines stand between them and a right axis.
-    marks_w: f64,
+    /// Where a continuous x axis starts and how far it runs: over the plot, less where the names
+    /// at the ends of the lines stand between it and a right axis (Phase 3127), and half a bar's
+    /// slot at each end where bars stand on dates (Phase 3130).
+    scale_x0: f64,
+    scale_w: f64,
     band_w: f64,
     tilt_degrees: f64,
     x_labels_authored: Vec<String>,
@@ -3758,6 +3760,12 @@ struct PlotArea {
 }
 
 impl PlotArea {
+    /// Where a continuous axis puts an x, before rounding: a bar derives its slot from this and
+    /// rounds once.
+    fn x_raw(&self, x_axis: &CategoryAxis<'_>, v: f64) -> f64 {
+        x_scale_raw_with(self.scale_x0, self.scale_w, x_axis, v)
+    }
+
     /// A value's height on the axis it is read against.
     fn y_on(&self, axis: &ValueAxis, v: f64) -> f64 {
         let place = |v: f64| place_on(axis.scale.as_ref(), v);
@@ -3874,6 +3882,16 @@ fn plot_area<'a>(
         plot_w
     };
     let band_w = if n > 0 { marks_w / n as f64 } else { marks_w };
+    // Phase 3130 (D95) — a bar on a time axis stands over its date, so the axis's first and
+    // last dates stand half a slot in from the plot's ends, as the first and last categories
+    // of a band axis do, and never more than a quarter of the way.
+    let bars = data.plotted.iter().any(|s| s.kind == ChartSeriesKind::Bar);
+    let inset = if is_temporal && bars && n > 0 {
+        marks_w * (0.5 / n as f64).min(0.25)
+    } else {
+        0.0
+    };
+    let (scale_x0, scale_w) = (plot_x0 + inset, marks_w - 2.0 * inset);
     // ── The x-axis-label ANGLE LADDER (Phase 903, correcting Phase 879) ──
     // The BAND arms label categories; Pie has no x axis at all and Scatter labels
     // numeric x ticks (short by construction, left horizontal). Both of those must
@@ -3918,7 +3936,7 @@ fn plot_area<'a>(
             let min_gap = x_ticks
                 .windows(2)
                 .fold(span, |acc, pair| acc.min(pair[1] - pair[0]));
-            marks_w * min_gap / span
+            scale_w * min_gap / span
         }
     } else {
         band_w
@@ -3926,7 +3944,7 @@ fn plot_area<'a>(
     // The labels the ladder decides on, AS AUTHORED (see below).
     let clock = match time_step {
         Some(TimeStep::Instants(InstantStep::Clock(step_ms))) => {
-            let place = |at: f64| x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, marks_w, at);
+            let place = |at: f64| x_scale_raw_with(scale_x0, scale_w, x_axis, at);
             Some(clock_rows(step_ms, x_ticks, tick_size, place))
         }
         _ => None,
@@ -4011,7 +4029,8 @@ fn plot_area<'a>(
     PlotArea {
         plot_x1,
         plot_w,
-        marks_w,
+        scale_x0,
+        scale_w,
         band_w,
         tilt_degrees,
         x_labels_authored: x_labels_as_authored,
@@ -4027,8 +4046,9 @@ fn plot_area<'a>(
 // derive an UNROUNDED slot origin from it: rounding a centre and then
 // subtracting half a width would round twice, and the band arms' goldens pin
 // the single-rounding form.
-fn x_scale_raw_with(plot_x0: f64, x_nice_lo: f64, x_nice_hi: f64, plot_w: f64, v: f64) -> f64 {
-    plot_x0 + (v - x_nice_lo) / (x_nice_hi - x_nice_lo) * plot_w
+fn x_scale_raw_with(scale_x0: f64, scale_w: f64, x_axis: &CategoryAxis<'_>, v: f64) -> f64 {
+    let (lo, hi) = (x_axis.x_nice_lo, x_axis.x_nice_hi);
+    scale_x0 + (v - lo) / (hi - lo) * scale_w
 }
 
 /// What the axis-chrome stage hands to the annotation stage.
@@ -4064,8 +4084,6 @@ fn axis_chrome<'a>(
     let x_bands = &x_axis.x_bands;
     let is_continuous_x = x_axis.is_continuous_x;
     let time_step = x_axis.time_step;
-    let x_nice_lo = x_axis.x_nice_lo;
-    let x_nice_hi = x_axis.x_nice_hi;
     let x_step = x_axis.x_step;
     let x_ticks = &x_axis.x_ticks;
     let tick_size = frm.tick_size;
@@ -4085,9 +4103,7 @@ fn axis_chrome<'a>(
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
     let boundary_x = |i: usize| -> f64 { boundary_x_with(plot_x0, band_w, i) };
     let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
-    let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot.marks_w, v) };
-    let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
+    let x_scale = |v: f64| -> f64 { r2(plot.x_raw(x_axis, v)) };
     // ── Range bands (Phase 1492 — §4l rung 1) ────────────────────────────────
     //
     // FIRST OF EVERYTHING: behind the series, and behind the grid and axes with
@@ -4515,8 +4531,8 @@ fn axis_chrome<'a>(
 /// on the SAME caps the rectangles draw (Phase 881).
 struct DatumPlaces<'a> {
     x_axis: &'a CategoryAxis<'a>,
+    plot: &'a PlotArea,
     plot_x0: f64,
-    marks_w: f64,
     band_w: f64,
     /// Whether the chart's bars are one stack to a category, which takes the band's
     /// middle rather than a slot of a group.
@@ -4536,15 +4552,15 @@ impl<'a> DatumPlaces<'a> {
         data: &SeriesData<'_>,
         x_axis: &'a CategoryAxis<'a>,
         frm: &Frame,
-        plot: &PlotArea,
+        plot: &'a PlotArea,
     ) -> DatumPlaces<'a> {
         let band_w = plot.band_w;
         let one_stack = matches!(&data.slots[..], [slot] if data.plotted[slot[0]].stacked);
         let slot_sub_w = band_w * 0.7 / data.slots.len().max(1) as f64;
         let places = DatumPlaces {
             x_axis,
+            plot,
             plot_x0: frm.plot_x0,
-            marks_w: plot.marks_w,
             band_w,
             one_stack,
             slot_pitch: if one_stack { band_w } else { slot_sub_w },
@@ -4565,14 +4581,7 @@ impl<'a> DatumPlaces<'a> {
     }
 
     fn x_scale_raw(&self, v: f64) -> f64 {
-        let x_axis = self.x_axis;
-        x_scale_raw_with(
-            self.plot_x0,
-            x_axis.x_nice_lo,
-            x_axis.x_nice_hi,
-            self.marks_w,
-            v,
-        )
+        self.plot.x_raw(self.x_axis, v)
     }
 
     /// The x a datum's mark centres on.
@@ -5077,8 +5086,6 @@ fn annotation_marks<'a>(
     let reference_lines = &data.reference_lines;
     let is_temporal = x_axis.is_temporal;
     let event_markers = &x_axis.event_markers;
-    let x_nice_lo = x_axis.x_nice_lo;
-    let x_nice_hi = x_axis.x_nice_hi;
     let plot_x0 = frm.plot_x0;
     let plot_x1 = plot.plot_x1;
     let band_w = plot.band_w;
@@ -5087,9 +5094,7 @@ fn annotation_marks<'a>(
     let range_band_rects = &chrome.range_band_rects;
     let centre_x = |i: usize| -> f64 { centre_x_with(plot_x0, band_w, i) };
     let y_scale = |v: f64| -> f64 { plot.y_on(v_axis, v) };
-    let x_scale_raw =
-        |v: f64| -> f64 { x_scale_raw_with(plot_x0, x_nice_lo, x_nice_hi, plot.marks_w, v) };
-    let x_scale = |v: f64| -> f64 { r2(x_scale_raw(v)) };
+    let x_scale = |v: f64| -> f64 { r2(plot.x_raw(x_axis, v)) };
     // The x an event marker's line stands at (Phase 1491). PHASE 903'S SPLIT,
     // applied to an address rather than to a datum: a BAND axis has no positions,
     // only extents, so the marker sits at the band's CENTRE — the same place the
