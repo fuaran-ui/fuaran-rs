@@ -268,8 +268,8 @@ fn a_number_a_place_cannot_be_read_from_is_refused_on_decode() {
     };
     assert!(decode_node(&handles(&day("2026-01-15"))).is_ok());
     assert!(refused(handles(&day("2026-02-30"))).contains("moves.at"));
-    let infinite = r#"{"$type":"ReferenceLine","max":1e999,"min":0,"value":5}"#;
-    assert!(refused(handles(infinite)).contains("1e999"));
+    let nowhere = r#"{"$type":"ReferenceLine","max":"NaN","min":0,"value":5}"#;
+    assert!(refused(handles(nowhere)).contains("handles[0].moves.max"));
 }
 
 fn drawing(kind: &str, places: (f64, f64), values: (f64, f64), bounds: &str) -> Node {
