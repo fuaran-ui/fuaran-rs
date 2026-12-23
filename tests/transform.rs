@@ -159,6 +159,84 @@ fn group_by_aggregates_with_null_skipping() {
     assert_eq!(col_named(&out, "n").cells, vec![Cell::Int(1), Cell::Int(2)]);
 }
 
+/// A standard deviation over very small values, and over values whose squares
+/// overflow, answers the reference's figure (fuaran-core#623) on every path that
+/// computes one: a group, a pivot and a decimal column. No window function is a
+/// standard deviation; the rolling mean over the same small values is held
+/// beside them.
+#[test]
+fn a_standard_deviation_answers_small_values() {
+    let table = |ty: ColumnType, cells: Vec<Cell>| Table {
+        schema: schema(&[("k", ColumnType::Str), ("y", ty)]),
+        columns: vec![
+            column(
+                "k",
+                ColumnType::Str,
+                ["a", "a", "b", "b", "c", "c"][..cells.len()]
+                    .iter()
+                    .map(|k| Cell::Str((*k).into()))
+                    .collect(),
+            ),
+            column("y", ty, cells),
+        ],
+    };
+    let floats = |xs: &[f64]| xs.iter().map(|x| Cell::Float(*x)).collect::<Vec<_>>();
+    let small = table(
+        ColumnType::Float,
+        floats(&[1e-200, 3e-200, 2e-310, 6e-310, 1e200, -1e200]),
+    );
+    let zeros = format!("0.{}", "0".repeat(199));
+    let decimals = table(
+        ColumnType::Decimal,
+        vec![
+            Cell::Decimal(format!("{zeros}1")),
+            Cell::Decimal(format!("{zeros}3")),
+        ],
+    );
+    let group = TransformStep::GroupBy {
+        keys: vec!["k".into()],
+        aggs: vec![Agg {
+            name: "sd".into(),
+            func: AggFn::Stddev,
+            of: "y".into(),
+        }],
+    };
+    let pivot = TransformStep::Pivot {
+        index: vec![],
+        on: "k".into(),
+        values: "y".into(),
+        agg: AggFn::Stddev,
+    };
+    let window = TransformStep::Window {
+        partition_by: vec!["k".into()],
+        order_by: vec![],
+        func: fuaran_rs::wire::WindowFn::RollingMean,
+        of: "y".into(),
+        alias: "m".into(),
+    };
+    let eval = |step: &TransformStep, input: &Table| {
+        eval_pipeline(std::slice::from_ref(step), input).unwrap()
+    };
+
+    let grouped = eval(&group, &small);
+    assert_eq!(
+        col_named(&grouped, "sd").cells,
+        floats(&[1e-200, 2e-310, 1e200])
+    );
+    let pivoted = eval(&pivot, &small);
+    for (name, sd) in [("a", 1e-200), ("b", 2e-310), ("c", 1e200)] {
+        assert_eq!(col_named(&pivoted, name).cells, floats(&[sd]), "{name}");
+    }
+    let grouped = eval(&group, &decimals);
+    assert_eq!(col_named(&grouped, "sd").cells, floats(&[1e-200]));
+    let windowed = eval(&window, &small);
+    let means = &col_named(&windowed, "m").cells;
+    assert_eq!(
+        [means[1].clone(), means[3].clone()].to_vec(),
+        floats(&[2e-200, 4e-310])
+    );
+}
+
 #[test]
 fn sort_is_stable_and_puts_nulls_last() {
     let pipeline = vec![TransformStep::Sort {

@@ -1908,15 +1908,80 @@ fn rolling_mean(nums: &[f64]) -> Cell {
     }
 }
 
-/// The POPULATION standard deviation.
-fn float_stddev(nums: &[f64]) -> Cell {
-    if nums.is_empty() {
-        return NULL;
+/// The power of two that brings the largest magnitude of finite values into
+/// (1/2, 1]: halved while that magnitude is above one, doubled while it is at
+/// most a half, up to 2^1000 (past which every square is normal). One where
+/// every value is zero.
+fn power_of_two_scale(nums: &[f64]) -> f64 {
+    let max_abs = nums.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let limit = 2.0_f64.powi(1000);
+    let mut scale = 1.0;
+    while max_abs * scale > 1.0 {
+        scale *= 0.5;
     }
+    while max_abs > 0.0 && max_abs * scale <= 0.5 && scale < limit {
+        scale *= 2.0;
+    }
+    scale
+}
+
+/// The mean squared deviation of the values times `scale`, by the plain formula.
+fn mean_square_deviation(nums: &[f64], scale: f64) -> f64 {
     let n = nums.len() as f64;
-    let mean = nums.iter().sum::<f64>() / n;
-    let variance = nums.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n;
-    Cell::Float(variance.sqrt())
+    let mean = nums.iter().map(|x| x * scale).sum::<f64>() / n;
+    let squares: f64 = nums
+        .iter()
+        .map(|x| {
+            let d = x * scale - mean;
+            d * d
+        })
+        .sum();
+    squares / n
+}
+
+/// The standard deviation by Welford's recurrence over the scaled values, where
+/// no intermediate can leave the float range.
+fn recurrence_stddev(nums: &[f64]) -> f64 {
+    let scale = power_of_two_scale(nums);
+    let (mut mean, mut m2, mut k) = (0.0, 0.0, 0.0);
+    for x in nums {
+        k += 1.0;
+        let y = x * scale;
+        let d = y - mean;
+        mean += d / k;
+        m2 += d * (y - mean);
+    }
+    (m2 / k).sqrt() / scale
+}
+
+/// The POPULATION standard deviation, as the reference computes it
+/// (fuaran-core#623): the plain formula; over finite values, the same formula at
+/// a power of two where the mean squared deviation fell below the normal range,
+/// and the scaled recurrence where the plain formula overflowed. A deviation that
+/// is itself past the float range is refused.
+fn float_stddev(nums: &[f64]) -> Result<Cell, EvalError> {
+    if nums.is_empty() {
+        return Ok(NULL);
+    }
+    let mean_square = mean_square_deviation(nums, 1.0);
+    let plain = mean_square.sqrt();
+    let deviation = if !nums.iter().all(|x| x.is_finite())
+        || (plain.is_finite() && mean_square >= f64::MIN_POSITIVE)
+    {
+        plain
+    } else if plain.is_finite() {
+        let scale = power_of_two_scale(nums);
+        mean_square_deviation(nums, scale).sqrt() / scale
+    } else {
+        let scaled = recurrence_stddev(nums);
+        if !scaled.is_finite() {
+            return Err(EvalError::AggError {
+                detail: "stddev overflowed the float range".to_string(),
+            });
+        }
+        scaled
+    };
+    Ok(Cell::Float(deviation))
 }
 
 /// The median in the float order (a STABLE sort, NaN counted at the top).
@@ -2020,7 +2085,7 @@ fn agg_decimal_cells(func: AggFn, cells: &[Cell]) -> Result<Cell, EvalError> {
         }
         AggFn::Mean => float_mean(&floats()?),
         AggFn::Median => float_median(floats()?),
-        AggFn::Stddev => float_stddev(&floats()?),
+        AggFn::Stddev => float_stddev(&floats()?)?,
     })
 }
 
@@ -2045,7 +2110,7 @@ fn agg_cells(func: AggFn, src_type: ColumnType, cells: &[Cell]) -> Result<Cell, 
             }
         }
         AggFn::Mean => float_mean(&present_nums(cells)),
-        AggFn::Stddev => float_stddev(&present_nums(cells)),
+        AggFn::Stddev => float_stddev(&present_nums(cells))?,
         AggFn::Median => float_median(present_nums(cells)),
         AggFn::Min | AggFn::Max => extreme(func, &present),
     })

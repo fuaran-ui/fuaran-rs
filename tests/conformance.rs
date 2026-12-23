@@ -1954,6 +1954,7 @@ fn grid_member(encoded: &str, member: &str) -> String {
     fuaran_rs::canonical::render_canonical(value)
 }
 
+const NO_EFFECTIVE_N: &str = "this host's evaluator has no weighted aggregate: its codec does not decode an effectiveN group-by";
 const NO_KMEANS: &str =
     "this host's evaluator has no k-means step: its codec does not decode a kmeans pipeline";
 const NO_INT64: &str = "this host's table model holds no 64-bit integer column: its codec does not decode an int64 source";
@@ -1968,6 +1969,7 @@ const DATAFRAME_PARITY_NOT_RUN: &[(&str, &str)] = &[
     ("int64-groupby-sum-exact", NO_INT64),
     ("int64-derive-int-exact", NO_INT64),
     ("err-int64-beside-float", NO_INT64),
+    ("effectiven-small-weights", NO_EFFECTIVE_N),
 ];
 
 #[test]
