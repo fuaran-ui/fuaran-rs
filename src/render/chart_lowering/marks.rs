@@ -473,7 +473,7 @@ fn lane_frame(
         let plot = horizontal_chrome(&data, &axis, &mut frm, titles.subtitle, &mut shapes);
         let measures = LayoutMeasures {
             x_label_degrees: (data.n > 0).then_some(0.0),
-            x_label_stride: data.n.min(1),
+            x_label_stride: data.n.min(plot.stride),
             truncated_category_labels: truncated_count(&data.categories, &plot.names),
             plot_units: plot.area.width().max(0.0) * plot.area.height().max(0.0),
             ..LayoutMeasures::default()
@@ -535,6 +535,8 @@ struct HorizontalPlot {
     area: Rect,
     band: f64,
     names: Vec<String>,
+    /// Every how many names one is written.
+    stride: usize,
 }
 
 /// The chrome of a chart that lies on its side: the names down the left and the value axis along
@@ -631,7 +633,9 @@ fn horizontal_chrome(
     let days = days.into_iter();
     shapes.extend(days.map(|(x, day)| label(x, row(line_height), day, TextAnchor::Middle)));
     let beside = r2(area.x0 - TICK_LABEL_GAP);
-    shapes.extend(names.iter().enumerate().map(|(i, name)| {
+    // Names stand clear of one another: every one, or every second, third...
+    let stride = (line_height / band).ceil().max(1.0) as usize;
+    shapes.extend(names.iter().enumerate().step_by(stride).map(|(i, name)| {
         let y = r2(centre_x_with(area.y0, band, i) + TICK_LABEL_BASELINE_DY);
         label(beside, y, name.clone(), TextAnchor::End)
     }));
@@ -664,7 +668,12 @@ fn horizontal_chrome(
             style: plain(TextAnchor::Start),
         });
     }
-    HorizontalPlot { area, band, names }
+    HorizontalPlot {
+        area,
+        band,
+        names,
+        stride,
+    }
 }
 
 /// A box in its lane: the whiskers and their ends, the box, and its median over it.
