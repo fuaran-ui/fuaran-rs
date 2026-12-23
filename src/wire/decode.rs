@@ -4938,6 +4938,63 @@ pub(super) fn check_annotation_date(
     }
 }
 
+/// Each named member is a finite number.
+fn check_finite(path: &str, members: &[(&str, f64)]) -> DResult<()> {
+    match members.iter().find(|(_, v)| !v.is_finite()) {
+        Some((name, _)) => Err(wrong_type(
+            &format!("{path}.{name}"),
+            "a finite JSON number (NaN and Infinity name no place)",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `DrawingScale` — numbers a place can be read from (Phase 3129). Whether it can be turned
+/// back into a value is the validator's (FUARAN216).
+pub(super) fn check_drawing_scale(path: &str, _fields: &Fields, s: &DrawingScale) -> DResult<()> {
+    if let DrawingScaleKind::SymLog { linear_threshold } = s.kind {
+        check_finite(
+            &format!("{path}.kind"),
+            &[("linearThreshold", linear_threshold)],
+        )?;
+    }
+    check_finite(
+        path,
+        &[
+            ("placeFrom", s.place_from),
+            ("placeTo", s.place_to),
+            ("valueFrom", s.value_from),
+            ("valueTo", s.value_to),
+        ],
+    )
+}
+
+/// `ChartHandle` — finite numbers, and dates that name a day (Phase 3129). What a handle needs
+/// beside it is the validator's (FUARAN217).
+pub(super) fn check_chart_handle(path: &str, _fields: &Fields, h: &ChartHandle) -> DResult<()> {
+    let at = format!("{path}.moves");
+    match &h.moves {
+        ChartHandleMove::ReferenceLine { max, min, value }
+        | ChartHandleMove::ReferenceLineX { max, min, value } => {
+            check_finite(&at, &[("max", *max), ("min", *min), ("value", *value)])?;
+        }
+        ChartHandleMove::Point { max, min, .. } => {
+            check_finite(&at, &[("max", *max), ("min", *min)])?;
+        }
+        ChartHandleMove::EventMarker { at: rest, max, min } => {
+            let dates = [("max", max), ("min", min), ("at", rest)];
+            if let Some((name, _)) = dates.iter().find(|(_, iso)| !is_canonical_iso_day(iso)) {
+                return Err(wrong_type(
+                    &format!("{at}.{name}"),
+                    "a canonical ISO-8601 date (YYYY-MM-DD, optionally followed by a time) naming a real calendar day",
+                ));
+            }
+        }
+    }
+    h.step
+        .map_or(Ok(()), |step| check_finite(path, &[("step", step)]))
+}
+
 const BACKWARDS_BAND: &str = "an ORDERED pair — a range band runs from its lower value to its upper one, and this pair runs backwards; swapping the ends silently would draw a band the author did not describe";
 
 /// `ChartAnnotationRange.ValueRange` — finite ends, in order.

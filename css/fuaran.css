@@ -732,8 +732,25 @@ body {
   cursor: grab;
 }
 
-.fuaran-drawing-handle--dragging {
+.fuaran-drawing-handle[aria-orientation="horizontal"] {
+  cursor: ew-resize;
+}
+
+.fuaran-drawing-handle[aria-orientation="vertical"] {
+  cursor: ns-resize;
+}
+
+.fuaran-drawing-handle.fuaran-drawing-handle--dragging {
   cursor: grabbing;
+}
+
+/* A target of 24 CSS pixels, however small the drawing is shown. */
+.fuaran-drawing-handle-touch {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+  stroke-linecap: square;
+  vector-effect: non-scaling-stroke;
 }
 
 .fuaran-button {
@@ -2386,7 +2403,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:8629c6758f8a9b6e
+/* fuaran-vocabulary-fingerprint: fv1:787c6c83dac42d77
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -3139,6 +3156,16 @@ body {
     forced-color-adjust: none;
   }
 
+  .fuaran-drawing-handle-dot,
+  .fuaran-drawing-handle-grip {
+    fill: ButtonText;
+    stroke: Canvas;
+  }
+
+  .fuaran-drawing-handle-ridge {
+    stroke: Canvas;
+  }
+
   .fuaran-chart-selection,
   .fuaran-chart-navigator-window {
     border: 1px solid Highlight;
@@ -3822,8 +3849,22 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
-.fuaran-drawing-handle--dragging .fuaran-drawing-handle-dot {
+.fuaran-drawing-handle--dragging .fuaran-drawing-handle-dot,
+.fuaran-drawing-handle--dragging .fuaran-drawing-handle-grip {
   fill: var(--fuaran-focus-ring-color, #93c5fd);
+}
+
+.fuaran-drawing-handle-grip {
+  fill: var(--fuaran-surface-bg, #ffffff);
+  stroke: var(--fuaran-surface-ink, #1f2937);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.fuaran-drawing-handle-ridge {
+  stroke: var(--fuaran-surface-ink, #1f2937);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }
 
 .fuaran-pill-default {

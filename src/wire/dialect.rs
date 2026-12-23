@@ -2509,6 +2509,18 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "non-empty id, at least one valid non-reserved bound axis with distinct state keys, finite ordered bounds containing any explicit coordinate, and finite strictly positive step and hitRadius (Phase 3077)",
     ),
     (
+        "DrawingScale",
+        "check_drawing_scale",
+        Check::Post,
+        "numbers a place can be read from (Phase 3129)",
+    ),
+    (
+        "ChartHandle",
+        "check_chart_handle",
+        Check::Post,
+        "finite numbers, and dates that name a day (Phase 3129)",
+    ),
+    (
         "Drawing",
         "check_drawing_spec",
         Check::Post,

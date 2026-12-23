@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "99e29b66b8f7da273ae8a3f6c454b92116c3be706ebf106cc1608622d1814bb6";
+pub const IDL_SHA256: &str = "3dc5833179bc675b993aa1b6aaa3a40ed0963fb5a5548f40f4156be90aa5b53b";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -329,6 +329,13 @@ pub(crate) const CHART_ANNOTATION_X_TAGS: &[&str] = &[
     "Date",
 ];
 
+pub(crate) const CHART_HANDLE_MOVE_TAGS: &[&str] = &[
+    "ReferenceLine",
+    "ReferenceLineX",
+    "EventMarker",
+    "Point",
+];
+
 pub(crate) const CHART_SCALE_TAGS: &[&str] = &[
     "Sequential",
     "Diverging",
@@ -353,6 +360,14 @@ pub(crate) const CURVE_COMMAND_TAGS: &[&str] = &[
     "CubicTo",
     "QuadraticTo",
     "Close",
+];
+
+pub(crate) const DRAWING_SCALE_KIND_TAGS: &[&str] = &[
+    "Linear",
+    "Log10",
+    "SymLog",
+    "Day",
+    "Instant",
 ];
 
 /// The emittable FormFieldKind control vocabulary, in IDL order. One control
@@ -615,6 +630,7 @@ pub struct ChartSpec {
     pub viewport_state_key: Option<String>,
     pub brush_state_key: Option<String>,
     pub show_navigator: bool,
+    pub handles: Vec<ChartHandle>,
     pub on_point_click: Option<Closure>,
 }
 
@@ -1189,6 +1205,14 @@ pub struct AffordanceAlias {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ChartHandle {
+    pub label: TextSource,
+    pub moves: ChartHandleMove,
+    pub state_key: String,
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChartInterval {
     pub low: String,
     pub high: String,
@@ -1345,9 +1369,11 @@ pub struct DrawingHandle {
     pub step: Option<f64>,
     pub x: Option<f64>,
     pub x_bounds: Option<RangePair>,
+    pub x_scale: Option<DrawingScale>,
     pub x_state_key: Option<String>,
     pub y: Option<f64>,
     pub y_bounds: Option<RangePair>,
+    pub y_scale: Option<DrawingScale>,
     pub y_state_key: Option<String>,
 }
 
@@ -1362,6 +1388,15 @@ pub struct DrawingManipulation {
     pub x: Option<DrawingAxisBinding>,
     pub y: Option<DrawingAxisBinding>,
     pub zoom: Option<DrawingAxisBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingScale {
+    pub kind: DrawingScaleKind,
+    pub place_from: f64,
+    pub place_to: f64,
+    pub value_from: f64,
+    pub value_to: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2026,6 +2061,31 @@ pub enum ChartAnnotationX {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ChartHandleMove {
+    ReferenceLine {
+        max: f64,
+        min: f64,
+        value: f64,
+    },
+    ReferenceLineX {
+        max: f64,
+        min: f64,
+        value: f64,
+    },
+    EventMarker {
+        at: String,
+        max: String,
+        min: String,
+    },
+    Point {
+        max: f64,
+        min: f64,
+        series: String,
+        x: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum ChartScale {
     Sequential {
         min: Option<f64>,
@@ -2075,6 +2135,19 @@ pub enum CurveCommand {
         to: DrawPoint,
     },
     Close,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrawingScaleKind {
+    Linear,
+    Log10,
+    SymLog {
+        linear_threshold: f64,
+    },
+    Day,
+    Instant {
+        zoned: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2721,6 +2794,7 @@ pub(crate) mod defaults {
     pub(crate) const ACTION_NAVIGATE_TARGET: NavigateTarget = NavigateTarget::Self_;
     pub(crate) const BOX_LAYOUT_FLEX_WRAP: bool = false;
     pub(crate) const CELL_KIND_ERASED_TONED_PILL_DEFAULT: ToneVariant = ToneVariant::Default;
+    pub(crate) const DRAWING_SCALE_KIND_INSTANT_ZONED: bool = false;
     pub(crate) const FORM_FIELD_KIND_SEGMENTED_CHOICE_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const FORM_FIELD_KIND_COMBOBOX_ALLOW_FREE_TEXT: bool = false;
     pub(crate) const FORM_FIELD_KIND_RATING_ALLOW_HALF: bool = false;
@@ -2800,7 +2874,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -2905,6 +2979,9 @@ pub(super) mod gen_encode {
         }
         if *m_show_navigator != defaults::CHART_SHOW_NAVIGATOR {
             f.push(field("showNavigator", boolean(*m_show_navigator)));
+        }
+        if !m_handles.is_empty() {
+            f.push(field("handles", enc_list(m_handles, chart_handle)));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -3615,6 +3692,15 @@ pub(super) mod gen_encode {
         obj(vec![field("alias", s(m_alias)), field("value", s(m_value))])
     }
 
+    pub(in super::super) fn chart_handle(v: &ChartHandle) -> String {
+        let ChartHandle { label: m_label, moves: m_moves, state_key: m_state_key, step: m_step } = v;
+        let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("moves", chart_handle_move(m_moves)), field("stateKey", s(m_state_key))];
+        if let Some(x) = m_step {
+            f.push(field("step", num(*x)));
+        }
+        obj(f)
+    }
+
     pub(in super::super) fn chart_interval(v: &ChartInterval) -> String {
         let ChartInterval { low: m_low, high: m_high } = v;
         obj(vec![field("low", s(m_low)), field("high", s(m_high))])
@@ -3766,7 +3852,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn drawing_handle(v: &DrawingHandle) -> String {
-        let DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_state_key: m_y_state_key } = v;
+        let DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_scale: m_x_scale, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_scale: m_y_scale, y_state_key: m_y_state_key } = v;
         let mut f: Vec<Field> = vec![];
         if let Some(x) = m_hit_radius {
             f.push(field("hitRadius", num(*x)));
@@ -3782,6 +3868,9 @@ pub(super) mod gen_encode {
         if let Some(x) = m_x_bounds {
             f.push(field("xBounds", range_pair(x)));
         }
+        if let Some(x) = m_x_scale {
+            f.push(field("xScale", drawing_scale(x)));
+        }
         if let Some(x) = m_x_state_key {
             f.push(field("xStateKey", s(x)));
         }
@@ -3790,6 +3879,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_y_bounds {
             f.push(field("yBounds", range_pair(x)));
+        }
+        if let Some(x) = m_y_scale {
+            f.push(field("yScale", drawing_scale(x)));
         }
         if let Some(x) = m_y_state_key {
             f.push(field("yStateKey", s(x)));
@@ -3819,6 +3911,11 @@ pub(super) mod gen_encode {
             f.push(field("zoom", drawing_axis_binding(x)));
         }
         obj(f)
+    }
+
+    pub(in super::super) fn drawing_scale(v: &DrawingScale) -> String {
+        let DrawingScale { kind: m_kind, place_from: m_place_from, place_to: m_place_to, value_from: m_value_from, value_to: m_value_to } = v;
+        obj(vec![field("kind", drawing_scale_kind(m_kind)), field("placeFrom", num(*m_place_from)), field("placeTo", num(*m_place_to)), field("valueFrom", num(*m_value_from)), field("valueTo", num(*m_value_to))])
     }
 
     pub(in super::super) fn effect_class(v: &EffectClass) -> String {
@@ -4470,6 +4567,23 @@ pub(super) mod gen_encode {
         }
     }
 
+    pub(in super::super) fn chart_handle_move(v: &ChartHandleMove) -> String {
+        match v {
+            ChartHandleMove::ReferenceLine { max: m_max, min: m_min, value: m_value } => {
+            case_obj("ReferenceLine", vec![field("max", num(*m_max)), field("min", num(*m_min)), field("value", num(*m_value))])
+            }
+            ChartHandleMove::ReferenceLineX { max: m_max, min: m_min, value: m_value } => {
+            case_obj("ReferenceLineX", vec![field("max", num(*m_max)), field("min", num(*m_min)), field("value", num(*m_value))])
+            }
+            ChartHandleMove::EventMarker { at: m_at, max: m_max, min: m_min } => {
+            case_obj("EventMarker", vec![field("at", s(m_at)), field("max", s(m_max)), field("min", s(m_min))])
+            }
+            ChartHandleMove::Point { max: m_max, min: m_min, series: m_series, x: m_x } => {
+            case_obj("Point", vec![field("max", num(*m_max)), field("min", num(*m_min)), field("series", s(m_series)), field("x", s(m_x))])
+            }
+        }
+    }
+
     pub(in super::super) fn chart_scale(v: &ChartScale) -> String {
         match v {
             ChartScale::Sequential { min: m_min, max: m_max } => {
@@ -4545,6 +4659,30 @@ pub(super) mod gen_encode {
             }
             CurveCommand::Close => {
             case_obj("Close", vec![])
+            }
+        }
+    }
+
+    pub(in super::super) fn drawing_scale_kind(v: &DrawingScaleKind) -> String {
+        match v {
+            DrawingScaleKind::Linear => {
+            case_obj("Linear", vec![])
+            }
+            DrawingScaleKind::Log10 => {
+            case_obj("Log10", vec![])
+            }
+            DrawingScaleKind::SymLog { linear_threshold: m_linear_threshold } => {
+            case_obj("SymLog", vec![field("linearThreshold", num(*m_linear_threshold))])
+            }
+            DrawingScaleKind::Day => {
+            case_obj("Day", vec![])
+            }
+            DrawingScaleKind::Instant { zoned: m_zoned } => {
+            let mut f: Vec<Field> = vec![];
+            if *m_zoned != defaults::DRAWING_SCALE_KIND_INSTANT_ZONED {
+                f.push(field("zoned", boolean(*m_zoned)));
+            }
+            case_obj("Instant", f)
             }
         }
     }
@@ -4921,8 +5059,9 @@ pub(super) mod gen_decode {
         let m_viewport_state_key = field_opt(path, fields, "viewportStateKey", &[], dec_string)?;
         let m_brush_state_key = field_opt(path, fields, "brushStateKey", &[], dec_string)?;
         let m_show_navigator = field_or(path, fields, "showNavigator", &[], defaults::CHART_SHOW_NAVIGATOR, as_bool)?;
+        let m_handles = field_or(path, fields, "handles", &[], Vec::new(), |p, j| dec_list(p, j, decode_chart_handle))?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -5612,6 +5751,17 @@ pub(super) mod gen_decode {
         Ok(AffordanceAlias { alias: m_alias, value: m_value })
     }
 
+    pub(in super::super) fn decode_chart_handle(path: &str, j: &JVal) -> DResult<ChartHandle> {
+        let fields = as_obj(path, j)?;
+        let m_label = field_req(path, fields, "label", &[], "ChartHandle.label: TextSource", decode_text_source)?;
+        let m_moves = field_req(path, fields, "moves", &[], "ChartHandle.moves: ChartHandleMove", decode_chart_handle_move)?;
+        let m_state_key = field_req(path, fields, "stateKey", &[], "ChartHandle.stateKey: string", dec_string)?;
+        let m_step = field_opt(path, fields, "step", &[], as_float)?;
+        let v = ChartHandle { label: m_label, moves: m_moves, state_key: m_state_key, step: m_step };
+        check_chart_handle(path, fields, &v)?;
+        Ok(v)
+    }
+
     pub(in super::super) fn decode_chart_interval(path: &str, j: &JVal) -> DResult<ChartInterval> {
         let fields = as_obj(path, j)?;
         let m_low = field_req(path, fields, "low", &[], "ChartInterval.low: string", dec_string)?;
@@ -5721,11 +5871,13 @@ pub(super) mod gen_decode {
         let m_step = field_opt(path, fields, "step", &[], as_float)?;
         let m_x = field_opt(path, fields, "x", &[], as_float)?;
         let m_x_bounds = field_opt(path, fields, "xBounds", &[], decode_range_pair)?;
+        let m_x_scale = field_opt(path, fields, "xScale", &[], decode_drawing_scale)?;
         let m_x_state_key = field_opt(path, fields, "xStateKey", &[], dec_string)?;
         let m_y = field_opt(path, fields, "y", &[], as_float)?;
         let m_y_bounds = field_opt(path, fields, "yBounds", &[], decode_range_pair)?;
+        let m_y_scale = field_opt(path, fields, "yScale", &[], decode_drawing_scale)?;
         let m_y_state_key = field_opt(path, fields, "yStateKey", &[], dec_string)?;
-        let v = DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_state_key: m_y_state_key };
+        let v = DrawingHandle { hit_radius: m_hit_radius, id: m_id, label: m_label, step: m_step, x: m_x, x_bounds: m_x_bounds, x_scale: m_x_scale, x_state_key: m_x_state_key, y: m_y, y_bounds: m_y_bounds, y_scale: m_y_scale, y_state_key: m_y_state_key };
         check_drawing_handle(path, fields, &v)?;
         Ok(v)
     }
@@ -5740,6 +5892,18 @@ pub(super) mod gen_decode {
         let m_zoom = field_opt(path, fields, "zoom", &[], decode_drawing_axis_binding)?;
         let v = DrawingManipulation { pan_x: m_pan_x, pan_y: m_pan_y, reset: m_reset, x: m_x, y: m_y, zoom: m_zoom };
         check_drawing_manipulation(path, fields, &v)?;
+        Ok(v)
+    }
+
+    pub(in super::super) fn decode_drawing_scale(path: &str, j: &JVal) -> DResult<DrawingScale> {
+        let fields = as_obj(path, j)?;
+        let m_kind = field_req(path, fields, "kind", &[], "DrawingScale.kind: DrawingScaleKind", decode_drawing_scale_kind)?;
+        let m_place_from = field_req(path, fields, "placeFrom", &[], "DrawingScale.placeFrom: number", as_float)?;
+        let m_place_to = field_req(path, fields, "placeTo", &[], "DrawingScale.placeTo: number", as_float)?;
+        let m_value_from = field_req(path, fields, "valueFrom", &[], "DrawingScale.valueFrom: number", as_float)?;
+        let m_value_to = field_req(path, fields, "valueTo", &[], "DrawingScale.valueTo: number", as_float)?;
+        let v = DrawingScale { kind: m_kind, place_from: m_place_from, place_to: m_place_to, value_from: m_value_from, value_to: m_value_to };
+        check_drawing_scale(path, fields, &v)?;
         Ok(v)
     }
 
@@ -6433,6 +6597,47 @@ pub(super) mod gen_decode {
     }
 
 
+    pub(in super::super) fn decode_chart_handle_move(path: &str, j: &JVal) -> DResult<ChartHandleMove> {
+        let fields = as_obj(path, j)?;
+        match disc(path, fields)? {
+            "ReferenceLine" => decode_chart_handle_move_reference_line(path, fields),
+            "ReferenceLineX" => decode_chart_handle_move_reference_line_x(path, fields),
+            "EventMarker" => decode_chart_handle_move_event_marker(path, fields),
+            "Point" => decode_chart_handle_move_point(path, fields),
+            other => Err(unknown_du_case(path, other, CHART_HANDLE_MOVE_TAGS)),
+        }
+    }
+
+    pub(in super::super) fn decode_chart_handle_move_reference_line(path: &str, fields: &Fields) -> DResult<ChartHandleMove> {
+        let m_max = field_req(path, fields, "max", &[], "ChartHandleMove.ReferenceLine.max: number", as_float)?;
+        let m_min = field_req(path, fields, "min", &[], "ChartHandleMove.ReferenceLine.min: number", as_float)?;
+        let m_value = field_req(path, fields, "value", &[], "ChartHandleMove.ReferenceLine.value: number", as_float)?;
+        Ok(ChartHandleMove::ReferenceLine { max: m_max, min: m_min, value: m_value })
+    }
+
+    pub(in super::super) fn decode_chart_handle_move_reference_line_x(path: &str, fields: &Fields) -> DResult<ChartHandleMove> {
+        let m_max = field_req(path, fields, "max", &[], "ChartHandleMove.ReferenceLineX.max: number", as_float)?;
+        let m_min = field_req(path, fields, "min", &[], "ChartHandleMove.ReferenceLineX.min: number", as_float)?;
+        let m_value = field_req(path, fields, "value", &[], "ChartHandleMove.ReferenceLineX.value: number", as_float)?;
+        Ok(ChartHandleMove::ReferenceLineX { max: m_max, min: m_min, value: m_value })
+    }
+
+    pub(in super::super) fn decode_chart_handle_move_event_marker(path: &str, fields: &Fields) -> DResult<ChartHandleMove> {
+        let m_at = field_req(path, fields, "at", &[], "ChartHandleMove.EventMarker.at: string", dec_string)?;
+        let m_max = field_req(path, fields, "max", &[], "ChartHandleMove.EventMarker.max: string", dec_string)?;
+        let m_min = field_req(path, fields, "min", &[], "ChartHandleMove.EventMarker.min: string", dec_string)?;
+        Ok(ChartHandleMove::EventMarker { at: m_at, max: m_max, min: m_min })
+    }
+
+    pub(in super::super) fn decode_chart_handle_move_point(path: &str, fields: &Fields) -> DResult<ChartHandleMove> {
+        let m_max = field_req(path, fields, "max", &[], "ChartHandleMove.Point.max: number", as_float)?;
+        let m_min = field_req(path, fields, "min", &[], "ChartHandleMove.Point.min: number", as_float)?;
+        let m_series = field_req(path, fields, "series", &[], "ChartHandleMove.Point.series: string", dec_string)?;
+        let m_x = field_req(path, fields, "x", &[], "ChartHandleMove.Point.x: string", dec_string)?;
+        Ok(ChartHandleMove::Point { max: m_max, min: m_min, series: m_series, x: m_x })
+    }
+
+
     pub(in super::super) fn decode_chart_scale(path: &str, j: &JVal) -> DResult<ChartScale> {
         let fields = as_obj(path, j)?;
         match disc(path, fields)? {
@@ -6547,6 +6752,41 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_curve_command_close(_path: &str, _fields: &Fields) -> DResult<CurveCommand> {
         Ok(CurveCommand::Close)
+    }
+
+
+    pub(in super::super) fn decode_drawing_scale_kind(path: &str, j: &JVal) -> DResult<DrawingScaleKind> {
+        let fields = as_obj(path, j)?;
+        match disc(path, fields)? {
+            "Linear" => decode_drawing_scale_kind_linear(path, fields),
+            "Log10" => decode_drawing_scale_kind_log10(path, fields),
+            "SymLog" => decode_drawing_scale_kind_sym_log(path, fields),
+            "Day" => decode_drawing_scale_kind_day(path, fields),
+            "Instant" => decode_drawing_scale_kind_instant(path, fields),
+            other => Err(unknown_du_case(path, other, DRAWING_SCALE_KIND_TAGS)),
+        }
+    }
+
+    pub(in super::super) fn decode_drawing_scale_kind_linear(_path: &str, _fields: &Fields) -> DResult<DrawingScaleKind> {
+        Ok(DrawingScaleKind::Linear)
+    }
+
+    pub(in super::super) fn decode_drawing_scale_kind_log10(_path: &str, _fields: &Fields) -> DResult<DrawingScaleKind> {
+        Ok(DrawingScaleKind::Log10)
+    }
+
+    pub(in super::super) fn decode_drawing_scale_kind_sym_log(path: &str, fields: &Fields) -> DResult<DrawingScaleKind> {
+        let m_linear_threshold = field_req(path, fields, "linearThreshold", &[], "DrawingScaleKind.SymLog.linearThreshold: number", as_float)?;
+        Ok(DrawingScaleKind::SymLog { linear_threshold: m_linear_threshold })
+    }
+
+    pub(in super::super) fn decode_drawing_scale_kind_day(_path: &str, _fields: &Fields) -> DResult<DrawingScaleKind> {
+        Ok(DrawingScaleKind::Day)
+    }
+
+    pub(in super::super) fn decode_drawing_scale_kind_instant(path: &str, fields: &Fields) -> DResult<DrawingScaleKind> {
+        let m_zoned = field_or(path, fields, "zoned", &[], defaults::DRAWING_SCALE_KIND_INSTANT_ZONED, as_bool)?;
+        Ok(DrawingScaleKind::Instant { zoned: m_zoned })
     }
 
 
@@ -7502,6 +7742,27 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ChartAnnotationX.Category.key",
     "ChartAnnotationX.Date",
     "ChartAnnotationX.Date.iso",
+    "ChartHandle.label",
+    "ChartHandle.moves",
+    "ChartHandle.stateKey",
+    "ChartHandle.step",
+    "ChartHandleMove.EventMarker",
+    "ChartHandleMove.EventMarker.at",
+    "ChartHandleMove.EventMarker.max",
+    "ChartHandleMove.EventMarker.min",
+    "ChartHandleMove.Point",
+    "ChartHandleMove.Point.max",
+    "ChartHandleMove.Point.min",
+    "ChartHandleMove.Point.series",
+    "ChartHandleMove.Point.x",
+    "ChartHandleMove.ReferenceLine",
+    "ChartHandleMove.ReferenceLine.max",
+    "ChartHandleMove.ReferenceLine.min",
+    "ChartHandleMove.ReferenceLine.value",
+    "ChartHandleMove.ReferenceLineX",
+    "ChartHandleMove.ReferenceLineX.max",
+    "ChartHandleMove.ReferenceLineX.min",
+    "ChartHandleMove.ReferenceLineX.value",
     "ChartInterval.high",
     "ChartInterval.low",
     "ChartScale.Diverging",
@@ -7587,9 +7848,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawingHandle.step",
     "DrawingHandle.x",
     "DrawingHandle.xBounds",
+    "DrawingHandle.xScale",
     "DrawingHandle.xStateKey",
     "DrawingHandle.y",
     "DrawingHandle.yBounds",
+    "DrawingHandle.yScale",
     "DrawingHandle.yStateKey",
     "DrawingManipulation.panX",
     "DrawingManipulation.panY",
@@ -7597,6 +7860,18 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "DrawingManipulation.x",
     "DrawingManipulation.y",
     "DrawingManipulation.zoom",
+    "DrawingScale.kind",
+    "DrawingScale.placeFrom",
+    "DrawingScale.placeTo",
+    "DrawingScale.valueFrom",
+    "DrawingScale.valueTo",
+    "DrawingScaleKind.Day",
+    "DrawingScaleKind.Instant",
+    "DrawingScaleKind.Instant.zoned",
+    "DrawingScaleKind.Linear",
+    "DrawingScaleKind.Log10",
+    "DrawingScaleKind.SymLog",
+    "DrawingScaleKind.SymLog.linearThreshold",
     "EffectClass.determinism",
     "EffectClass.hostEffect",
     "FieldRule.compare",
@@ -7784,6 +8059,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.exportable",
     "Kind.Chart.facetField",
     "Kind.Chart.factField",
+    "Kind.Chart.handles",
     "Kind.Chart.innerRadius",
     "Kind.Chart.interval",
     "Kind.Chart.kind",
@@ -8246,6 +8522,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "viewportStateKey", false),
     ("Chart", "brushStateKey", false),
     ("Chart", "showNavigator", false),
+    ("Chart", "handles", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

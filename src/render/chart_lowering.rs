@@ -54,13 +54,14 @@
 //! stable under row reorder and data refresh (object constancy). Chrome (axes,
 //! gridlines, labels, legend) deliberately stays unstamped.
 
+use super::chart_handles::{DrawnHandle, HIT_RADIUS, ValueScales, drawn_handles, handle_lines};
 use crate::canonical::format_number;
 use crate::wire::{
     Binding, ChartAnnotation, ChartAnnotationRange, ChartAnnotationX, ChartDataLabels,
     ChartInterval, ChartKind, ChartLegendPosition, ChartSeriesAxis, ChartSeriesKind,
     ChartSeriesRole, ChartSeriesSpec, ChartXScale, ChartYScale, CurveCommand, CurveMethod,
-    DrawPoint, DrawStyle, DrawingSpec, Emphasis, Format, Shape, StaticValue, TextAnchor,
-    TextSource, ViewBox,
+    DrawPoint, DrawStyle, DrawingHandle, DrawingScale, DrawingSpec, Emphasis, Format, RangePair,
+    Shape, StaticValue, TextAnchor, TextSource, ViewBox,
 };
 
 // ─── Layout constants (the fixed canonical drawing space) ────────────────────
@@ -2257,7 +2258,7 @@ struct ChartForm {
 
 /// Whether a chart draws its x column on a continuous run of dates or of instants: a slice
 /// has no axis, and a bin has its own.
-fn draws_time_axis(kind: ChartKind, x_scale: Option<ChartXScale>) -> bool {
+pub(super) fn draws_time_axis(kind: ChartKind, x_scale: Option<ChartXScale>) -> bool {
     is_time_scale(x_scale)
         && !matches!(
             kind,
@@ -2265,7 +2266,7 @@ fn draws_time_axis(kind: ChartKind, x_scale: Option<ChartXScale>) -> bool {
         )
 }
 
-const fn is_time_scale(x_scale: Option<ChartXScale>) -> bool {
+pub(super) const fn is_time_scale(x_scale: Option<ChartXScale>) -> bool {
     matches!(x_scale, Some(ChartXScale::Temporal | ChartXScale::Instant))
 }
 
@@ -2364,6 +2365,8 @@ struct ChartInput<'a> {
     y2_format: Option<&'a Format>,
     style: &'a ChartLowerStyle,
     form: &'a ChartForm,
+    /// What a reader may drag, each found on the rows (Phase 3129).
+    handles: &'a [DrawnHandle<'a>],
     rows: &'a [LowerRow],
 }
 
@@ -2371,6 +2374,11 @@ impl ChartInput<'_> {
     fn fact(&self, series: usize, row: usize) -> Option<&str> {
         self.facts.get(series)?.get(row)?.as_deref()
     }
+}
+
+/// Whether a handle moves along the right axis.
+fn secondary_of(plotted: &[PlottedSeries], h: &DrawnHandle<'_>) -> bool {
+    h.point.is_some_and(|(j, _)| plotted[j].secondary)
 }
 
 /// Where a drawn value starts and ends on its axis.
@@ -2592,7 +2600,17 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
             })
             .collect()
     };
+    // Both ends of every handle on an axis, so that no drag between them moves it (Phase
+    // 3129).
+    let reached_on = |secondary: bool| {
+        input
+            .handles
+            .iter()
+            .filter(move |h| !h.on_x() && secondary == secondary_of(plotted, h))
+            .flat_map(DrawnHandle::ends)
+    };
     let mut all_values = drawn_on(false, &form.y_scale);
+    all_values.extend(reached_on(false));
     all_values.extend(reference_lines.iter().map(|(v, _)| *v));
     all_values.extend(value_bands.iter().flat_map(|(_, lo, hi, _)| [*lo, *hi]));
     // The extent of what an axis holds, and one it can still scale where it holds nothing.
@@ -2607,10 +2625,11 @@ fn series_data<'a>(input: &ChartInput<'a>) -> SeriesData<'a> {
             .unwrap_or(empty)
     };
     let (data_min, data_max) = extent_or_empty(&form.y_scale, &all_values);
-    let right_extent = plotted
-        .iter()
-        .any(|s| s.secondary)
-        .then(|| extent_or_empty(&form.y2_scale, &drawn_on(true, &form.y2_scale)));
+    let right_extent = plotted.iter().any(|s| s.secondary).then(|| {
+        let mut values = drawn_on(true, &form.y2_scale);
+        values.extend(reached_on(true));
+        extent_or_empty(&form.y2_scale, &values)
+    });
     let names = if form.bin_names.len() == n {
         form.bin_names.iter().map(String::as_str).collect()
     } else {
@@ -2750,7 +2769,7 @@ const fn is_logarithmic(scale: Option<&ChartYScale>) -> bool {
 
 /// Where a value stands on the scale, in units a length is a share of. A symmetric logarithm
 /// is linear up to its threshold and a decade a unit beyond it, so the two pieces meet.
-fn place_on(scale: Option<&ChartYScale>, v: f64) -> f64 {
+pub(super) fn place_on(scale: Option<&ChartYScale>, v: f64) -> f64 {
     match scale {
         Some(ChartYScale::Log10) => log10(v),
         Some(ChartYScale::SymLog { linear_threshold }) => {
@@ -2967,7 +2986,7 @@ fn axis_over(
 /// and a millisecond on an `Instant` one, which keeps it. An unparseable cell reads as the
 /// epoch on the first, whose grounding rule (FUARAN097) is loud upstream, and refuses the
 /// chart on the second.
-fn time_place(x_scale: Option<ChartXScale>, text: &str) -> Option<i64> {
+pub(super) fn time_place(x_scale: Option<ChartXScale>, text: &str) -> Option<i64> {
     if matches!(x_scale, Some(ChartXScale::Instant)) {
         temporal::try_parse_instant(text)
     } else {
@@ -3127,6 +3146,9 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
     // This does NOT reopen §4h's no-nicing rule: the marker's day joins the data
     // whose extent the domain is, and the domain is still not snapped outward to a
     // calendar boundary.
+    // Phase 3129 — and so do a handle's two ends, on whichever of the two axes it moves along.
+    let reached = input.handles.iter().filter(|h| h.on_x());
+    let reached = reached.flat_map(DrawnHandle::ends);
     let domain_days: Vec<i64> = if is_temporal {
         let mut d = day_values.clone();
         d.extend(event_markers.iter().map(|(at, _)| *at));
@@ -3134,6 +3156,7 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
             d.push(*a);
             d.push(*b);
         }
+        d.extend(reached.clone().map(|at| at as i64));
         d
     } else {
         vec![]
@@ -3179,6 +3202,7 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
             x_values.clone()
         };
         held.extend(data.reference_lines_x.iter().map(|(v, _)| *v));
+        held.extend(reached);
         let lo = reference_min(&held).unwrap_or(0.0);
         let hi = reference_max(&held).unwrap_or(1.0);
         (None, nice_domain(lo, hi))
@@ -6457,6 +6481,7 @@ pub fn lower_chart_with(
         y2_format: None,
         style,
         form: &ChartForm::default(),
+        handles: &[],
         rows,
     };
     lower_input(&input, false).0
@@ -6564,7 +6589,99 @@ fn lower_input(input: &ChartInput<'_>, measured: bool) -> (DrawingSpec, Option<L
     // ── Annotation LABELS (Phase 1490 — §4l rung 4) — computed above, drawn LAST ──
     shapes.extend(annotations.annotation_label_shapes);
 
-    (drawing(title, shapes, accessible_summary), measures)
+    let drawn = DrawingSpec {
+        handles: drawing_handles(input, &data, &v_axis, &places, &plot),
+        ..drawing(title, shapes, accessible_summary)
+    };
+    (drawn, measures)
+}
+
+/// A chart's handles as a drawing's own (Phase 3129): each stands where the value it moves is
+/// drawn, and carries the scale of the axis it moves along, so a live page turns a place into
+/// a value by the arithmetic that placed the marks.
+fn drawing_handles(
+    input: &ChartInput<'_>,
+    data: &SeriesData<'_>,
+    v_axis: &ValueAxis,
+    places: &DatumPlaces<'_>,
+    plot: &PlotArea,
+) -> Vec<DrawingHandle> {
+    let x_axis = places.x_axis;
+    let across = |h: &DrawnHandle<'_>| match h.point {
+        None if h.on_x() => plot.plot_y1,
+        None => plot.plot_x1,
+        Some((_, row)) if x_axis.is_numeric_x && !x_axis.is_temporal => {
+            places.x_scale_raw(x_axis.x_values[row])
+        }
+        Some((j, row)) => match data.slots.iter().position(|slot| slot.contains(&j)) {
+            Some(slot) => places.slot_x(row, slot) + places.slot_w / 2.0,
+            None => places.x_centre(row),
+        },
+    };
+    let handle = |h: &DrawnHandle<'_>| {
+        let axis = match &v_axis.right {
+            Some(right) if secondary_of(data.plotted, h) => right,
+            _ => v_axis,
+        };
+        let kind = h.scale_kind(input.titles.x_scale, axis.scale.as_ref());
+        let step = h.handle.step.map(|step| match kind {
+            crate::wire::DrawingScaleKind::Instant { .. } => step * 1000.0,
+            _ => step,
+        });
+        let (place_from, place_to, value_from, value_to) = if h.on_x() {
+            let (lo, hi) = (x_axis.x_nice_lo, x_axis.x_nice_hi);
+            (places.x_scale_raw(lo), places.x_scale_raw(hi), lo, hi)
+        } else {
+            (plot.plot_y1, plot.plot_y0, axis.nice_lo, axis.nice_hi)
+        };
+        let bounds = Some(RangePair {
+            max: h.most,
+            min: h.least,
+        });
+        let scale = Some(DrawingScale {
+            kind,
+            place_from: r2(place_from),
+            place_to: r2(place_to),
+            value_from,
+            value_to,
+        });
+        let key = Some(h.handle.state_key.clone());
+        let (rest, across) = (Some(h.rest), Some(r2(across(h))));
+        let still = DrawingHandle {
+            hit_radius: Some(HIT_RADIUS),
+            id: format!("handle-{}", h.index),
+            label: h.handle.label.clone(),
+            step,
+            x: None,
+            x_bounds: None,
+            x_scale: None,
+            x_state_key: None,
+            y: None,
+            y_bounds: None,
+            y_scale: None,
+            y_state_key: None,
+        };
+        if h.on_x() {
+            DrawingHandle {
+                x: rest,
+                x_bounds: bounds,
+                x_scale: scale,
+                x_state_key: key,
+                y: across,
+                ..still
+            }
+        } else {
+            DrawingHandle {
+                x: across,
+                y: rest,
+                y_bounds: bounds,
+                y_scale: scale,
+                y_state_key: key,
+                ..still
+            }
+        }
+    };
+    input.handles.iter().map(handle).collect()
 }
 
 /// A row's cell as text: a string as it is, a number canonicalised, a boolean as its
@@ -7023,6 +7140,18 @@ fn lower_admitted(
     // The author's axis names, subtitle, legend placement, data labels, x
     // scale and annotations travel with the spec; each label crosses
     // UNRESOLVED, and every fallback is the lowering's.
+    let scales = ValueScales {
+        left: reading.form.y_scale.as_ref(),
+        right: reading.form.y2_scale.as_ref(),
+    };
+    let categories: Vec<&str> = reading.rows.iter().map(|r| r.category.as_str()).collect();
+    let handles = drawn_handles(spec, scales, &categories, |column, row| {
+        let j = reading.y_fields.iter().position(|field| field == column)?;
+        reading.rows[row].values[j].map(|value| (j, value))
+    });
+    // Phase 3129 — a handle's own line is an annotation from here on.
+    let mut annotations = spec.annotations.clone().unwrap_or_default();
+    annotations.extend(handle_lines(&handles));
     let titles = ChartTitles {
         x_title: spec.x_title.as_ref(),
         y_title: spec.y_title.as_ref(),
@@ -7030,7 +7159,7 @@ fn lower_admitted(
         legend_position: reading.form.legend_position,
         data_labels: spec.data_labels,
         x_scale: reading.form.x_scale,
-        annotations: spec.annotations.as_deref(),
+        annotations: Some(&annotations),
     };
     let input = ChartInput {
         kind: spec.kind,
@@ -7045,6 +7174,7 @@ fn lower_admitted(
         y2_format: spec.y2_format.as_ref(),
         style,
         form: &reading.form,
+        handles: &handles,
         rows: &reading.rows,
     };
     lower_input(&input, measured)

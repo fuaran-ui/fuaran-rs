@@ -182,6 +182,12 @@ name = "fuaran-ui"
 # `resolve_string_pair`, since a range in state may hold one end. BEHAVIOUR: an
 # object or an array declared as a default at an untyped slot is read by the
 # binding that declares it, unless it holds a null; it was carried and not read.
+# Phase 3129 rides it, BREAKING in surface (the class the draft already
+# carries): `ChartSpec` gains `handles` and `DrawingHandle` gains `x_scale` and
+# `y_scale`, so struct literals need them. New public items: `wire::{ChartHandle,
+# ChartHandleMove, DrawingScale, DrawingScaleKind}`, and the codes `FUARAN216` and
+# `FUARAN217`. A chart with handles is drawn at rest, on an axis that reaches both
+# ends of each (WIRE_FORMAT 3.6.50); every other drawing is as before.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

@@ -36,13 +36,13 @@ use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::render::bindings::{try_scalar_number, try_scalar_string};
 use crate::wire::{
-    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartSeriesSpec, ChartSpec, DisclosureSpec,
-    DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec, FilterSpec, FormField,
-    FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec, HeadingSpec,
-    LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec, ModalSpec,
-    MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape, SplitPanelSpec,
-    StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader, TableCitation,
-    TabsSpec, TextSource, ToastSpec,
+    Binding, BoxSpec, CalloutSpec, ChartAnnotation, ChartHandle, ChartSeriesSpec, ChartSpec,
+    DisclosureSpec, DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec, FactSpec,
+    FilterSpec, FormField, FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec, GridSpec,
+    HeadingSpec, LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison, MetricSpec,
+    ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec, Shape,
+    SplitPanelSpec, StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec, TabHeader,
+    TableCitation, TabsSpec, TextSource, ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -423,9 +423,11 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                     step: h.step,
                     x: h.x,
                     x_bounds: h.x_bounds.clone(),
+                    x_scale: h.x_scale.clone(),
                     x_state_key: h.x_state_key.clone(),
                     y: h.y,
                     y_bounds: h.y_bounds.clone(),
+                    y_scale: h.y_scale.clone(),
                     y_state_key: h.y_state_key.clone(),
                 })
                 .collect(),
@@ -643,6 +645,15 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             viewport_state_key: spec.viewport_state_key.clone(),
             brush_state_key: spec.brush_state_key.clone(),
             show_navigator: spec.show_navigator,
+            // Phase 3129 — a handle's name is text, written beside the line it moves.
+            handles: spec
+                .handles
+                .iter()
+                .map(|h| ChartHandle {
+                    label: map_text(sources, &h.label),
+                    ..h.clone()
+                })
+                .collect(),
             on_point_click: spec.on_point_click,
         }),
         NodeKind::Map(spec) => NodeKind::Map(spec.clone()),

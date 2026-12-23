@@ -50,6 +50,8 @@
 //! | `FUARAN196` | Error | `Drawing.handles[i]` has non-finite or non-positive `step` or `hitRadius` (Phase 3077) |
 //! | `FUARAN197` | Error | two or more handle axes share a `stateKey` (including `xStateKey == yStateKey`) or collide with `Drawing.manipulation` on the same drawing (Phase 3077) |
 //! | `FUARAN198` | Error | `Drawing` declares non-empty `handles` over a degenerate `viewBox` (non-finite or `width <= 0` / `height <= 0`) (Phase 3077) |
+//! | `FUARAN216` | Error | `Drawing.handles[i].xScale`/`yScale` cannot be turned back into a value: one value or one place where it needs two, or no place for one of them or for the lower bound (Phase 3129) |
+//! | `FUARAN217` | Error | `Chart.handles[i]` could not be dragged on this chart, or its value could not be held (Phase 3129) |
 //! | `FUARAN199` | Error | Duplicate or nested statically non-hidden `BoxRole.Main` within a document / `Mount` scope (Phase 3159 / D78) |
 //! | `FUARAN200` | Error | `Embed` violates `src XOR srcDoc` (both set or both absent) (Phase 3179 / D80) |
 //! | `FUARAN201` | Error | `Embed` declares non-empty `permissions` alongside inline `srcDoc` (Phase 3179 / D80) |
@@ -63,6 +65,7 @@ use std::collections::HashSet;
 
 use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
+use crate::render::chart_handles::{ValueScales, handle_problem, scale_problem};
 use crate::render::sanitize::{
     find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
 };
@@ -1009,6 +1012,25 @@ impl Walker {
             self.check_drawing_handle_axis_bounds(id, idx, &h.id, "x", h.x, h.x_bounds.as_ref());
             self.check_drawing_handle_axis_bounds(id, idx, &h.id, "y", h.y, h.y_bounds.as_ref());
 
+            for (axis, scale, bounds) in [
+                ("x", &h.x_scale, &h.x_bounds),
+                ("y", &h.y_scale, &h.y_bounds),
+            ] {
+                let least = bounds.as_ref().map(|b| b.min);
+                let problem = scale.as_ref().and_then(|s| scale_problem(s, least, axis));
+                if let Some(detail) = problem {
+                    self.push(
+                        Severity::Error,
+                        "FUARAN216",
+                        id,
+                        format!(
+                            "drawing '{id}' handles[{idx}] ('{}') {axis}Scale cannot be turned back into a value: {detail} (Phase 3129)",
+                            h.id
+                        ),
+                    );
+                }
+            }
+
             match h.step {
                 Some(st) if !st.is_finite() => {
                     self.push(
@@ -1384,6 +1406,19 @@ impl Walker {
                     s.kind.as_str()
                 ),
             );
+        }
+
+        // FUARAN217 — a handle a reader could not drag, or whose value could not be held,
+        // each for the first thing wrong with it.
+        for i in 0..s.handles.len() {
+            if let Some(problem) = handle_problem(s, ValueScales::stated(s), i) {
+                self.push(
+                    Severity::Error,
+                    "FUARAN217",
+                    id,
+                    format!("chart '{id}' handles[{i}] {problem} (Phase 3129)"),
+                );
+            }
         }
 
         // FUARAN086/087 — grounding, only where the schema is statically known

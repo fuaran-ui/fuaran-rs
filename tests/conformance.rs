@@ -3379,9 +3379,11 @@ fn drawing_handles_encode_omission_and_existing_fixtures_byte_identical() {
                 step: None,
                 x: None,
                 x_bounds: None,
+                x_scale: None,
                 x_state_key: Some("pt.x".to_string()),
                 y: None,
                 y_bounds: None,
+                y_scale: None,
                 y_state_key: None,
             }],
             manipulation: None,
@@ -3525,9 +3527,11 @@ fn drawing_handles_validator_covers_fuaran190_through_fuaran198() {
         step: None,
         x: None,
         x_bounds: None,
+        x_scale: None,
         x_state_key: xk.map(str::to_string),
         y: None,
         y_bounds: None,
+        y_scale: None,
         y_state_key: yk.map(str::to_string),
     };
     let make_drawing =

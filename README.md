@@ -585,6 +585,14 @@ name the state a live page keeps a reader's zoom and selection in. They round-tr
 nothing here reads them: a page this host serves shows the whole axis, whatever window is
 in state.
 
+**Values a reader may drag** (`ChartSpec.handles`) are drawn at rest: a threshold line, an
+x marker, a bar's cap or a point of a curve, each at the value it starts from, on an axis
+that reaches both ends of its range so that a drag moves no other mark. The drawing's own
+`handles` carry where each stands and the scale that turns a place back into a value, which
+is what a live page needs. The page this host serves has no control on it and names no state
+key. `tests/phase3129.rs` holds the drawings to `chart-lowering/handles/`, but for the cases
+that declare what is not lowered here.
+
 **Data-addressed annotations** are lowered on the same terms. `ChartSpec.annotations`
 is an optional list over the closed `ChartAnnotation` enum — a horizontal
 `ReferenceLine` at a value, a vertical `EventMarker` at an x address (a category
