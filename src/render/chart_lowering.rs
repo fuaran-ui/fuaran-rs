@@ -7710,9 +7710,11 @@ fn diagnostics_of(m: &LayoutMeasures) -> ChartLayoutDiagnostics {
 // data"); one column per plotted field under its declared name, the x field
 // first; one row per plotted row; each value cell the hover tip's exact readout
 // through the declared `value_format`, a missing value an empty cell (never a
-// zero for a value that is not there). The cost caps apply: a chart the caps
-// refuse offers no table, nor does a chart with no rows; past `TABLE_ROW_LIMIT`
-// rows the table holds the first that many and states how many there were.
+// zero for a value that is not there). The cost caps apply: a chart with too many
+// rows or too many series offers no table, nor does a chart with no rows; past
+// `TABLE_ROW_LIMIT` rows the table holds the first that many and states how many
+// there were. A chart refused for what its rows hold keeps its table (Phase 3130,
+// D95): there is no picture, so the values are all the reader has.
 //
 // THE TABLE IS THE DRAWING'S VALUES, so this host offers one only for a chart
 // whose every plotted field this lowering reads. It does not yet read the
@@ -7753,7 +7755,7 @@ fn declares_an_unread_field(spec: &crate::wire::ChartSpec, reading: &ChartReadin
     let scatter = matches!(spec.kind, ChartKind::Scatter);
     matches!(spec.kind, ChartKind::Heatmap)
         || spec.withheld_field.is_some()
-        || reading.plotted.iter().any(|s| s.interval.is_some())
+        || (reading.refusal.is_none() && reading.plotted.iter().any(|s| s.interval.is_some()))
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
         || (spec.sort_by.is_some() && sortable_kind && !is_time_scale(spec.x_scale))
 }
@@ -7770,8 +7772,8 @@ fn present_value_of(row: &crate::canonical::JVal, field: &str) -> Option<f64> {
 }
 
 /// The data-table alternative of a chart over its resolved rows, or `None` when
-/// there are none to read: no rows, a chart the cost caps refuse, or one whose
-/// plotted fields this lowering does not all read.
+/// there are none to read: no rows, more rows or series than the caps allow, or one
+/// whose plotted fields this lowering does not all read.
 pub fn table_model(
     spec: &crate::wire::ChartSpec,
     rows: &[crate::canonical::JVal],
@@ -7790,7 +7792,7 @@ pub fn table_of_read(
     if rows.is_empty() || rows.len() > TABLE_MAX_POINTS {
         return None;
     }
-    if reading.refusal.is_some() || declares_an_unread_field(spec, reading) {
+    if reading.y_fields.len() > MAX_SERIES || declares_an_unread_field(spec, reading) {
         return None;
     }
     let plotted = &reading.plotted;
@@ -7803,8 +7805,22 @@ pub fn table_of_read(
     columns.push(spec.x_field.clone());
     columns.extend(bin_end.cloned());
     // Phase 3126 — each series is headed in the words the legend uses, and its values are
-    // the rows' own (never a share of a total) in its own axis's format.
-    columns.extend(plotted.iter().map(|s| s.words.clone()));
+    // the rows' own (never a share of a total) in its own axis's format; a series' interval
+    // follows it, under its columns' names.
+    let mut values: Vec<(&str, Option<&Format>)> = Vec::with_capacity(plotted.len());
+    for s in plotted {
+        let format = if s.secondary {
+            &spec.y2_format
+        } else {
+            &spec.value_format
+        };
+        columns.push(s.words.clone());
+        values.push((&s.field, format.as_ref()));
+        for end in s.interval.iter().flat_map(|i| [&i.low, &i.high]) {
+            columns.push(end.clone());
+            values.push((end, format.as_ref()));
+        }
+    }
     let table_rows = rows
         .iter()
         .zip(&reading.rows)
@@ -7813,14 +7829,9 @@ pub fn table_of_read(
             let mut cells = Vec::with_capacity(columns.len());
             cells.push(read.category.clone());
             cells.extend(bin_end.map(|end| text_of(row, end)));
-            cells.extend(plotted.iter().map(|s| {
-                let format = if s.secondary {
-                    &spec.y2_format
-                } else {
-                    &spec.value_format
-                };
-                present_value_of(row, &s.field)
-                    .map_or_else(String::new, |v| exact_value_text(format.as_ref(), v))
+            cells.extend(values.iter().map(|&(column, format)| {
+                present_value_of(row, column)
+                    .map_or_else(String::new, |v| exact_value_text(format, v))
             }));
             cells
         })
