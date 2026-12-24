@@ -193,6 +193,13 @@ name = "fuaran-ui"
 # needs an arm. BEHAVIOUR: `Add`, `Sub` and `Mul` of two ints whose result leaves
 # the int32 band are refused with it, where they were answered; an integer `Pow`
 # and `Abs` move to it from `TypeError`, their text unchanged.
+# Phase 3265 rides it, BEHAVIOUR (no signature moves): an aggregate answers a
+# finite figure over finite values, or is refused as an `OverflowError`. Refused,
+# where they were answered: a `Sum` of floats past the float range and a `Sum` of
+# ints whose final total leaves the int32 band. Answered, where they were an
+# infinity: a `Mean`, and a `Median` of an even count, whose plain formula
+# overflows. A `StdDev` past the range moves to `OverflowError` from `AggError`,
+# its text unchanged.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

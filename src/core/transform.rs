@@ -47,7 +47,8 @@ pub enum EvalError {
         expected: usize,
         got: usize,
     },
-    /// An integer result outside the int32 band (Phase 2444).
+    /// An integer result outside the int32 band, or an aggregate over finite
+    /// values outside the float range (Phases 2444, 3265).
     OverflowError {
         detail: String,
     },
@@ -354,7 +355,7 @@ fn decimal_arith(op: BinOp, x: &str, y: &str) -> Result<Cell, EvalError> {
 
 /// An integer result inside the int32 band; any other is refused by name, never
 /// wrapped (Phase 2444). `i128`, so the product of any two int cells is exact
-/// before the check, a wide one (a sum is not range-checked) included.
+/// before the check, a wide one (a float→int cast is not range-checked) included.
 fn checked_int(op: &str, r: i128) -> Result<Cell, EvalError> {
     match i32::try_from(r) {
         Ok(v) => Ok(Cell::Int(i64::from(v))),
@@ -1877,11 +1878,47 @@ fn present_nums(cells: &[Cell]) -> Vec<f64> {
     cells.iter().filter_map(as_num).collect()
 }
 
-fn float_mean(nums: &[f64]) -> Cell {
-    if nums.is_empty() {
-        NULL
+fn all_finite(nums: &[f64]) -> bool {
+    nums.iter().all(|x| x.is_finite())
+}
+
+/// A float answer over finite values: itself where it is finite, and a named
+/// overflow where it is not.
+fn finite_or(what: &str, f: f64) -> Result<Cell, EvalError> {
+    if f.is_finite() {
+        Ok(Cell::Float(f))
     } else {
-        Cell::Float(nums.iter().sum::<f64>() / nums.len() as f64)
+        Err(EvalError::OverflowError {
+            detail: format!("{what} overflowed the float range"),
+        })
+    }
+}
+
+/// The sum. It has no second form, so a total that leaves the float range over
+/// finite values is refused (Phase 3265).
+fn float_sum(nums: &[f64]) -> Result<Cell, EvalError> {
+    if nums.is_empty() {
+        return Ok(NULL);
+    }
+    let total = nums.iter().sum();
+    if all_finite(nums) {
+        finite_or("sum", total)
+    } else {
+        Ok(Cell::Float(total))
+    }
+}
+
+/// The mean: the plain formula, taken again by the scaled recurrence where it
+/// overflowed over finite values (Phase 3265).
+fn float_mean(nums: &[f64]) -> Result<Cell, EvalError> {
+    if nums.is_empty() {
+        return Ok(NULL);
+    }
+    let plain = nums.iter().sum::<f64>() / nums.len() as f64;
+    if plain.is_finite() || !all_finite(nums) {
+        Ok(Cell::Float(plain))
+    } else {
+        finite_or("mean", scaled_moments(nums).0)
     }
 }
 
@@ -1890,13 +1927,15 @@ fn float_mean(nums: &[f64]) -> Cell {
 /// normal value), divided, and scaled back by four, as the reference does
 /// (fuaran-core#623); every other window answers the plain mean.
 fn rolling_mean(nums: &[f64]) -> Cell {
-    let total: f64 = nums.iter().sum();
-    if total.is_infinite() && nums.iter().all(|x| x.is_finite()) {
-        let quarter: f64 = nums.iter().map(|x| x * 0.25).sum();
-        Cell::Float(quarter / nums.len() as f64 * 4.0)
-    } else {
-        float_mean(nums)
+    if nums.is_empty() {
+        return NULL;
     }
+    let (total, n) = (nums.iter().sum::<f64>(), nums.len() as f64);
+    Cell::Float(if total.is_infinite() && all_finite(nums) {
+        nums.iter().map(|x| x * 0.25).sum::<f64>() / n * 4.0
+    } else {
+        total / n
+    })
 }
 
 /// The power of two that brings the largest magnitude of finite values into
@@ -1930,9 +1969,10 @@ fn mean_square_deviation(nums: &[f64], scale: f64) -> f64 {
     squares / n
 }
 
-/// The standard deviation by Welford's recurrence over the scaled values, where
-/// no intermediate can leave the float range.
-fn recurrence_stddev(nums: &[f64]) -> f64 {
+/// The mean and the population standard deviation by Welford's recurrence over
+/// the scaled values, where no intermediate can leave the float range. Taken only
+/// where a plain formula overflowed over finite values.
+fn scaled_moments(nums: &[f64]) -> (f64, f64) {
     let scale = power_of_two_scale(nums);
     let (mut mean, mut m2, mut k) = (0.0, 0.0, 0.0);
     for x in nums {
@@ -1942,7 +1982,7 @@ fn recurrence_stddev(nums: &[f64]) -> f64 {
         mean += d / k;
         m2 += d * (y - mean);
     }
-    (m2 / k).sqrt() / scale
+    (mean / scale, (m2 / k).sqrt() / scale)
 }
 
 /// The POPULATION standard deviation, as the reference computes it
@@ -1956,36 +1996,36 @@ fn float_stddev(nums: &[f64]) -> Result<Cell, EvalError> {
     }
     let mean_square = mean_square_deviation(nums, 1.0);
     let plain = mean_square.sqrt();
-    let deviation = if !nums.iter().all(|x| x.is_finite())
-        || (plain.is_finite() && mean_square >= f64::MIN_POSITIVE)
-    {
-        plain
+    if !all_finite(nums) || (plain.is_finite() && mean_square >= f64::MIN_POSITIVE) {
+        Ok(Cell::Float(plain))
     } else if plain.is_finite() {
         let scale = power_of_two_scale(nums);
-        mean_square_deviation(nums, scale).sqrt() / scale
+        Ok(Cell::Float(
+            mean_square_deviation(nums, scale).sqrt() / scale,
+        ))
     } else {
-        let scaled = recurrence_stddev(nums);
-        if !scaled.is_finite() {
-            return Err(EvalError::AggError {
-                detail: "stddev overflowed the float range".to_string(),
-            });
-        }
-        scaled
-    };
-    Ok(Cell::Float(deviation))
+        finite_or("stddev", scaled_moments(nums).1)
+    }
 }
 
-/// The median in the float order (a STABLE sort, NaN counted at the top).
-fn float_median(mut nums: Vec<f64>) -> Cell {
+/// The median in the float order (a STABLE sort, NaN counted at the top); an even
+/// count halves before it adds where the plain mid-point overflowed over finite
+/// values (Phase 3265).
+fn float_median(mut nums: Vec<f64>) -> Result<Cell, EvalError> {
     if nums.is_empty() {
-        return NULL;
+        return Ok(NULL);
     }
     nums.sort_by(|a, b| compare_float(*a, *b));
     let mid = nums.len() / 2;
     if nums.len() % 2 == 1 {
-        Cell::Float(nums[mid])
+        return Ok(Cell::Float(nums[mid]));
+    }
+    let (a, b) = (nums[mid - 1], nums[mid]);
+    let plain = (a + b) / 2.0;
+    if plain.is_finite() || !a.is_finite() || !b.is_finite() {
+        Ok(Cell::Float(plain))
     } else {
-        Cell::Float((nums[mid - 1] + nums[mid]) / 2.0)
+        finite_or("median", a / 2.0 + b / 2.0)
     }
 }
 
@@ -2074,8 +2114,8 @@ fn agg_decimal_cells(func: AggFn, cells: &[Cell]) -> Result<Cell, EvalError> {
             }
             total.map_or(NULL, Cell::Decimal)
         }
-        AggFn::Mean => float_mean(&floats()?),
-        AggFn::Median => float_median(floats()?),
+        AggFn::Mean => float_mean(&floats()?)?,
+        AggFn::Median => float_median(floats()?)?,
         AggFn::Stddev => float_stddev(&floats()?)?,
     })
 }
@@ -2092,17 +2132,17 @@ fn agg_cells(func: AggFn, src_type: ColumnType, cells: &[Cell]) -> Result<Cell, 
         AggFn::Last => cells.last().cloned().unwrap_or(NULL),
         AggFn::Sum => {
             let nums = present_nums(cells);
-            if nums.is_empty() {
-                NULL
-            } else if src_type == ColumnType::Int {
-                Cell::Int(nums.iter().map(|x| x.trunc() as i64).sum())
+            if src_type == ColumnType::Int && !nums.is_empty() {
+                // Exact, and checked ONCE, at the end: a running total may leave
+                // the int32 band and return.
+                checked_int("sum", nums.iter().map(|x| x.trunc() as i128).sum())?
             } else {
-                Cell::Float(nums.iter().sum())
+                float_sum(&nums)?
             }
         }
-        AggFn::Mean => float_mean(&present_nums(cells)),
+        AggFn::Mean => float_mean(&present_nums(cells))?,
         AggFn::Stddev => float_stddev(&present_nums(cells))?,
-        AggFn::Median => float_median(present_nums(cells)),
+        AggFn::Median => float_median(present_nums(cells))?,
         AggFn::Min | AggFn::Max => extreme(func, &present),
     })
 }

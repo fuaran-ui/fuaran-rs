@@ -367,6 +367,193 @@ fn int_arithmetic_stays_inside_int32() {
     );
 }
 
+/// Phase 3265: an aggregate over finite values answers a finite figure or is
+/// refused by name. A sum past the float range or the int32 band is an
+/// `OverflowError`; a mean and a median past the range of their plain formula are
+/// taken another way. Each figure is the reference's, by a group and by a pivot.
+#[test]
+fn an_aggregate_past_its_range_answers_or_is_refused() {
+    use AggFn::{Mean, Median, Stddev, Sum};
+    let mut wrong = Vec::new();
+    // Compared by bits, every NaN one value.
+    let same = |a: &Cell, b: &Cell| match (a, b) {
+        (Cell::Float(x), Cell::Float(y)) => {
+            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+        }
+        _ => a == b,
+    };
+    let aggregates = |func: AggFn, ty: ColumnType, cells: &[Cell]| {
+        let input = Table {
+            schema: schema(&[("k", ColumnType::Str), ("y", ty)]),
+            columns: vec![
+                column(
+                    "k",
+                    ColumnType::Str,
+                    vec![Cell::Str("a".into()); cells.len()],
+                ),
+                column("y", ty, cells.to_vec()),
+            ],
+        };
+        let group = TransformStep::GroupBy {
+            keys: vec![],
+            aggs: vec![Agg {
+                name: "a".into(),
+                func,
+                of: "y".into(),
+            }],
+        };
+        let pivot = TransformStep::Pivot {
+            index: vec![],
+            on: "k".into(),
+            values: "y".into(),
+            agg: func,
+        };
+        [group, pivot].map(|step| eval_pipeline(&[step], &input))
+    };
+    let floats = |xs: &[f64]| xs.iter().map(|x| Cell::Float(*x)).collect::<Vec<_>>();
+    let ints = |xs: &[i64]| xs.iter().map(|x| Cell::Int(*x)).collect::<Vec<_>>();
+    // Twenty values of the greatest magnitude, whose deviation rounds past the range.
+    let deviates: Vec<f64> = "++++-++---+---+---++"
+        .chars()
+        .map(|sign| if sign == '+' { f64::MAX } else { f64::MIN })
+        .collect();
+    let (float, int) = (ColumnType::Float, ColumnType::Int);
+
+    for (func, ty, cells, detail) in [
+        (
+            Sum,
+            float,
+            floats(&[1.7e308, 1.7e308]),
+            "sum overflowed the float range",
+        ),
+        (
+            Sum,
+            float,
+            floats(&[-1.7e308, -1.7e308]),
+            "sum overflowed the float range",
+        ),
+        // A float total has no second form: one that left the range on the way is refused.
+        (
+            Sum,
+            float,
+            floats(&[1.7e308, 1.7e308, -1.7e308]),
+            "sum overflowed the float range",
+        ),
+        (
+            Stddev,
+            float,
+            floats(&deviates),
+            "stddev overflowed the float range",
+        ),
+        (
+            Sum,
+            int,
+            ints(&[2_147_483_647, 1]),
+            "sum overflowed int32: 2147483648",
+        ),
+        (
+            Sum,
+            int,
+            vec![Cell::Int(-2_147_483_648), Cell::Null, Cell::Int(-1)],
+            "sum overflowed int32: -2147483649",
+        ),
+    ] {
+        let want = Err(EvalError::OverflowError {
+            detail: detail.into(),
+        });
+        for got in aggregates(func, ty, &cells) {
+            if got != want {
+                wrong.push(format!("{func:?} over {cells:?}: {got:?}"));
+            }
+        }
+    }
+
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    let large = vec![Cell::Decimal(format!("17{}", "0".repeat(307))); 2];
+    let answer = Cell::Float;
+    for (func, ty, cells, want) in [
+        (Mean, float, floats(&[1.7e308, 1.7e308]), answer(1.7e308)),
+        (Mean, float, floats(&[f64::MAX; 3]), answer(f64::MAX)),
+        (Median, float, floats(&[1.7e308, 1.7e308]), answer(1.7e308)),
+        (
+            Median,
+            float,
+            floats(&[-1.7e308, -1.0, -1.7e308, -1.7e308]),
+            answer(-1.7e308),
+        ),
+        (Mean, ColumnType::Decimal, large.clone(), answer(1.7e308)),
+        (Median, ColumnType::Decimal, large, answer(1.7e308)),
+        (
+            Sum,
+            int,
+            ints(&[2_147_483_646, 1]),
+            Cell::Int(2_147_483_647),
+        ),
+        (
+            Sum,
+            int,
+            ints(&[-2_147_483_647, -1]),
+            Cell::Int(-2_147_483_648),
+        ),
+        (
+            Sum,
+            int,
+            ints(&[2_147_483_647, 1, -2]),
+            Cell::Int(2_147_483_646),
+        ),
+        // Below here nothing overflows over finite values, and every answer is as it was.
+        (Sum, float, floats(&[inf, 1.7e308, 1.7e308]), answer(inf)),
+        (Sum, float, floats(&[1.7e308, 1.7e308, -inf]), answer(nan)),
+        (Sum, float, floats(&[nan, 1.0]), answer(nan)),
+        (Mean, float, floats(&[-inf, 1.0]), answer(-inf)),
+        (Mean, float, floats(&[inf, -inf]), answer(nan)),
+        (Median, float, floats(&[1.7e308, inf]), answer(inf)),
+        (Median, float, floats(&[1.0, nan]), answer(nan)),
+        (Stddev, float, floats(&[1.0, inf]), answer(nan)),
+        (
+            Sum,
+            float,
+            floats(&[0.1, 0.2, 0.3]),
+            answer(0.600_000_000_000_000_1),
+        ),
+        (
+            Mean,
+            float,
+            floats(&[0.1, 0.2, 0.3]),
+            answer(0.200_000_000_000_000_04),
+        ),
+        (
+            Median,
+            float,
+            floats(&[0.1, 0.2]),
+            answer(0.150_000_000_000_000_02),
+        ),
+        (
+            Mean,
+            int,
+            ints(&[2_147_483_647, 2_147_483_647]),
+            answer(2_147_483_647.0),
+        ),
+        (Sum, int, vec![Cell::Null], Cell::Null),
+        (Sum, float, vec![Cell::Null], Cell::Null),
+    ] {
+        for got in aggregates(func, ty, &cells) {
+            let ok = got
+                .as_ref()
+                .is_ok_and(|t| matches!(&t.columns[0].cells[..], [c] if same(c, &want)));
+            if !ok {
+                wrong.push(format!("{func:?} over {cells:?}: {got:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn sort_is_stable_and_puts_nulls_last() {
     let pipeline = vec![TransformStep::Sort {
