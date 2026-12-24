@@ -4,10 +4,13 @@
 //! round-half-away, division-by-zero) and confirms the output table survives a
 //! canonical-codec round-trip byte-for-byte (the §11.1 parity contract).
 
-use fuaran_rs::transform::{EvalEnv, Table, eval_pipeline, eval_pipeline_in_env, pipeline_params};
+use fuaran_rs::transform::{
+    EvalEnv, EvalError, Table, eval_error_string, eval_pipeline, eval_pipeline_in_env,
+    pipeline_params,
+};
 use fuaran_rs::wire::{
     Agg, AggFn, BinOp, CaseArm, Cell, ColExpr, ColPair, ColumnType, DataColumn, DataSource,
-    JoinKind, SchemaEntry, SortDir, SortKey, TransformStep, decode_node, encode_node,
+    JoinKind, ScalarFn, SchemaEntry, SortDir, SortKey, TransformStep, decode_node, encode_node,
 };
 
 fn schema(entries: &[(&str, ColumnType)]) -> Vec<SchemaEntry> {
@@ -237,6 +240,133 @@ fn a_standard_deviation_answers_small_values() {
     );
 }
 
+/// Phase 2444: an integer result outside the int32 band is an `OverflowError`
+/// naming the operation and the exact result; its in-band neighbours answer as
+/// ints, and a null operand and a float beside an int are as they were.
+#[test]
+fn int_arithmetic_stays_inside_int32() {
+    let expr = |op: &str, l: ColExpr, r: ColExpr| match op {
+        "abs" => ColExpr::Apply {
+            func: ScalarFn::Abs,
+            args: vec![l],
+        },
+        "pow" => ColExpr::Apply {
+            func: ScalarFn::Pow,
+            args: vec![l, r],
+        },
+        _ => ColExpr::Binary {
+            op: match op {
+                "add" => BinOp::Add,
+                "sub" => BinOp::Sub,
+                _ => BinOp::Mul,
+            },
+            left: Box::new(l),
+            right: Box::new(r),
+        },
+    };
+    // One step over a column `a` of the value and a null.
+    let over_a = |a: &Cell, step: TransformStep| {
+        let ty = match a {
+            Cell::Float(_) => ColumnType::Float,
+            _ => ColumnType::Int,
+        };
+        let input = Table {
+            schema: schema(&[("a", ty)]),
+            columns: vec![column("a", ty, vec![a.clone(), Cell::Null])],
+        };
+        eval_pipeline(&[step], &input)
+    };
+
+    let mut wrong = Vec::new();
+    for (op, a, b, exact) in [
+        ("add", 2_147_483_647, 1, "2147483648"),
+        ("add", -2_147_483_648, -1, "-2147483649"),
+        ("sub", 2_147_483_647, -1, "2147483648"),
+        ("sub", -2_147_483_648, 1, "-2147483649"),
+        ("mul", -2_147_483_648, -1, "2147483648"),
+        ("mul", -65_536, 32_769, "-2147549184"),
+        ("mul", 2_147_483_647, 2_147_483_647, "4611686014132420609"),
+        ("mul", 1 << 32, 1 << 32, "18446744073709551616"),
+        ("pow", 2, 31, "2147483648"),
+        ("pow", -1291, 3, "-2151685171"),
+        ("pow", 94_906_267, 2, "9007199515875289"),
+        ("abs", -2_147_483_648, 0, "2147483648"),
+    ] {
+        let want = EvalError::OverflowError {
+            detail: format!("{op} overflowed int32: {exact}"),
+        };
+        let refused = expr(op, col("a"), lit(Cell::Int(b)));
+        let derive = TransformStep::Derive {
+            name: "o".into(),
+            expr: refused.clone(),
+        };
+        let filter = TransformStep::Filter {
+            pred: ColExpr::Binary {
+                op: BinOp::Gt,
+                left: Box::new(refused),
+                right: Box::new(lit(Cell::Int(0))),
+            },
+        };
+        for step in [derive, filter] {
+            let got = over_a(&Cell::Int(a), step);
+            if got != Err(want.clone()) {
+                wrong.push(format!("{op}({a}, {b}): {got:?}"));
+            }
+        }
+        assert_eq!(
+            eval_error_string(&want),
+            format!("overflow: {op} overflowed int32: {exact}")
+        );
+    }
+
+    let (int, float) = (Cell::Int, Cell::Float);
+    for (op, a, b, want) in [
+        ("add", int(2_147_483_646), int(1), int(2_147_483_647)),
+        ("add", int(-2_147_483_647), int(-1), int(-2_147_483_648)),
+        ("sub", int(2_147_483_646), int(-1), int(2_147_483_647)),
+        ("sub", int(-2_147_483_647), int(1), int(-2_147_483_648)),
+        ("mul", int(65_536), int(32_767), int(2_147_418_112)),
+        ("mul", int(65_536), int(-32_768), int(-2_147_483_648)),
+        ("mul", int(2_147_483_647), int(-1), int(-2_147_483_647)),
+        ("pow", int(-2), int(31), int(-2_147_483_648)),
+        ("pow", int(1290), int(3), int(2_146_689_000)),
+        ("pow", int(-1290), int(3), int(-2_146_689_000)),
+        ("abs", int(-2_147_483_647), Cell::Null, int(2_147_483_647)),
+        (
+            "add",
+            int(2_147_483_647),
+            float(1.0),
+            float(2_147_483_648.0),
+        ),
+        (
+            "sub",
+            int(-2_147_483_648),
+            float(1.0),
+            float(-2_147_483_649.0),
+        ),
+        ("mul", float(65_536.0), int(65_536), float(4_294_967_296.0)),
+    ] {
+        let step = TransformStep::Derive {
+            name: "o".into(),
+            expr: expr(op, col("a"), lit(b.clone())),
+        };
+        let got = over_a(&a, step).map(|t| col_named(&t, "o").clone());
+        let ty = match want {
+            Cell::Float(_) => ColumnType::Float,
+            _ => ColumnType::Int,
+        };
+        if got != Ok(column("o", ty, vec![want, Cell::Null])) {
+            wrong.push(format!("{op}({a:?}, {b:?}): {got:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn sort_is_stable_and_puts_nulls_last() {
     let pipeline = vec![TransformStep::Sort {
@@ -310,10 +440,7 @@ fn a_param_binds_a_filter_threshold() {
 
     // An unbound param is a typed error, not a panic.
     let err = eval_pipeline(&pipeline, &orders()).unwrap_err();
-    assert!(matches!(
-        err,
-        fuaran_rs::transform::EvalError::UnboundParam { .. }
-    ));
+    assert!(matches!(err, EvalError::UnboundParam { .. }));
 }
 
 #[test]

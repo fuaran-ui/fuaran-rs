@@ -188,6 +188,11 @@ name = "fuaran-ui"
 # ChartHandleMove, DrawingScale, DrawingScaleKind}`, and the codes `FUARAN216` and
 # `FUARAN217`. A chart with handles is drawn at rest, on an axis that reaches both
 # ends of each (WIRE_FORMAT 3.6.50); every other drawing is as before.
+# Phase 2444 rides it, BREAKING in surface (the class the draft already
+# carries): `transform::EvalError` gains `OverflowError`, so an exhaustive match
+# needs an arm. BEHAVIOUR: `Add`, `Sub` and `Mul` of two ints whose result leaves
+# the int32 band are refused with it, where they were answered; an integer `Pow`
+# and `Abs` move to it from `TypeError`, their text unchanged.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

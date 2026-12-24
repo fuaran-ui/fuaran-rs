@@ -47,6 +47,10 @@ pub enum EvalError {
         expected: usize,
         got: usize,
     },
+    /// An integer result outside the int32 band (Phase 2444).
+    OverflowError {
+        detail: String,
+    },
     UnresolvedSource {
         source_ref: String,
     },
@@ -348,6 +352,18 @@ fn decimal_arith(op: BinOp, x: &str, y: &str) -> Result<Cell, EvalError> {
     }
 }
 
+/// An integer result inside the int32 band; any other is refused by name, never
+/// wrapped (Phase 2444). `i128`, so the product of any two int cells is exact
+/// before the check, a wide one (a sum is not range-checked) included.
+fn checked_int(op: &str, r: i128) -> Result<Cell, EvalError> {
+    match i32::try_from(r) {
+        Ok(v) => Ok(Cell::Int(i64::from(v))),
+        Err(_) => Err(EvalError::OverflowError {
+            detail: format!("{op} overflowed int32: {r}"),
+        }),
+    }
+}
+
 fn arith(op: BinOp, a: &Cell, b: &Cell) -> Result<Cell, EvalError> {
     match (a, b) {
         (Cell::Null, _) | (_, Cell::Null) => return Ok(NULL),
@@ -374,21 +390,12 @@ fn arith(op: BinOp, a: &Cell, b: &Cell) -> Result<Cell, EvalError> {
     };
     let bi = both_int(a, b);
     match op {
-        BinOp::Add => Ok(if bi {
-            Cell::Int(x.trunc() as i64 + y.trunc() as i64)
-        } else {
-            Cell::Float(x + y)
-        }),
-        BinOp::Sub => Ok(if bi {
-            Cell::Int(x.trunc() as i64 - y.trunc() as i64)
-        } else {
-            Cell::Float(x - y)
-        }),
-        BinOp::Mul => Ok(if bi {
-            Cell::Int(x.trunc() as i64 * y.trunc() as i64)
-        } else {
-            Cell::Float(x * y)
-        }),
+        BinOp::Add if bi => checked_int("add", x as i128 + y as i128),
+        BinOp::Add => Ok(Cell::Float(x + y)),
+        BinOp::Sub if bi => checked_int("sub", x as i128 - y as i128),
+        BinOp::Sub => Ok(Cell::Float(x - y)),
+        BinOp::Mul if bi => checked_int("mul", x as i128 * y as i128),
+        BinOp::Mul => Ok(Cell::Float(x * y)),
         BinOp::Div => Ok(if y == 0.0 { NULL } else { Cell::Float(x / y) }),
         BinOp::Mod => {
             if !bi {
@@ -767,38 +774,25 @@ fn pow_int_float(x: f64, n: i64) -> Cell {
 }
 
 /// An int base under a non-negative int exponent: the same product tree over
-/// `i64`, every product that leaves the int32 band refused by name — a base
+/// `i128`, every product that leaves the int32 band refused by name — a base
 /// square that leaves it with exponent bits still to take included, since every
 /// value it would still multiply into is at least as large.
 fn pow_int_exact(x: i64, n: i64) -> Result<Cell, EvalError> {
     if n == 0 {
         return Ok(Cell::Int(1));
     }
-    let in_band = |v: i64| v >= i64::from(i32::MIN) && v <= i64::from(i32::MAX);
-    let overflow = |v: i64| EvalError::TypeError {
-        detail: format!("pow overflowed int32: {v}"),
-    };
-    let (mut acc, mut b, mut k): (Option<i64>, i64, i64) = (None, x, n);
+    let (mut acc, mut b, mut k) = (1_i128, i128::from(x), n);
     loop {
         if k % 2 == 1 {
-            let a = match acc {
-                Some(a) => a * b,
-                None => b,
-            };
-            if !in_band(a) {
-                return Err(overflow(a));
-            }
-            acc = Some(a);
+            acc *= b;
+            checked_int("pow", acc)?;
         }
         k /= 2;
         if k == 0 {
-            return Ok(Cell::Int(acc.unwrap_or(1)));
+            return checked_int("pow", acc);
         }
-        let b2 = b * b;
-        if !in_band(b2) {
-            return Err(overflow(b2));
-        }
-        b = b2;
+        b *= b;
+        checked_int("pow", b)?;
     }
 }
 
@@ -936,10 +930,7 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
         ScalarFn::Abs => unary(&|c| match c {
             // fuaran-core#623: the magnitude of the least int32 is past the
             // band, refused by name.
-            Cell::Int(v) if v.unsigned_abs() > i32::MAX as u64 => Err(EvalError::TypeError {
-                detail: format!("abs overflowed int32: {}", v.unsigned_abs()),
-            }),
-            Cell::Int(v) => Ok(Cell::Int(v.abs())),
+            Cell::Int(v) => checked_int("abs", i128::from(*v).abs()),
             Cell::Float(v) => Ok(Cell::Float(v.abs())),
             Cell::Decimal(s) => decimal_result("abs", decimal::abs(s)),
             _ => Err(EvalError::TypeError {
@@ -3461,6 +3452,7 @@ pub fn eval_error_string(e: &EvalError) -> String {
         EvalError::TypeError { detail } => format!("type error: {detail}"),
         EvalError::AggError { detail } => format!("aggregate error: {detail}"),
         EvalError::JoinError { detail } => format!("join error: {detail}"),
+        EvalError::OverflowError { detail } => format!("overflow: {detail}"),
         EvalError::ArityError {
             func,
             expected,
