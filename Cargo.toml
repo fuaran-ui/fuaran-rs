@@ -211,6 +211,9 @@ name = "fuaran-ui"
 # move to `OverflowError`, their text unchanged. `DatePart` over text reads its slice
 # as a cast to int does. `instant_fraction_digits` answers `None` for a point with no
 # digits after it (`10:20:30.Z`), so a timestamp column refuses that text too.
+#
+# A fix rides it, BEHAVIOUR: `DatePart` and `DateDiffDays` refuse a text whose slice
+# cuts a multi-byte character, as an unreadable component, where they panicked.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

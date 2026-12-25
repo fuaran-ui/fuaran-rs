@@ -1056,11 +1056,14 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
             };
             let slice = |lo: usize, len: usize| -> Result<Cell, EvalError> {
                 if date_str.len() >= lo + len {
-                    try_parse_int(&date_str[lo..lo + len]).map(Cell::Int).ok_or(
-                        EvalError::TypeError {
+                    // `get` answers `None` where the range cuts a character.
+                    date_str
+                        .get(lo..lo + len)
+                        .and_then(try_parse_int)
+                        .map(Cell::Int)
+                        .ok_or(EvalError::TypeError {
                             detail: format!("datePart: unparseable component in '{date_str}'"),
-                        },
-                    )
+                        })
                 } else {
                     Err(EvalError::TypeError {
                         detail: format!("datePart: '{date_str}' too short for {part_str}"),
@@ -1216,7 +1219,10 @@ fn civil_days(c: &Cell) -> Result<i64, EvalError> {
         return Err(bad());
     }
     let part = |lo: usize, len: usize| -> Result<i64, EvalError> {
-        s[lo..lo + len].parse::<i64>().map_err(|_| bad())
+        // `get` answers `None` where the range cuts a character.
+        s.get(lo..lo + len)
+            .and_then(|t| t.parse::<i64>().ok())
+            .ok_or_else(bad)
     };
     let (y, m, d) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
     let y = if m <= 2 { y - 1 } else { y };

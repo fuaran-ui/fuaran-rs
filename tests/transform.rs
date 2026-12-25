@@ -1024,6 +1024,97 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
     );
 }
 
+/// A component whose bytes cut a character is refused as any other component
+/// that cannot be read, and nothing else about the two date functions moves.
+#[test]
+fn a_date_slice_that_cuts_a_character_is_refused_not_a_panic() {
+    let str_lit = |s: &str| lit(Cell::Str(s.into()));
+    let apply = |func: ScalarFn, a: &str, b: &str| ColExpr::Apply {
+        func,
+        args: vec![str_lit(a), str_lit(b)],
+    };
+    let input = Table {
+        schema: schema(&[("k", ColumnType::Int)]),
+        columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
+    };
+    let type_error = |detail: String| Err(EvalError::TypeError { detail });
+    let unread = |s: &str| type_error(format!("datePart: unparseable component in '{s}'"));
+    let undated = |s: &str| type_error(format!("dateDiffDays: '{s}' is not YYYY-MM-DD[...]"));
+
+    let mut cases: Vec<(ColExpr, Result<Cell, EvalError>)> = Vec::new();
+    // Characters of two, three and four bytes, cut at the slice's end or its start.
+    for (part, s) in [
+        ("year", "202\u{e9}-12-25"),
+        ("year", "202\u{65e5}-12-25"),
+        ("year", "202\u{1f600}-12-25"),
+        ("month", "2026-1\u{e9}-25"),
+        ("month", "2026\u{e9}12-25"),
+        ("month", "202\u{65e5}-12-25"),
+        ("month", "2026-1\u{1f600}-25"),
+        ("day", "2026-12-2\u{e9}"),
+        ("day", "2026-12-2\u{65e5}"),
+        ("day", "2026-12-2\u{1f600}"),
+        ("day", "2026-12\u{e9}25"),
+    ] {
+        cases.push((apply(ScalarFn::DatePart, part, s), unread(s)));
+    }
+    // The two '-' checks leave only the end of the day to cut a character.
+    for s in [
+        "2026-12-2\u{e9}",
+        "2026-12-2\u{65e5}",
+        "2026-12-2\u{1f600}",
+        // A whole character inside a component was refused before, and still is.
+        "20\u{e9}-12-25",
+        "2026-\u{e9}-25",
+        "2026-12-\u{e9}",
+    ] {
+        for (a, b) in [(s, "2026-12-25"), ("2026-12-25", s)] {
+            cases.push((apply(ScalarFn::DateDiffDays, a, b), undated(s)));
+        }
+    }
+    // A character the slice does not cut leaves the answer as it was.
+    for (part, want) in [("year", 2026), ("month", 12), ("day", 25)] {
+        cases.push((
+            apply(ScalarFn::DatePart, part, "2026-12-25\u{e9}"),
+            Ok(Cell::Int(want)),
+        ));
+    }
+    cases.push((
+        apply(
+            ScalarFn::DateDiffDays,
+            "2026-12-24\u{65e5}",
+            "2026-12-25\u{e9}",
+        ),
+        Ok(Cell::Int(1)),
+    ));
+
+    let mut wrong = Vec::new();
+    for (expr, want) in cases {
+        // Caught so that one run names every text that panics.
+        let got = std::panic::catch_unwind(|| {
+            eval_pipeline(
+                &[TransformStep::Derive {
+                    name: "o".into(),
+                    expr: expr.clone(),
+                }],
+                &input,
+            )
+            .map(|t| t.columns[1].cells[0].clone())
+        });
+        match got {
+            Ok(got) if got == want => {}
+            Ok(got) => wrong.push(format!("{expr:?}: {got:?}, want {want:?}")),
+            Err(_) => wrong.push(format!("{expr:?}: panicked, want {want:?}")),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 #[test]
 fn sort_is_stable_and_puts_nulls_last() {
     let pipeline = vec![TransformStep::Sort {
