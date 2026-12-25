@@ -1024,69 +1024,152 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
     );
 }
 
-/// A component whose bytes cut a character is refused as any other component
-/// that cannot be read, and nothing else about the two date functions moves.
+/// `DateDiffDays` reads the first ten characters of a text and `DatePart` the
+/// characters of its part, both counted in UTF-16 units, as the reference does
+/// (Phase 3267).
 #[test]
-fn a_date_slice_that_cuts_a_character_is_refused_not_a_panic() {
-    let str_lit = |s: &str| lit(Cell::Str(s.into()));
-    let apply = |func: ScalarFn, a: &str, b: &str| ColExpr::Apply {
+fn date_text_is_read_as_the_reference_reads_it() {
+    let text = |s: &str| Cell::Str(s.into());
+    let apply = |func: ScalarFn, a: Cell, b: Cell| ColExpr::Apply {
         func,
-        args: vec![str_lit(a), str_lit(b)],
+        args: vec![lit(a), lit(b)],
     };
     let input = Table {
         schema: schema(&[("k", ColumnType::Int)]),
         columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
     };
     let type_error = |detail: String| Err(EvalError::TypeError { detail });
-    let unread = |s: &str| type_error(format!("datePart: unparseable component in '{s}'"));
-    let undated = |s: &str| type_error(format!("dateDiffDays: '{s}' is not YYYY-MM-DD[...]"));
+    let good = || text("2026-12-25");
 
     let mut cases: Vec<(ColExpr, Result<Cell, EvalError>)> = Vec::new();
-    // Characters of two, three and four bytes, cut at the slice's end or its start.
-    for (part, s) in [
-        ("year", "202\u{e9}-12-25"),
-        ("year", "202\u{65e5}-12-25"),
-        ("year", "202\u{1f600}-12-25"),
-        ("month", "2026-1\u{e9}-25"),
-        ("month", "2026\u{e9}12-25"),
-        ("month", "202\u{65e5}-12-25"),
-        ("month", "2026-1\u{1f600}-25"),
-        ("day", "2026-12-2\u{e9}"),
-        ("day", "2026-12-2\u{65e5}"),
-        ("day", "2026-12-2\u{1f600}"),
-        ("day", "2026-12\u{e9}25"),
-    ] {
-        cases.push((apply(ScalarFn::DatePart, part, s), unread(s)));
-    }
-    // The two '-' checks leave only the end of the day to cut a character.
-    for s in [
-        "2026-12-2\u{e9}",
-        "2026-12-2\u{65e5}",
-        "2026-12-2\u{1f600}",
-        // A whole character inside a component was refused before, and still is.
+    for c in [
+        // Days that do not exist.
+        "2026-02-31",
+        "2026-04-31",
+        "2025-02-29",
+        "1900-02-29",
+        "2026-13-01",
+        "2026-00-10",
+        "2026-01-00",
+        "2026-01-32",
+        "2026-02-31T10:20:30Z",
+        // A signed or padded part, and other forms that are no date.
+        "+026-01-01",
+        "-026-01-01",
+        "2026-+1-01",
+        "2026-01-+1",
+        " 026-01-01",
+        "2026- 1-01",
+        "2026-1 -01",
+        "2026-01- 1",
+        "2026/01/01",
+        "2026-1-1",
+        "2026-01-0",
+        "",
+        // A character outside ASCII in the first ten, cut or whole.
+        "202\u{e9}-12-25",
         "20\u{e9}-12-25",
         "2026-\u{e9}-25",
         "2026-12-\u{e9}",
-    ] {
-        for (a, b) in [(s, "2026-12-25"), ("2026-12-25", s)] {
-            cases.push((apply(ScalarFn::DateDiffDays, a, b), undated(s)));
+        "2026-12-2\u{e9}",
+        "2026-12-2\u{65e5}",
+        "2026-12-2\u{1f600}",
+        "\u{e9}2026-12-25",
+        "2026-12-\u{662}\u{665}",
+    ]
+    .map(text)
+    .into_iter()
+    .chain([
+        Cell::Date("2026-02-31".into()),
+        Cell::Timestamp("2026-02-31T10:20:30Z".into()),
+    ]) {
+        let (Cell::Str(s) | Cell::Date(s) | Cell::Timestamp(s)) = &c else {
+            unreachable!("every case is text")
+        };
+        let want = type_error(format!("dateDiffDays: '{s}' is not YYYY-MM-DD[...]"));
+        for (a, b) in [(c.clone(), good()), (good(), c.clone())] {
+            cases.push((apply(ScalarFn::DateDiffDays, a, b), want.clone()));
         }
     }
-    // A character the slice does not cut leaves the answer as it was.
-    for (part, want) in [("year", 2026), ("month", 12), ("day", 25)] {
+    for (from, to, want) in [
+        ("1970-01-01", "1970-01-02", 1),
+        ("1970-01-01", "1969-12-31", -1),
+        ("1969-12-31", "1970-01-01", 1),
+        ("2024-02-28", "2024-02-29", 1),
+        ("2024-02-28", "2024-03-01", 2),
+        ("1900-02-28", "1900-03-01", 1),
+        ("0000-02-28", "0000-03-01", 2),
+        ("0000-01-01", "1970-01-01", 719_528),
+        ("0000-01-01", "9999-12-31", 3_652_424),
+        // What follows the first ten characters is not read.
+        ("2026-12-24\u{65e5}", "2026-12-25 25:61\u{1f600}", 1),
+    ] {
         cases.push((
-            apply(ScalarFn::DatePart, part, "2026-12-25\u{e9}"),
+            apply(ScalarFn::DateDiffDays, text(from), text(to)),
             Ok(Cell::Int(want)),
         ));
     }
     cases.push((
         apply(
             ScalarFn::DateDiffDays,
-            "2026-12-24\u{65e5}",
-            "2026-12-25\u{e9}",
+            Cell::Date("2026-12-24".into()),
+            Cell::Timestamp("2026-12-25T23:59:59.5Z".into()),
         ),
         Ok(Cell::Int(1)),
     ));
+
+    for (part, s, want) in [
+        ("year", "0000-01-01", 0),
+        ("year", "9999-12-31", 9999),
+        ("month", "2024-02-29", 2),
+        ("day", "2024-02-29", 29),
+        ("day", "1969-12-31", 31),
+        // Text that names no day, which `DatePart` answers.
+        ("day", "2026-02-31", 31),
+        ("month", "2026-13-01", 13),
+        // A character counts its UTF-16 units: one below U+10000, two above.
+        ("month", "202\u{e9}-12-25", 12),
+        ("day", "202\u{e9}-12-25", 25),
+        ("month", "202\u{65e5}-12-25", 12),
+        ("day", "202\u{65e5}-12-25", 25),
+        ("month", "2026\u{65e5}12\u{65e5}25", 12),
+        ("day", "2026\u{65e5}12\u{65e5}25", 25),
+        ("month", "\u{1f600}26-12-25", 12),
+        ("day", "\u{1f600}26-12-25", 25),
+        ("year", "2026-12-25\u{e9}", 2026),
+        ("month", "2026-12-25\u{e9}", 12),
+        ("day", "2026-12-25\u{e9}", 25),
+    ] {
+        cases.push((
+            apply(ScalarFn::DatePart, text(part), text(s)),
+            Ok(Cell::Int(want)),
+        ));
+    }
+    for (part, s) in [
+        ("year", "202\u{e9}-12-25"),
+        ("year", "202\u{65e5}-12-25"),
+        ("month", "2026-1\u{e9}-25"),
+        ("day", "2026-12-2\u{e9}"),
+        ("day", "2026-12-2\u{65e5}"),
+        // The slice cuts a surrogate pair: at its end, and at its start.
+        ("year", "202\u{1f600}-12-25"),
+        ("month", "2026-1\u{1f600}-25"),
+        ("day", "2026-12-2\u{1f600}"),
+        ("day", "2026-12\u{1f600}25"),
+        ("year", "\u{1f600}\u{1f600}"),
+    ] {
+        let want = type_error(format!("datePart: unparseable component in '{s}'"));
+        cases.push((apply(ScalarFn::DatePart, text(part), text(s)), want));
+    }
+    // Enough bytes that are fewer units than the part ends at.
+    for (part, s) in [
+        ("year", "\u{65e5}2"),
+        ("month", "2026\u{e9}1"),
+        ("day", "2026-12\u{e9}2"),
+    ] {
+        let want = type_error(format!("datePart: '{s}' too short for {part}"));
+        cases.push((apply(ScalarFn::DatePart, text(part), text(s)), want));
+    }
 
     let mut wrong = Vec::new();
     for (expr, want) in cases {

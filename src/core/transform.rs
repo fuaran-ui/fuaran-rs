@@ -1055,11 +1055,13 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
                 }
             };
             let slice = |lo: usize, len: usize| -> Result<Cell, EvalError> {
-                if date_str.len() >= lo + len {
-                    // `get` answers `None` where the range cuts a character.
-                    date_str
-                        .get(lo..lo + len)
-                        .and_then(try_parse_int)
+                // The part stands at a count of UTF-16 units. Half a surrogate pair
+                // is no text, so it is unparseable.
+                let units: Vec<u16> = date_str.encode_utf16().skip(lo).take(len).collect();
+                if units.len() == len {
+                    String::from_utf16(&units)
+                        .ok()
+                        .and_then(|text| try_parse_int(&text))
                         .map(Cell::Int)
                         .ok_or(EvalError::TypeError {
                             detail: format!("datePart: unparseable component in '{date_str}'"),
@@ -1200,8 +1202,8 @@ fn string_pred(op: BinOp, a: &Cell, b: &Cell) -> Result<Cell, EvalError> {
     }
 }
 
-/// Days since the civil epoch (1970-01-01 = 0) for the first 10 chars
-/// (`YYYY-MM-DD`) of a date-like cell — pure integer math (Core Phase 90).
+/// Days since the civil epoch (1970-01-01 = 0) for the first ten characters of a
+/// date-like cell, which must be a canonical date — pure integer math (Core Phase 90).
 fn civil_days(c: &Cell) -> Result<i64, EvalError> {
     let s = match c {
         Cell::Date(s) | Cell::Timestamp(s) | Cell::Str(s) => s,
@@ -1211,20 +1213,23 @@ fn civil_days(c: &Cell) -> Result<i64, EvalError> {
             });
         }
     };
-    let bad = || EvalError::TypeError {
-        detail: format!("dateDiffDays: '{s}' is not YYYY-MM-DD[...]"),
+    // Ten characters are ten UTF-16 units; ten bytes are cut here. A canonical date
+    // is ASCII, where the two are the same ten, so any text whose ten bytes are not
+    // its ten characters is refused either way; `get` answers `None` where the cut
+    // is inside a character.
+    let head = s
+        .get(..10)
+        .filter(|head| is_canonical_date(head))
+        .ok_or_else(|| EvalError::TypeError {
+            detail: format!("dateDiffDays: '{s}' is not YYYY-MM-DD[...]"),
+        })?
+        .as_bytes();
+    let part = |lo: usize, len: usize| {
+        head[lo..lo + len]
+            .iter()
+            .fold(0, |acc, digit| acc * 10 + i64::from(digit - b'0'))
     };
-    let bytes = s.as_bytes();
-    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return Err(bad());
-    }
-    let part = |lo: usize, len: usize| -> Result<i64, EvalError> {
-        // `get` answers `None` where the range cuts a character.
-        s.get(lo..lo + len)
-            .and_then(|t| t.parse::<i64>().ok())
-            .ok_or_else(bad)
-    };
-    let (y, m, d) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
+    let (y, m, d) = (part(0, 4), part(5, 2), part(8, 2));
     let y = if m <= 2 { y - 1 } else { y };
     let era = (if y >= 0 { y } else { y - 399 }) / 400;
     let yoe = y - era * 400;

@@ -214,6 +214,14 @@ name = "fuaran-ui"
 #
 # A fix rides it, BEHAVIOUR: `DatePart` and `DateDiffDays` refuse a text whose slice
 # cuts a multi-byte character, as an unreadable component, where they panicked.
+#
+# Phase 3267 rides it, BREAKING in behaviour (no signature moves): `DateDiffDays`
+# refuses, as a `TypeError`, a text whose first ten characters are not `YYYY-MM-DD`
+# naming a day that exists. It answered a day count for `2026-02-31`, month 13, month
+# 0, day 0 and a signed part (`+026-01-01`). `DatePart` finds its part by counting
+# UTF-16 units, where it counted bytes, so over text with a character outside ASCII
+# before the part it answers what the reference does (`202é-12-25` has month 12, where
+# it answered -1), or refuses it. Text that opens with a canonical date answers as it did.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
