@@ -200,6 +200,17 @@ name = "fuaran-ui"
 # infinity: a `Mean`, and a `Median` of an even count, whose plain formula
 # overflows. A `StdDev` past the range moves to `OverflowError` from `AggError`,
 # its text unchanged.
+# Phase 3266 rides it, BREAKING in behaviour (no signature moves): a cast answers,
+# or is refused, as the reference's is. Refused, where they were answered: a NaN, an
+# infinity and a float outside the int32 band to int; text outside the band to int;
+# a number in white space other than a space and U+0009 to U+000D; and text that is
+# no canonical date, or no canonical instant of its unit, to date and timestamp.
+# Answered, where they were refused: `NaN`, `Infinity` and a number past the float
+# range to float, and a timestamp to date, which is its UTC day. A decimal outside the
+# band to int, and a `Mean`, `Median` or `StdDev` over a decimal past the float range,
+# move to `OverflowError`, their text unchanged. `DatePart` over text reads its slice
+# as a cast to int does. `instant_fraction_digits` answers `None` for a point with no
+# digits after it (`10:20:30.Z`), so a timestamp column refuses that text too.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

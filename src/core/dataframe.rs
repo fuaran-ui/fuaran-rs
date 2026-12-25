@@ -71,7 +71,7 @@ pub fn instant_fraction_digits(s: &str) -> Option<u32> {
     if n == 20 {
         return (b[19] == b'Z').then_some(0);
     }
-    if n > 30 || b[19] != b'.' || b[n - 1] != b'Z' || b[n - 2] == b'0' {
+    if !(22..=30).contains(&n) || b[19] != b'.' || b[n - 1] != b'Z' || b[n - 2] == b'0' {
         return None;
     }
     b[20..n - 1]

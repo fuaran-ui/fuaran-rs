@@ -38,6 +38,16 @@ fn lit(cell: Cell) -> ColExpr {
     ColExpr::Lit { cell }
 }
 
+/// Cell equality by bits, every NaN one value.
+fn same_bits(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Float(x), Cell::Float(y)) => {
+            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+        }
+        _ => a == b,
+    }
+}
+
 // A small orders table: region, amount (some null), units.
 fn orders() -> Table {
     Table {
@@ -375,13 +385,6 @@ fn int_arithmetic_stays_inside_int32() {
 fn an_aggregate_past_its_range_answers_or_is_refused() {
     use AggFn::{Mean, Median, Stddev, Sum};
     let mut wrong = Vec::new();
-    // Compared by bits, every NaN one value.
-    let same = |a: &Cell, b: &Cell| match (a, b) {
-        (Cell::Float(x), Cell::Float(y)) => {
-            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
-        }
-        _ => a == b,
-    };
     let aggregates = |func: AggFn, ty: ColumnType, cells: &[Cell]| {
         let input = Table {
             schema: schema(&[("k", ColumnType::Str), ("y", ty)]),
@@ -419,7 +422,23 @@ fn an_aggregate_past_its_range_answers_or_is_refused() {
         .collect();
     let (float, int) = (ColumnType::Float, ColumnType::Int);
 
+    // A decimal no float holds, and one that a float does.
+    let past = format!("1{}", "0".repeat(400));
+    let past_cells = vec![Cell::Decimal("1".into()), Cell::Decimal(past.clone())];
+    let past_text =
+        |func: &str| format!("the decimal {past} is past the float range, and {func} is a float");
+    let (past_mean, past_median, past_stddev) =
+        (past_text("mean"), past_text("median"), past_text("stddev"));
+
     for (func, ty, cells, detail) in [
+        (Mean, ColumnType::Decimal, past_cells.clone(), &*past_mean),
+        (
+            Median,
+            ColumnType::Decimal,
+            past_cells.clone(),
+            &past_median,
+        ),
+        (Stddev, ColumnType::Decimal, past_cells, &past_stddev),
         (
             Sum,
             float,
@@ -540,10 +559,461 @@ fn an_aggregate_past_its_range_answers_or_is_refused() {
         for got in aggregates(func, ty, &cells) {
             let ok = got
                 .as_ref()
-                .is_ok_and(|t| matches!(&t.columns[0].cells[..], [c] if same(c, &want)));
+                .is_ok_and(|t| matches!(&t.columns[0].cells[..], [c] if same_bits(c, &want)));
             if !ok {
                 wrong.push(format!("{func:?} over {cells:?}: {got:?}"));
             }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Phase 3266: a cast to int, float, date and timestamp answers, or is refused, as
+/// the reference's is. A shared error vector says only that a pipeline is refused,
+/// so the class and the text are pinned here, with the values the wire has no
+/// number for.
+#[test]
+fn a_cast_answers_or_is_refused_as_the_reference_does() {
+    let (zeros, nines, zeros4) = ("0".repeat(5000), "9".repeat(5000), "0".repeat(400));
+    let text = |make: fn(String) -> Cell, s: &str| make(s.to_string());
+    let type_error = |s: &str| EvalError::TypeError { detail: s.into() };
+    let overflow = |s: &str| EvalError::OverflowError { detail: s.into() };
+    let cast = |ty: ColumnType, cell: Cell| ColExpr::Cast {
+        column_type: ty,
+        expr: Box::new(lit(cell)),
+    };
+    let part = |part: &str, s: &str| ColExpr::Apply {
+        func: ScalarFn::DatePart,
+        args: vec![lit(Cell::Str(part.into())), lit(Cell::Str(s.into()))],
+    };
+    let input = Table {
+        schema: schema(&[("k", ColumnType::Int)]),
+        columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
+    };
+    let derive = |expr: &ColExpr| {
+        eval_pipeline(
+            &[TransformStep::Derive {
+                name: "o".into(),
+                expr: expr.clone(),
+            }],
+            &input,
+        )
+    };
+    let filter = |expr: &ColExpr| {
+        let pred = ColExpr::IsNull {
+            expr: Box::new(expr.clone()),
+        };
+        eval_pipeline(&[TransformStep::Filter { pred }], &input)
+    };
+
+    let mut refusals: Vec<(ColExpr, EvalError)> = [
+        (
+            ColumnType::Int,
+            Cell::Float(f64::NAN),
+            type_error("cannot cast a non-finite float to int"),
+        ),
+        (
+            ColumnType::Int,
+            Cell::Float(f64::INFINITY),
+            type_error("cannot cast a non-finite float to int"),
+        ),
+        (
+            ColumnType::Int,
+            Cell::Float(f64::NEG_INFINITY),
+            type_error("cannot cast a non-finite float to int"),
+        ),
+        (
+            ColumnType::Int,
+            Cell::Float(2_147_483_648.0),
+            overflow("float→int cast out of int32 range: 2147483648"),
+        ),
+        // The bound is on the float, before it is truncated.
+        (
+            ColumnType::Int,
+            Cell::Float(2_147_483_647.5),
+            overflow("float→int cast out of int32 range: 2147483647.5"),
+        ),
+        (
+            ColumnType::Int,
+            Cell::Float(-2_147_483_648.5),
+            overflow("float→int cast out of int32 range: -2147483648.5"),
+        ),
+        (
+            ColumnType::Int,
+            text(Cell::Decimal, "2147483648"),
+            overflow("decimal→int cast out of int32 range: 2147483648"),
+        ),
+        (
+            ColumnType::Int,
+            text(Cell::Decimal, "-2147483649"),
+            overflow("decimal→int cast out of int32 range: -2147483649"),
+        ),
+        (
+            ColumnType::Date,
+            text(Cell::Timestamp, "2026-12-25"),
+            type_error("cannot cast '2026-12-25' to date: not a canonical instant"),
+        ),
+        // Below here is a cast the phase does not name, which is refused as it was.
+        (
+            ColumnType::Int,
+            text(Cell::Date, "2026-12-25"),
+            type_error("cannot cast to int"),
+        ),
+        (
+            ColumnType::Float,
+            Cell::Bool(true),
+            type_error("cannot cast to float"),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Decimal, &format!("1{zeros4}")),
+            type_error(&format!(
+                "cannot cast decimal '1{zeros4}' to float: outside the float range"
+            )),
+        ),
+        (
+            ColumnType::Bool,
+            text(Cell::Str, "true"),
+            type_error("cannot cast to bool"),
+        ),
+        (
+            ColumnType::Date,
+            Cell::Int(1),
+            type_error("cannot cast to date"),
+        ),
+        (
+            ColumnType::Timestamp,
+            text(Cell::Date, "2026-12-25"),
+            type_error("cannot cast to timestamp"),
+        ),
+        (
+            ColumnType::TimestampMs,
+            Cell::Int(1),
+            type_error("cannot cast to timestamp_ms"),
+        ),
+        (
+            ColumnType::Decimal,
+            text(Cell::Str, "1e3x"),
+            type_error("cannot cast '1e3x' to decimal"),
+        ),
+        (
+            ColumnType::Decimal,
+            Cell::Float(f64::INFINITY),
+            type_error("cannot cast a non-finite float to decimal"),
+        ),
+    ]
+    .into_iter()
+    .map(|(ty, cell, want)| (cast(ty, cell), want))
+    .collect();
+    for s in [
+        "",
+        "+",
+        "5.0",
+        "1e3",
+        "1_000",
+        "0x10",
+        "5 5",
+        "--5",
+        "5\x00",
+        "2147483648",
+        "-2147483649",
+        "\u{a0}5",
+        "\u{2003}5",
+        "\u{85}5",
+        "\u{feff}5",
+        "\u{665}",
+        &nines,
+        &format!("{zeros}x"),
+    ] {
+        refusals.push((
+            cast(ColumnType::Int, Cell::Str(s.into())),
+            type_error(&format!("cannot cast '{s}' to int")),
+        ));
+    }
+    for s in [
+        "",
+        ".",
+        "1e",
+        "+-5",
+        "1_000",
+        "0x10",
+        "0x1p4",
+        "inf",
+        "-Inf",
+        "5\x00",
+        "NaN\x00",
+        "- NaN",
+        "\u{a0}5",
+        "\u{2003}5",
+        "\u{85}5",
+        "\u{feff}5",
+        "\u{665}",
+        "\u{130}nfinity",
+        "\u{131}nfinity",
+        "\u{2003}NaN",
+        &format!("{nines}x"),
+    ] {
+        refusals.push((
+            cast(ColumnType::Float, Cell::Str(s.into())),
+            type_error(&format!("cannot cast '{s}' to float")),
+        ));
+    }
+    for s in [
+        "",
+        "2026-1-1",
+        "2023-02-29",
+        "2026-13-01",
+        "2026-12-25T00:00:00Z",
+        " 2026-12-25",
+        "10000-01-01",
+        "2026-12-2\u{665}",
+        "25/12/2026",
+    ] {
+        let want = type_error(&format!(
+            "cannot cast '{s}' to date: not a canonical YYYY-MM-DD"
+        ));
+        refusals.push((cast(ColumnType::Date, Cell::Str(s.into())), want));
+    }
+    for (ty, s) in [
+        (ColumnType::Timestamp, "2026-12-25"),
+        (ColumnType::Timestamp, "2026-12-25T24:00:00Z"),
+        (ColumnType::Timestamp, "2026-12-25T10:20:60Z"),
+        (ColumnType::Timestamp, "2026-12-25T10:20:30+00:00"),
+        (ColumnType::Timestamp, "2023-02-29T00:00:00Z"),
+        (ColumnType::Timestamp, "2026-12-25T10:20:30.5Z"),
+        (ColumnType::TimestampMs, "2026-12-25T10:20:30.50Z"),
+        (ColumnType::TimestampMs, "2026-12-25T10:20:30.Z"),
+        (ColumnType::TimestampMs, "2026-12-25T10:20:30.1234Z"),
+        (ColumnType::TimestampUs, "2026-12-25T10:20:30.1234567Z"),
+        (ColumnType::TimestampNs, "2026-12-25T10:20:30.1234567891Z"),
+    ] {
+        let want = type_error(&format!(
+            "cannot cast '{s}' to timestamp: not a canonical instant of its unit"
+        ));
+        refusals.push((cast(ty, Cell::Str(s.into())), want));
+    }
+    // datePart reads a slice as a cast to int reads a text.
+    for s in ["1_00-12-25", "\u{a0}202-12-25", "202\0-12-25"] {
+        let want = type_error(&format!("datePart: unparseable component in '{s}'"));
+        refusals.push((part("year", s), want));
+    }
+
+    let mut wrong = Vec::new();
+    for (expr, want) in refusals {
+        // Met where the cell would enter a column, and inside a filter.
+        for got in [derive(&expr), filter(&expr)] {
+            if got != Err(want.clone()) {
+                wrong.push(format!("{expr:.80?}: {got:.200?}, want {want:.200?}"));
+            }
+        }
+    }
+
+    let mut answers: Vec<(ColExpr, Cell)> = [
+        (
+            ColumnType::Int,
+            Cell::Float(2_147_483_647.0),
+            Cell::Int(2_147_483_647),
+        ),
+        (
+            ColumnType::Int,
+            Cell::Float(-2_147_483_648.0),
+            Cell::Int(-2_147_483_648),
+        ),
+        (ColumnType::Int, Cell::Float(-2.9), Cell::Int(-2)),
+        (ColumnType::Int, Cell::Float(-0.5), Cell::Int(0)),
+        // A decimal is truncated first, so its bound is on the integer.
+        (
+            ColumnType::Int,
+            text(Cell::Decimal, "2147483647.5"),
+            Cell::Int(2_147_483_647),
+        ),
+        (
+            ColumnType::Int,
+            text(Cell::Decimal, "-2147483648.9"),
+            Cell::Int(-2_147_483_648),
+        ),
+        (
+            ColumnType::Int,
+            text(Cell::Str, " \t\n\x0b\x0c\r+5 \t\n\x0b\x0c\r"),
+            Cell::Int(5),
+        ),
+        (
+            ColumnType::Int,
+            text(Cell::Str, "-2147483648"),
+            Cell::Int(-2_147_483_648),
+        ),
+        (ColumnType::Int, text(Cell::Str, "-0"), Cell::Int(0)),
+        (
+            ColumnType::Int,
+            text(Cell::Str, &format!("{zeros}7")),
+            Cell::Int(7),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, " \t\n\x0b\x0c\r-.5e1 \t\n\x0b\x0c\r"),
+            Cell::Float(-5.0),
+        ),
+        (ColumnType::Float, text(Cell::Str, "5."), Cell::Float(5.0)),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "1e999"),
+            Cell::Float(f64::INFINITY),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "-1e999"),
+            Cell::Float(f64::NEG_INFINITY),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, &nines),
+            Cell::Float(f64::INFINITY),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "1e-999"),
+            Cell::Float(0.0),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "-1e-999"),
+            Cell::Float(-0.0),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, &format!("{zeros}7")),
+            Cell::Float(7.0),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "nAn"),
+            Cell::Float(f64::NAN),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "-NaN"),
+            Cell::Float(f64::NAN),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, " Infinity "),
+            Cell::Float(f64::INFINITY),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "+INFINITY"),
+            Cell::Float(f64::INFINITY),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Str, "-infinity"),
+            Cell::Float(f64::NEG_INFINITY),
+        ),
+        (
+            ColumnType::Date,
+            text(Cell::Str, "0000-02-29"),
+            text(Cell::Date, "0000-02-29"),
+        ),
+        (
+            ColumnType::Date,
+            text(Cell::Str, "9999-12-31"),
+            text(Cell::Date, "9999-12-31"),
+        ),
+        (
+            ColumnType::Date,
+            text(Cell::Timestamp, "2026-12-25T23:59:59.999999999Z"),
+            text(Cell::Date, "2026-12-25"),
+        ),
+        (
+            ColumnType::Date,
+            text(Cell::Timestamp, "1969-12-31T23:59:59.5Z"),
+            text(Cell::Date, "1969-12-31"),
+        ),
+        (
+            ColumnType::Timestamp,
+            text(Cell::Str, "2026-12-25T10:20:30Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30Z"),
+        ),
+        (
+            ColumnType::TimestampMs,
+            text(Cell::Str, "2026-12-25T10:20:30Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30Z"),
+        ),
+        (
+            ColumnType::TimestampMs,
+            text(Cell::Str, "2026-12-25T10:20:30.123Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30.123Z"),
+        ),
+        (
+            ColumnType::TimestampUs,
+            text(Cell::Str, "2026-12-25T10:20:30.123456Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30.123456Z"),
+        ),
+        (
+            ColumnType::TimestampNs,
+            text(Cell::Str, "2026-12-25T10:20:30.123456789Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30.123456789Z"),
+        ),
+        // Below here is a cast the phase does not name, which answers as it did.
+        (ColumnType::Int, Cell::Int(-3), Cell::Int(-3)),
+        (ColumnType::Int, Cell::Bool(true), Cell::Int(1)),
+        (ColumnType::Float, Cell::Int(3), Cell::Float(3.0)),
+        (
+            ColumnType::Float,
+            Cell::Float(f64::NAN),
+            Cell::Float(f64::NAN),
+        ),
+        (
+            ColumnType::Float,
+            text(Cell::Decimal, "0.1"),
+            Cell::Float(0.1),
+        ),
+        (ColumnType::Bool, Cell::Int(2), Cell::Bool(true)),
+        (
+            ColumnType::Date,
+            text(Cell::Date, "2026-12-25"),
+            text(Cell::Date, "2026-12-25"),
+        ),
+        (
+            ColumnType::Timestamp,
+            text(Cell::Timestamp, "2026-12-25T10:20:30Z"),
+            text(Cell::Timestamp, "2026-12-25T10:20:30Z"),
+        ),
+        (ColumnType::Str, Cell::Float(0.5), text(Cell::Str, "0.5")),
+        (
+            ColumnType::Str,
+            text(Cell::Timestamp, "2026-12-25T10:20:30Z"),
+            text(Cell::Str, "2026-12-25T10:20:30Z"),
+        ),
+        (
+            ColumnType::Decimal,
+            text(Cell::Str, "12.50"),
+            text(Cell::Decimal, "12.5"),
+        ),
+        (
+            ColumnType::Decimal,
+            Cell::Float(0.1),
+            text(Cell::Decimal, "0.1"),
+        ),
+        (ColumnType::Int, Cell::Null, Cell::Null),
+    ]
+    .into_iter()
+    .map(|(ty, cell, want)| (cast(ty, cell), want))
+    .collect();
+    answers.push((part("year", " 202-12-25"), Cell::Int(202)));
+    answers.push((part("month", "2026-12-25"), Cell::Int(12)));
+    for (expr, want) in answers {
+        let got = derive(&expr);
+        if !got
+            .as_ref()
+            .is_ok_and(|t| same_bits(&t.columns[1].cells[0], &want))
+        {
+            wrong.push(format!("{expr:?}: {got:?}, want {want:?}"));
         }
     }
     assert!(

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::dataframe::{
     Agg, AggFn, BinOp, CaseArm, Cell, ColExpr, ColumnType, DataColumn, DataSource, JoinKind,
     Rounding, RoundingMode, RoundingScale, ScalarFn, SchemaEntry, SortDir, SortKey, TransformStep,
-    WindowFn,
+    WindowFn, instant_fraction_digits,
 };
 use super::number::format_number;
 use super::unit::{self, UnitOfMeasure};
@@ -484,48 +484,53 @@ fn logical(op: BinOp, a: &Cell, b: &Cell) -> Result<Cell, EvalError> {
     }
 }
 
-// .NET Double.TryParse(NumberStyles.Float, InvariantCulture) approximation —
-// sign + decimal + exponent over a trimmed, gated string (no hex / Infinity).
-fn try_parse_float(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
-    // Gate: optional sign, digits with optional '.', optional exponent.
-    let mut chars = t.chars().peekable();
-    if matches!(chars.peek(), Some('+') | Some('-')) {
-        chars.next();
-    }
-    let mut saw_digit = false;
-    let mut saw_dot = false;
-    let mut saw_exp = false;
-    let rest: Vec<char> = chars.collect();
-    for (i, ch) in rest.iter().enumerate() {
-        match ch {
-            '0'..='9' => saw_digit = true,
-            '.' if !saw_dot && !saw_exp => saw_dot = true,
-            'e' | 'E' if saw_digit && !saw_exp => {
-                saw_exp = true;
-                if matches!(rest.get(i + 1), Some('+') | Some('-')) {
-                    // sign after exponent handled by skipping in the parse below
-                } else if !matches!(rest.get(i + 1), Some('0'..='9')) {
-                    return None;
-                }
-            }
-            '+' | '-'
-                if saw_exp && matches!(rest.get(i.wrapping_sub(1)), Some('e') | Some('E')) => {}
-            _ => return None,
-        }
-    }
-    if !saw_digit {
-        return None;
-    }
-    t.parse::<f64>().ok().filter(|n| n.is_finite())
+/// The white space a number may stand in: a space, or U+0009 to U+000D.
+fn ascii_space(c: char) -> bool {
+    matches!(c, ' ' | '\t'..='\r')
 }
 
+/// The float a text holds, white space allowed around it: a decimal number, an
+/// infinity past the range and a signed zero below it, or `NaN` / `Infinity` in any
+/// case, with an optional sign. `inf`, which `parse` also reads, is refused.
+fn try_parse_float(s: &str) -> Option<f64> {
+    let t = s.trim_matches(ascii_space);
+    let word = t.strip_prefix(['+', '-']).unwrap_or(t);
+    if word.eq_ignore_ascii_case("inf") {
+        return None;
+    }
+    t.parse::<f64>().ok()
+}
+
+/// The int32 a text holds: an optional sign and ASCII digits, white space allowed
+/// around them. The one integer reading of text: a cast to int and `datePart` both
+/// call it.
 fn try_parse_int(s: &str) -> Option<i64> {
-    let t = s.trim();
-    t.parse::<i64>().ok()
+    s.trim_matches(ascii_space)
+        .parse::<i32>()
+        .ok()
+        .map(i64::from)
+}
+
+/// A finite float inside the int32 band truncated toward zero; any other is refused
+/// by name. The bound is on the float itself, before it is truncated.
+fn float_to_int(f: f64) -> Result<Cell, EvalError> {
+    if !f.is_finite() {
+        return Err(EvalError::TypeError {
+            detail: "cannot cast a non-finite float to int".to_string(),
+        });
+    }
+    if f < f64::from(i32::MIN) || f > f64::from(i32::MAX) {
+        return Err(EvalError::OverflowError {
+            detail: format!("float→int cast out of int32 range: {}", format_number(f)),
+        });
+    }
+    Ok(Cell::Int(f.trunc() as i64))
+}
+
+/// Whether `s` is exactly `YYYY-MM-DD` and names a day that exists, by the codec's
+/// own check of an instant.
+fn is_canonical_date(s: &str) -> bool {
+    s.len() == 10 && instant_fraction_digits(&format!("{s}T00:00:00Z")).is_some()
 }
 
 fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
@@ -566,11 +571,11 @@ fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
         }
         ColumnType::Int => match c {
             Cell::Int(_) => Ok(c.clone()),
-            Cell::Float(v) => Ok(Cell::Int(v.trunc() as i64)),
-            // Truncated toward zero, as a float is; outside int32 a named refusal.
+            Cell::Float(v) => float_to_int(*v),
+            // Truncated toward zero, as a float is; outside int32 a named overflow.
             Cell::Decimal(s) => match decimal::truncate_to_i64(s) {
                 Some(v) if v >= i64::from(i32::MIN) && v <= i64::from(i32::MAX) => Ok(Cell::Int(v)),
-                _ => Err(EvalError::TypeError {
+                _ => Err(EvalError::OverflowError {
                     detail: format!("decimal→int cast out of int32 range: {s}"),
                 }),
             },
@@ -591,7 +596,18 @@ fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
         },
         ColumnType::Date => match c {
             Cell::Date(_) => Ok(c.clone()),
-            Cell::Str(s) => Ok(Cell::Date(s.clone())),
+            Cell::Str(s) if is_canonical_date(s) => Ok(Cell::Date(s.clone())),
+            Cell::Str(s) => Err(EvalError::TypeError {
+                detail: format!("cannot cast '{s}' to date: not a canonical YYYY-MM-DD"),
+            }),
+            // A canonical instant is UTC, so its first ten characters are its day,
+            // before 1970 as after.
+            Cell::Timestamp(s) if instant_fraction_digits(s).is_some() => {
+                Ok(Cell::Date(s[..10].to_string()))
+            }
+            Cell::Timestamp(s) => Err(EvalError::TypeError {
+                detail: format!("cannot cast '{s}' to date: not a canonical instant"),
+            }),
             _ => Err(EvalError::TypeError {
                 detail: "cannot cast to date".to_string(),
             }),
@@ -603,7 +619,17 @@ fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
         | ColumnType::TimestampUs
         | ColumnType::TimestampNs => match c {
             Cell::Timestamp(_) => Ok(c.clone()),
-            Cell::Str(s) => Ok(Cell::Timestamp(s.clone())),
+            Cell::Str(s)
+                if instant_fraction_digits(s)
+                    .is_some_and(|n| ty.timestamp_digits().is_some_and(|held| n <= held)) =>
+            {
+                Ok(Cell::Timestamp(s.clone()))
+            }
+            Cell::Str(s) => Err(EvalError::TypeError {
+                detail: format!(
+                    "cannot cast '{s}' to timestamp: not a canonical instant of its unit"
+                ),
+            }),
             _ => Err(EvalError::TypeError {
                 detail: format!("cannot cast to {}", ty.as_str()),
             }),
@@ -2089,7 +2115,7 @@ fn agg_decimal_cells(func: AggFn, cells: &[Cell]) -> Result<Cell, EvalError> {
     let floats = || -> Result<Vec<f64>, EvalError> {
         texts()
             .map(|t| {
-                decimal::try_to_float(t).ok_or_else(|| EvalError::AggError {
+                decimal::try_to_float(t).ok_or_else(|| EvalError::OverflowError {
                     detail: format!(
                         "the decimal {t} is past the float range, and {} is a float",
                         func.as_str()
