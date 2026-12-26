@@ -502,8 +502,7 @@ fn try_parse_float(s: &str) -> Option<f64> {
 }
 
 /// The int32 a text holds: an optional sign and ASCII digits, white space allowed
-/// around them. The one integer reading of text: a cast to int and `datePart` both
-/// call it.
+/// around them. The reading a cast to int makes; `DatePart` reads digits alone.
 fn try_parse_int(s: &str) -> Option<i64> {
     s.trim_matches(ascii_space)
         .parse::<i32>()
@@ -933,6 +932,12 @@ fn apply_power(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
     }
 }
 
+/// A text as the reference holds it. Every length and position the text functions
+/// answer or take is a count of these units, where a character above U+FFFF is two.
+fn utf16_units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
 fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
     let name = |f: ScalarFn| f.as_str().to_string();
     let arity = |n: usize| -> Result<(), EvalError> {
@@ -995,7 +1000,7 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
                 }),
         }),
         ScalarFn::Length => unary(&|c| match c {
-            Cell::Str(s) => Ok(Cell::Int(s.chars().count() as i64)),
+            Cell::Str(s) => Ok(Cell::Int(utf16_units(s).len() as i64)),
             _ => Err(EvalError::TypeError {
                 detail: "length of a non-string".to_string(),
             }),
@@ -1020,12 +1025,24 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
             }
             match (s, start, len) {
                 (Cell::Str(sv), Cell::Int(st0), Cell::Int(ln0)) => {
-                    let chars: Vec<char> = sv.chars().collect();
-                    let n = chars.len() as i64;
+                    let units = utf16_units(sv);
+                    let n = units.len() as i64;
                     let st = (*st0).max(0).min(n);
-                    let ln = (*ln0).max(0).min(n - st);
-                    let slice: String = chars[st as usize..(st + ln) as usize].iter().collect();
-                    Ok(Cell::Str(slice))
+                    let end = st + (*ln0).max(0).min(n - st);
+                    // Half a character above U+FFFF is no text, so a cut through one is
+                    // refused, the start first. A low half always follows its high half here.
+                    for at in [st, end] {
+                        if matches!(units.get(at as usize), Some(0xDC00..=0xDFFF)) {
+                            return Err(EvalError::TypeError {
+                                detail: format!(
+                                    "substr: a cut at position {at} splits a character above U+FFFF"
+                                ),
+                            });
+                        }
+                    }
+                    Ok(Cell::Str(String::from_utf16_lossy(
+                        &units[st as usize..end as usize],
+                    )))
                 }
                 _ => Err(EvalError::TypeError {
                     detail: "substr expects (string, int, int)".to_string(),
@@ -1055,22 +1072,20 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
                 }
             };
             let slice = |lo: usize, len: usize| -> Result<Cell, EvalError> {
-                // The part stands at a count of UTF-16 units. Half a surrogate pair
-                // is no text, so it is unparseable.
-                let units: Vec<u16> = date_str.encode_utf16().skip(lo).take(len).collect();
-                if units.len() == len {
-                    String::from_utf16(&units)
-                        .ok()
-                        .and_then(|text| try_parse_int(&text))
-                        .map(Cell::Int)
-                        .ok_or(EvalError::TypeError {
-                            detail: format!("datePart: unparseable component in '{date_str}'"),
-                        })
-                } else {
-                    Err(EvalError::TypeError {
-                        detail: format!("datePart: '{date_str}' too short for {part_str}"),
+                let units = utf16_units(date_str);
+                let digits = units.get(lo..lo + len).ok_or(EvalError::TypeError {
+                    detail: format!("datePart: '{date_str}' too short for {part_str}"),
+                })?;
+                digits
+                    .iter()
+                    .try_fold(0, |value, unit| match unit {
+                        0x30..=0x39 => Some(value * 10 + i64::from(unit - 0x30)),
+                        _ => None,
                     })
-                }
+                    .map(Cell::Int)
+                    .ok_or(EvalError::TypeError {
+                        detail: format!("datePart: unparseable component in '{date_str}'"),
+                    })
             };
             match part_str.as_str() {
                 "year" => slice(0, 4),

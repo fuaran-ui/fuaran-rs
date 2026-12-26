@@ -208,8 +208,8 @@ name = "fuaran-ui"
 # Answered, where they were refused: `NaN`, `Infinity` and a number past the float
 # range to float, and a timestamp to date, which is its UTC day. A decimal outside the
 # band to int, and a `Mean`, `Median` or `StdDev` over a decimal past the float range,
-# move to `OverflowError`, their text unchanged. `DatePart` over text reads its slice
-# as a cast to int does. `instant_fraction_digits` answers `None` for a point with no
+# move to `OverflowError`, their text unchanged. `DatePart` over text refuses a slice
+# a cast to int refuses. `instant_fraction_digits` answers `None` for a point with no
 # digits after it (`10:20:30.Z`), so a timestamp column refuses that text too.
 #
 # A fix rides it, BEHAVIOUR: `DatePart` and `DateDiffDays` refuse a text whose slice
@@ -222,6 +222,17 @@ name = "fuaran-ui"
 # UTF-16 units, where it counted bytes, so over text with a character outside ASCII
 # before the part it answers what the reference does (`202é-12-25` has month 12, where
 # it answered -1), or refuses it. Text that opens with a canonical date answers as it did.
+#
+# Phase 3268 rides it, BREAKING in behaviour (no signature moves): `Length` and
+# `Substr` count UTF-16 units, where they counted characters, so a character above
+# U+FFFF is two: the length of `a😀b` is 4, where it was 3, and two units of it from 1
+# are `😀`, where they were `😀b`. `Substr` refuses, as a `TypeError`, a start or an end
+# between the two halves of such a character, also where the length is zero or below.
+# `DatePart` refuses, as a `TypeError`, a part that is not all ASCII digits: it read a
+# signed number with white space around it, so the month of `2026--5-07` was -5. Text
+# with no character above U+FFFF counts and cuts as it did, and a part of digits answers
+# as it did. `Upper` and `Lower` do not change; they do not yet answer as the reference
+# does, and the three parity vectors that show it are declared not run, by name.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

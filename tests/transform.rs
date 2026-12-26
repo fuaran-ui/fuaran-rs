@@ -797,8 +797,8 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
         ));
         refusals.push((cast(ty, Cell::Str(s.into())), want));
     }
-    // datePart reads a slice as a cast to int reads a text.
-    for s in ["1_00-12-25", "\u{a0}202-12-25", "202\0-12-25"] {
+    // datePart reads digits alone, so no text a cast to int reads around them.
+    for s in [" 202-12-25", "1_00-12-25", "\u{a0}202-12-25", "202\0-12-25"] {
         let want = type_error(&format!("datePart: unparseable component in '{s}'"));
         refusals.push((part("year", s), want));
     }
@@ -1005,7 +1005,6 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
     .into_iter()
     .map(|(ty, cell, want)| (cast(ty, cell), want))
     .collect();
-    answers.push((part("year", " 202-12-25"), Cell::Int(202)));
     answers.push((part("month", "2026-12-25"), Cell::Int(12)));
     for (expr, want) in answers {
         let got = derive(&expr);
@@ -1014,6 +1013,40 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
             .is_ok_and(|t| same_bits(&t.columns[1].cells[0], &want))
         {
             wrong.push(format!("{expr:?}: {got:?}, want {want:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Each expression, derived over a one-row table, is the answer or the refusal beside
+/// it. Every wrong one is named.
+fn check(cases: Vec<(ColExpr, Result<Cell, EvalError>)>) {
+    let input = Table {
+        schema: schema(&[("k", ColumnType::Int)]),
+        columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
+    };
+    let mut wrong = Vec::new();
+    for (expr, want) in cases {
+        // Caught so that one run names every text that panics.
+        let got = std::panic::catch_unwind(|| {
+            eval_pipeline(
+                &[TransformStep::Derive {
+                    name: "o".into(),
+                    expr: expr.clone(),
+                }],
+                &input,
+            )
+            .map(|t| t.columns[1].cells[0].clone())
+        });
+        match got {
+            Ok(got) if got == want => {}
+            Ok(got) => wrong.push(format!("{expr:?}: {got:?}, want {want:?}")),
+            Err(_) => wrong.push(format!("{expr:?}: panicked, want {want:?}")),
         }
     }
     assert!(
@@ -1033,10 +1066,6 @@ fn date_text_is_read_as_the_reference_reads_it() {
     let apply = |func: ScalarFn, a: Cell, b: Cell| ColExpr::Apply {
         func,
         args: vec![lit(a), lit(b)],
-    };
-    let input = Table {
-        schema: schema(&[("k", ColumnType::Int)]),
-        columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
     };
     let type_error = |detail: String| Err(EvalError::TypeError { detail });
     let good = || text("2026-12-25");
@@ -1171,31 +1200,113 @@ fn date_text_is_read_as_the_reference_reads_it() {
         cases.push((apply(ScalarFn::DatePart, text(part), text(s)), want));
     }
 
-    let mut wrong = Vec::new();
-    for (expr, want) in cases {
-        // Caught so that one run names every text that panics.
-        let got = std::panic::catch_unwind(|| {
-            eval_pipeline(
-                &[TransformStep::Derive {
-                    name: "o".into(),
-                    expr: expr.clone(),
-                }],
-                &input,
-            )
-            .map(|t| t.columns[1].cells[0].clone())
-        });
-        match got {
-            Ok(got) if got == want => {}
-            Ok(got) => wrong.push(format!("{expr:?}: {got:?}, want {want:?}")),
-            Err(_) => wrong.push(format!("{expr:?}: panicked, want {want:?}")),
-        }
+    check(cases);
+}
+
+/// `Length` and `Substr` count UTF-16 units, `Substr` refuses a cut between the two
+/// halves of a character above U+FFFF, and `DatePart` reads a part that is all ASCII
+/// digits, as the reference does (Phase 3268).
+#[test]
+fn text_is_counted_and_cut_as_the_reference_does() {
+    let text = |s: &str| Cell::Str(s.into());
+    let apply = |func: ScalarFn, args: Vec<Cell>| ColExpr::Apply {
+        func,
+        args: args.into_iter().map(lit).collect(),
+    };
+    let type_error = |detail: String| Err(EvalError::TypeError { detail });
+
+    let mut cases: Vec<(ColExpr, Result<Cell, EvalError>)> = Vec::new();
+    for (s, want) in [
+        ("", 0),
+        ("abc", 3),
+        ("caf\u{e9}", 4),
+        ("\u{20ac}", 1),
+        ("\u{ffff}", 1),
+        ("a\u{1f600}b", 4),
+        ("\u{10000}\u{10ffff}", 4),
+    ] {
+        cases.push((apply(ScalarFn::Length, vec![text(s)]), Ok(Cell::Int(want))));
     }
-    assert!(
-        wrong.is_empty(),
-        "{} wrong:\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
+
+    let substr = |s: &str, start: i64, len: i64| {
+        apply(
+            ScalarFn::Substr,
+            vec![text(s), Cell::Int(start), Cell::Int(len)],
+        )
+    };
+    for (s, start, len, want) in [
+        // No character above U+FFFF: these answers do not move.
+        ("hello", 1, 3, "ell"),
+        ("hello", -2, 2, "he"),
+        ("hello", 3, 99, "lo"),
+        ("hello", 99, 1, ""),
+        ("hello", 2, 0, ""),
+        ("hello", 2, -1, ""),
+        ("", 0, 1, ""),
+        ("\u{e9}\u{20ac}\u{ffff}", 1, 2, "\u{20ac}\u{ffff}"),
+        // One above it is two units, taken whole.
+        ("a\u{1f600}b", 1, 2, "\u{1f600}"),
+        ("a\u{1f600}b", 3, 1, "b"),
+        ("\u{1f600}hello", 0, 3, "\u{1f600}h"),
+        ("a\u{1f600}b", 1, 0, ""),
+        ("a\u{1f600}b", 3, -1, ""),
+        ("a\u{1f600}", 1, 99, "\u{1f600}"),
+        ("\u{1f600}\u{1f601}", 2, 2, "\u{1f601}"),
+        ("\u{1f600}", 99, 1, ""),
+    ] {
+        cases.push((substr(s, start, len), Ok(text(want))));
+    }
+    for (s, start, len, at) in [
+        // The start, then the end, then the end from a start below zero.
+        ("a\u{1f600}b", 2, 2, 2),
+        ("a\u{1f600}b", 1, 1, 2),
+        ("a\u{1f600}b", -5, 2, 2),
+        // No length, a negative one, and one past the end.
+        ("a\u{1f600}b", 2, 0, 2),
+        ("a\u{1f600}b", 2, -1, 2),
+        ("a\u{1f600}b", 2, 99, 2),
+        // Both, where the start is named, and the end alone inside the second.
+        ("\u{1f600}\u{1f601}", 1, 2, 1),
+        ("\u{1f600}\u{1f601}", 0, 3, 3),
+    ] {
+        let want = type_error(format!(
+            "substr: a cut at position {at} splits a character above U+FFFF"
+        ));
+        cases.push((substr(s, start, len), want));
+    }
+
+    for (part, s) in [
+        // A signed part, and one with white space beside its digits.
+        ("year", "+026-12-25"),
+        ("year", "-026-12-25"),
+        ("month", "2026--5-07"),
+        ("month", "2026-+5-07"),
+        ("day", "2026-12-+5"),
+        ("year", " 026-12-25"),
+        ("month", "2026- 5-07"),
+        ("month", "2026-\t5-07"),
+        ("day", "2026-12-5 "),
+        ("month", "2026-0\u{665}-07"),
+        ("month", "\u{e9}2026-12-25"),
+    ] {
+        let want = type_error(format!("datePart: unparseable component in '{s}'"));
+        cases.push((apply(ScalarFn::DatePart, vec![text(part), text(s)]), want));
+    }
+    for (part, date, want) in [
+        ("year", text("2026-12-25"), 2026),
+        ("month", Cell::Date("2026-05-07".into()), 5),
+        ("day", Cell::Timestamp("2026-05-07T23:59:59Z".into()), 7),
+        ("year", text("0000-00-00"), 0),
+        // A part is not held to a range.
+        ("day", text("2026-02-31"), 31),
+        ("month", text("2026-99-01"), 99),
+    ] {
+        cases.push((
+            apply(ScalarFn::DatePart, vec![text(part), date]),
+            Ok(Cell::Int(want)),
+        ));
+    }
+    check(cases);
 }
 
 #[test]
