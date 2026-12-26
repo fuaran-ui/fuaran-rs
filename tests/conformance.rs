@@ -1958,7 +1958,6 @@ const NO_EFFECTIVE_N: &str = "this host's evaluator has no weighted aggregate: i
 const NO_KMEANS: &str =
     "this host's evaluator has no k-means step: its codec does not decode a kmeans pipeline";
 const NO_INT64: &str = "this host's table model holds no 64-bit integer column: its codec does not decode an int64 source";
-const NO_CASE: &str = "this host does not yet change case as the reference does (Phase 3269)";
 
 /// The dataframeParity vectors this host does not evaluate, each by name and
 /// with its reason (Phase 356's rule: never a silent skip). A name the family
@@ -1971,9 +1970,6 @@ const DATAFRAME_PARITY_NOT_RUN: &[(&str, &str)] = &[
     ("int64-derive-int-exact", NO_INT64),
     ("err-int64-beside-float", NO_INT64),
     ("effectiven-small-weights", NO_EFFECTIVE_N),
-    ("derive-upper-letters", NO_CASE),
-    ("derive-lower-letters", NO_CASE),
-    ("derive-lower-i-letters", NO_CASE),
 ];
 
 #[test]

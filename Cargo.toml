@@ -231,8 +231,19 @@ name = "fuaran-ui"
 # `DatePart` refuses, as a `TypeError`, a part that is not all ASCII digits: it read a
 # signed number with white space around it, so the month of `2026--5-07` was -5. Text
 # with no character above U+FFFF counts and cuts as it did, and a part of digits answers
-# as it did. `Upper` and `Lower` do not change; they do not yet answer as the reference
-# does, and the three parity vectors that show it are declared not run, by name.
+# as it did.
+#
+# Phase 3269 rides it, BREAKING in behaviour (no signature moves): `Upper` and `Lower`
+# map one character to one character by the reference's fixed table, the simple case
+# mapping of Unicode 16.0.0, and ask the standard library nothing, so no answer depends
+# on the toolchain. No letter becomes two: `Upper` of `straße` is `STRAßE`, where it was
+# `STRASSE`, and of the ligature `ﬁ` is `ﬁ`, where it was `FI`. None answers by its
+# neighbours: `Lower` of `ΟΔΟΣ` ends in `σ`, where it ended in `ς`. `Lower` of `İ`
+# (U+0130) is `i`, where it was `i` and a combining dot. A Greek letter with an iota
+# beneath it answers its one capital: `ᾳ` is `ᾼ`, where it was `ΑΙ`. A letter Unicode
+# paired after version 16, such as U+A7CF and U+16EBB, is unchanged. ASCII, and every
+# other letter, answers as it did. The table is a copy of the reference's released file
+# (`src/core/unicode/`), made from Unicode data; NOTICE carries its licence.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

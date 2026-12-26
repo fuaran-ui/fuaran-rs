@@ -11,6 +11,7 @@ use super::dataframe::{
     WindowFn, instant_fraction_digits,
 };
 use super::number::format_number;
+use super::text_case;
 use super::unit::{self, UnitOfMeasure};
 
 /// The exact decimal's text and arithmetic (Phase 2001), published beside the
@@ -1006,13 +1007,13 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
             }),
         }),
         ScalarFn::Lower => unary(&|c| match c {
-            Cell::Str(s) => Ok(Cell::Str(s.to_lowercase())),
+            Cell::Str(s) => Ok(Cell::Str(text_case::lower(s))),
             _ => Err(EvalError::TypeError {
                 detail: "lower of a non-string".to_string(),
             }),
         }),
         ScalarFn::Upper => unary(&|c| match c {
-            Cell::Str(s) => Ok(Cell::Str(s.to_uppercase())),
+            Cell::Str(s) => Ok(Cell::Str(text_case::upper(s))),
             _ => Err(EvalError::TypeError {
                 detail: "upper of a non-string".to_string(),
             }),

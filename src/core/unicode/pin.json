@@ -1,0 +1,6 @@
+{
+  "family": "case-mapping/v1",
+  "files": [
+    { "file": "case-mapping.json", "sha256": "1dc465368b67be29ee2fc0388d1376e065c06d3e96bd6a6002cbee053a1dca79" }
+  ]
+}

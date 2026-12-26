@@ -15,6 +15,8 @@
 //! - [`unit`] — the unit algebra (Phase 2207: the parse and canonical render a
 //!   schema entry's `unit` is read through), and since Phase 2208 the exact
 //!   conversion factor the evaluator's `convert` reads;
+//! - `text_case` — upper and lower case from the reference's own table
+//!   (`case_table`, generated from the copy in `unicode/`);
 //! - [`schema`] — the schema fingerprint, delta and compatibility verdict over
 //!   this host's schema entries, bridged to the spine's field operations.
 //!
@@ -34,10 +36,12 @@
 //! (`wire`, `render`, `ops`, …). `tests/core_boundary.rs` holds it, so the
 //! day these twins are lifted into a crate of their own, the lift is a copy.
 
+mod case_table;
 pub mod dataframe;
 pub mod function;
 pub mod grid_edit;
 pub mod schema;
+mod text_case;
 pub mod transform;
 pub mod unit;
 pub use fuaran_core::{decimal, number};
