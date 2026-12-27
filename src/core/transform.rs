@@ -319,11 +319,15 @@ mod instant_order_tests {
 #[cfg(test)]
 mod text_order_tests {
     use super::compare_text;
-    use crate::canonical::ordinal_cmp;
+    use std::cmp::Ordering;
+
+    fn by_units(a: &str, b: &str) -> Ordering {
+        a.encode_utf16().cmp(b.encode_utf16())
+    }
 
     /// Phase 3278: `compare_text` reads bytes and encodes nothing. For every two of these
     /// texts, alone and after openings of every length up to 40 bytes, it answers what the
-    /// canonical key order answers, which encodes both; and where neither holds a character
+    /// order of their encoded units answers; and where neither holds a character
     /// above U+FFFF, what the order of the bytes answers.
     #[test]
     fn compare_text_is_the_order_of_the_units() {
@@ -357,7 +361,7 @@ mod text_order_tests {
         let above = |s: &str| s.chars().any(|c| c > '\u{ffff}');
         for a in &texts {
             for b in &texts {
-                assert_eq!(compare_text(a, b), ordinal_cmp(a, b), "{a:?} and {b:?}");
+                assert_eq!(compare_text(a, b), by_units(a, b), "{a:?} and {b:?}");
                 if !above(a) && !above(b) {
                     assert_eq!(compare_text(a, b), a.cmp(b), "{a:?} and {b:?}");
                 }
@@ -367,7 +371,7 @@ mod text_order_tests {
             for x in characters {
                 for y in characters {
                     let (a, b) = (format!("{opening}{x}"), format!("{opening}{y}"));
-                    assert_eq!(compare_text(&a, &b), ordinal_cmp(&a, &b), "{a:?} and {b:?}");
+                    assert_eq!(compare_text(&a, &b), by_units(&a, &b), "{a:?} and {b:?}");
                 }
             }
         }
