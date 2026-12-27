@@ -9,9 +9,9 @@ use fuaran_rs::transform::{
     pipeline_params,
 };
 use fuaran_rs::wire::{
-    Agg, AggFn, BinOp, CaseArm, Cell, ColExpr, ColPair, ColumnType, DataColumn, DataSource,
-    JoinKind, ScalarFn, SchemaEntry, SortDir, SortKey, TransformStep, WindowFn, decode_node,
-    encode_node,
+    Agg, AggFn, BinOp, Binding, CaseArm, Cell, ColExpr, ColPair, ColumnType, DataColumn,
+    DataSource, JoinKind, NodeKind, Rounding, RoundingMode, RoundingScale, ScalarFn, SchemaEntry,
+    SortDir, SortKey, TransformSource, TransformStep, WindowFn, decode_node, encode_node,
 };
 
 fn schema(entries: &[(&str, ColumnType)]) -> Vec<SchemaEntry> {
@@ -1484,6 +1484,133 @@ fn text_is_ordered_as_the_reference_orders_it() {
         }
     }
     check(cases);
+}
+
+/// A node whose transform reads `source`, over no steps.
+fn transform_node(source: &str) -> String {
+    format!(
+        r#"{{"id":"m","kind":{{"$type":"Metric","label":"L","value":{{"$type":"Transform","pipeline":[],"source":{source}}}}}}}"#
+    )
+}
+
+/// The columns a source with no schema is given, in the order it is given them.
+fn inferred(source: &str) -> Vec<String> {
+    let node = decode_node(&transform_node(source)).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let NodeKind::Metric(metric) = &node.kind else {
+        panic!("{source}: not a metric");
+    };
+    let Binding::Transform {
+        source: TransformSource::Data(DataSource::Embedded { schema, columns }),
+        ..
+    } = &metric.value
+    else {
+        panic!("{source}: no embedded table");
+    };
+    let names: Vec<String> = schema.iter().map(|e| e.name.clone()).collect();
+    assert!(columns.iter().map(|c| &c.name).eq(&names), "{source}");
+    names
+}
+
+/// The object `{name: cell, ...}`, its members in the order of `names`.
+fn members(names: &[&str], cell: &str) -> String {
+    let each: Vec<String> = names.iter().map(|n| format!("\"{n}\":{cell}")).collect();
+    format!("{{{}}}", each.join(","))
+}
+
+fn backwards() -> Vec<&'static str> {
+    TEXTS_IN_ORDER.into_iter().rev().collect()
+}
+
+/// Phase 3285: with no schema, the columns are the names by UTF-16 unit.
+#[test]
+fn inferred_columns_stand_in_the_order_of_their_names_units() {
+    let source = format!(r#"{{"columns":{}}}"#, members(&backwards(), "[1]"));
+    assert_eq!(inferred(&source), TEXTS_IN_ORDER);
+}
+
+/// Phase 3285: and so are the columns of a source written as rows.
+#[test]
+fn columns_inferred_from_rows_stand_in_the_same_order() {
+    let source = format!("[{}]", members(&backwards(), "1"));
+    assert_eq!(inferred(&source), TEXTS_IN_ORDER);
+}
+
+/// Phase 3285: of two columns that cannot be inferred, the refusal names the first.
+#[test]
+fn the_first_column_that_cannot_be_inferred_is_the_one_named() {
+    for opening in ["", "ab"] {
+        for other in ["\u{e000}", "Ａ", "\u{ffff}"] {
+            let (emoji, other) = (format!("{opening}😀"), format!("{opening}{other}"));
+            let source = format!(r#"{{"columns":{}}}"#, members(&[&other, &emoji], "[null]"));
+            let refused = decode_node(&transform_node(&source)).unwrap_err();
+            let wanted = format!("malformed: {emoji}: cannot infer");
+            assert!(refused.message.starts_with(&wanted), "{refused:?}");
+        }
+    }
+}
+
+/// Phase 3285: names that hold no character above U+FFFF are inferred in the order of
+/// their characters, as they were.
+#[test]
+fn names_with_no_character_above_the_bmp_keep_their_order() {
+    let mut names = backwards();
+    names.retain(|n| n.chars().all(|c| c <= '\u{ffff}'));
+    let mut by_character = names.clone();
+    by_character.sort_unstable();
+    let source = format!(r#"{{"columns":{}}}"#, members(&names, "[1]"));
+    assert_eq!(inferred(&source), by_character);
+}
+
+/// Phase 3285: a reference to a name that is not bound lists the bound names by UTF-16
+/// unit, at each of the three places that refuse one.
+#[test]
+fn an_unbound_name_lists_the_bound_ones_in_the_order_of_their_units() {
+    let env: EvalEnv = TEXTS_IN_ORDER
+        .iter()
+        .map(|n| (n.to_string(), Cell::Int(1)))
+        .collect();
+    let table = Table {
+        schema: schema(&[("x", ColumnType::Float)]),
+        columns: vec![column("x", ColumnType::Float, vec![Cell::Float(1.5)])],
+    };
+    let unbound = [
+        ColExpr::Param { name: "zz".into() },
+        ColExpr::InParam {
+            subject: Box::new(col("x")),
+            name: "zz".into(),
+        },
+        ColExpr::Rounded {
+            expr: Box::new(col("x")),
+            rounding: Rounding {
+                mode: RoundingMode::HalfEven,
+                scale: RoundingScale::Param("zz".into()),
+            },
+        },
+    ];
+    let differ: Vec<String> = unbound
+        .into_iter()
+        .filter_map(|expr| {
+            let shown = format!("{expr:?}");
+            let step = TransformStep::Derive {
+                name: "y".into(),
+                expr,
+            };
+            let refused = eval_pipeline_in_env(&env, &[step], &table).unwrap_err();
+            let wanted = EvalError::UnboundParam {
+                name: "zz".into(),
+                bound: TEXTS_IN_ORDER.map(String::from).to_vec(),
+            };
+            (refused != wanted).then_some(shown)
+        })
+        .collect();
+    assert!(differ.is_empty(), "out of order at {differ:#?}");
+}
+
+/// Phase 3285: a `Print` action's refusal names its first member by UTF-16 unit.
+#[test]
+fn a_print_refusal_names_the_first_member_by_its_units() {
+    let doc = r#"{"id":"b","kind":{"$type":"Button","label":"L","onClick":{"$type":"Print","Ａ":1,"😀":1}}}"#;
+    assert_eq!(decode_node(doc).unwrap_err().path, "$.kind.onClick.😀");
 }
 
 #[test]

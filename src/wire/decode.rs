@@ -907,8 +907,8 @@ pub(super) fn infer_column_type(name: &str, values: &[JVal]) -> CResult<ColumnTy
 pub(super) fn decode_data_source(j: &JVal) -> CResult<DataSource> {
     let fields = c_obj(j)?;
     // Lenient-ingest (Core Phase 88): `schema` may be omitted on an EMBEDDED
-    // source (inferred per column, Ordinal key order); a `ref` source still
-    // requires it. The canonical encoder always emits the explicit schema.
+    // source (inferred per column, in the order of the names' UTF-16 units); a `ref`
+    // source still requires it. The canonical encoder always emits the explicit schema.
     let declared = match get(fields, "schema") {
         Some(s) => Some(decode_col_schema(s)?),
         None => None,
@@ -927,7 +927,7 @@ pub(super) fn decode_data_source(j: &JVal) -> CResult<DataSource> {
         Some(schema) => schema,
         None => {
             let mut names: Vec<&String> = cols_obj.iter().map(|(k, _)| k).collect();
-            names.sort();
+            names.sort_by(|a, b| crate::canonical::ordinal_cmp(a, b));
             let mut out = Vec::with_capacity(names.len());
             for name in names {
                 let col =
@@ -5212,7 +5212,7 @@ pub(super) fn decode_print(path: &str, fields: &Fields) -> DResult<Action> {
         .filter(|k| *k != "$type")
         .collect();
     if !extras.is_empty() {
-        extras.sort_unstable();
+        extras.sort_by(|a, b| crate::canonical::ordinal_cmp(a, b));
         return Err(wrong_type(
             &format!("{path}.{}", extras[0]),
             "no member beside $type — Print takes no payload",

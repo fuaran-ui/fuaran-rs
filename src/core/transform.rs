@@ -72,9 +72,16 @@ pub enum EvalError {
 }
 
 /// The evaluation environment — binds each `ColExpr::Param` name to a `Cell`. A
-/// `BTreeMap` so the `bound` list in an `UnboundParam` is deterministically
-/// sorted (matching the reference's `Object.keys(env).sort()`).
+/// `BTreeMap`, so a walk of it is deterministic. Its own order is by character: the
+/// `bound` list of an `UnboundParam` is put in the order of the names' UTF-16 units.
 pub type EvalEnv = BTreeMap<String, Cell>;
+
+/// The names `env` binds, in the order an `UnboundParam` lists them.
+fn bound_names(env: &EvalEnv) -> Vec<String> {
+    let mut names: Vec<String> = env.keys().cloned().collect();
+    names.sort_by(|a, b| compare_text(a, b));
+    names
+}
 
 /// Resolve a `Ref` data source to a concrete [`Table`]. The default
 /// ([`no_resolve`]) rejects every ref — embedded-only pipelines never call it.
@@ -755,7 +762,7 @@ fn resolve_scale(env: &EvalEnv, s: &RoundingScale) -> Result<i64, EvalError> {
             }),
             None => Err(EvalError::UnboundParam {
                 name: name.clone(),
-                bound: env.keys().cloned().collect(),
+                bound: bound_names(env),
             }),
         },
     }
@@ -1346,7 +1353,7 @@ fn eval_expr(
             .cloned()
             .ok_or_else(|| EvalError::UnboundParam {
                 name: name.clone(),
-                bound: env.keys().cloned().collect(),
+                bound: bound_names(env),
             }),
         ColExpr::Binary { op, left, right } => {
             let a = eval_expr(cols, row, left, env)?;
@@ -1428,7 +1435,7 @@ fn eval_expr(
         // scalar-`Param` strictness.
         ColExpr::InParam { name, .. } => Err(EvalError::UnboundParam {
             name: name.clone(),
-            bound: env.keys().cloned().collect(),
+            bound: bound_names(env),
         }),
         ColExpr::IsNull { expr } => {
             let v = eval_expr(cols, row, expr, env)?;

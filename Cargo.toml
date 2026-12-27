@@ -268,6 +268,18 @@ name = "fuaran-ui"
 # pivot's columns move with it, so a stored result over such text can differ from one
 # computed now. Equality, membership, grouping, joins and set steps answer as they did,
 # and so does every order of text that holds no character above U+FFFF.
+#
+# Phase 3285 rides it, BREAKING in behaviour and WIRE-VISIBLE (no signature moves): a
+# source with no `schema` has its columns in the order of their names' UTF-16 units, as
+# the reference does, where they were in the order of their characters. Names move only
+# as the texts above do: the column `😀` stands before `Ａ`, where it stood after,
+# whether the source is written as columns or as rows. The `schema` it is written back
+# with moves, and the columns of every table computed from it, so the canonical bytes
+# of a document that holds one change, and any digest made from them. Of two columns
+# that cannot be inferred, the refusal names the first in the new order. The bound names
+# an `UnboundParam` lists, and the first member a `Print` action is refused for, follow
+# the same order. Names that hold no character above U+FFFF keep their order, and a
+# source that states its `schema` answers as it did.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
