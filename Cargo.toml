@@ -244,6 +244,20 @@ name = "fuaran-ui"
 # paired after version 16, such as U+A7CF and U+16EBB, is unchanged. ASCII, and every
 # other letter, answers as it did. The table is a copy of the reference's released file
 # (`src/core/unicode/`), made from Unicode data; NOTICE carries its licence.
+#
+# Phase 3277 rides it, BREAKING in behaviour and WIRE-VISIBLE (no signature moves): a
+# float that lies exactly halfway between two shortest digit strings is written with the
+# even last digit, as the reference writes it, wherever this crate writes a canonical
+# number: the encoder, a cast to string, `Concat`, a cast to decimal, a pivot's column
+# names and a refusal's text. `1065093477613301.25` is `1065093477613301.2`, where it
+# was `1065093477613301.3`. Exactly 2^52 finite doubles move, one in 4,094, each of
+# magnitude below 2^51 and none an integer; the spine crate's CHANGELOG.md and D24 say
+# which. The text reads back to the same float. For those floats the canonical bytes of
+# a document change, and so does every digest, chain hash, teleport or identity made
+# from them: one stored by an earlier build does not match one computed now.
+# A cell that is neither text nor a timestamp, cast to `timestamp_ms`, `timestamp_us` or
+# `timestamp_ns`, is refused as `cannot cast to timestamp`, where the text named the
+# unit. The error is a `TypeError` as before.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

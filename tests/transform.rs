@@ -694,7 +694,7 @@ fn a_cast_answers_or_is_refused_as_the_reference_does() {
         (
             ColumnType::TimestampMs,
             Cell::Int(1),
-            type_error("cannot cast to timestamp_ms"),
+            type_error("cannot cast to timestamp"),
         ),
         (
             ColumnType::Decimal,
@@ -1562,6 +1562,75 @@ fn type_wire(t: ColumnType) -> &'static str {
         ColumnType::TimestampMs => "timestamp_ms",
         ColumnType::TimestampUs => "timestamp_us",
         ColumnType::TimestampNs => "timestamp_ns",
+    }
+}
+
+/// Phase 3277: a float exactly halfway between two shortest digit strings becomes
+/// text with the even last digit, in an expression and on the wire; and a cast to any
+/// timestamp unit is refused in the same words.
+#[test]
+fn a_float_on_a_tie_and_a_timestamp_refusal_read_as_the_reference_does() {
+    let input = Table {
+        schema: schema(&[("k", ColumnType::Int)]),
+        columns: vec![column("k", ColumnType::Int, vec![Cell::Int(1)])],
+    };
+    let derive = |expr: ColExpr| {
+        let step = TransformStep::Derive {
+            name: "o".into(),
+            expr,
+        };
+        eval_pipeline(&[step], &input).map(|t| t.columns[1].cells[0].clone())
+    };
+    let cast = |ty: ColumnType, cell: Cell| {
+        derive(ColExpr::Cast {
+            column_type: ty,
+            expr: Box::new(lit(cell)),
+        })
+    };
+
+    for (f, text) in [
+        (1_065_093_477_613_301.25, "1065093477613301.2"),
+        (-1_065_093_477_613_301.25, "-1065093477613301.2"),
+        (1_065_093_477_613_301.75, "1065093477613301.8"),
+        (3_297_602.240_722_656_25, "3297602.2407226562"),
+        // The lower string of 2^-24 reads back as another float, so it stays.
+        (1.0 / 16_777_216.0, "5.960464477539063E-08"),
+    ] {
+        assert_eq!(
+            cast(ColumnType::Str, Cell::Float(f)),
+            Ok(Cell::Str(text.into()))
+        );
+        let concat = derive(ColExpr::Apply {
+            func: ScalarFn::Concat,
+            args: vec![lit(Cell::Str("a".into())), lit(Cell::Float(f))],
+        });
+        assert_eq!(concat, Ok(Cell::Str(format!("a{text}"))));
+
+        let node = format!(
+            r#"{{"id":"m","kind":{{"$type":"Metric","label":"R","value":{{"$type":"Static","value":{text}}}}}}}"#
+        );
+        assert_eq!(encode_node(&decode_node(&node).unwrap()), node);
+    }
+    assert_eq!(
+        cast(ColumnType::Decimal, Cell::Float(1_065_093_477_613_301.25)),
+        Ok(Cell::Decimal("1065093477613301.2".into()))
+    );
+
+    for ty in [
+        ColumnType::Timestamp,
+        ColumnType::TimestampMs,
+        ColumnType::TimestampUs,
+        ColumnType::TimestampNs,
+    ] {
+        for cell in [
+            Cell::Int(1),
+            Cell::Float(1.5),
+            Cell::Bool(true),
+            Cell::Date("2026-12-27".into()),
+        ] {
+            let detail = "cannot cast to timestamp".to_string();
+            assert_eq!(cast(ty, cell), Err(EvalError::TypeError { detail }));
+        }
     }
 }
 

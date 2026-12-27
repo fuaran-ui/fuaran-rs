@@ -631,7 +631,7 @@ fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
                 ),
             }),
             _ => Err(EvalError::TypeError {
-                detail: format!("cannot cast to {}", ty.as_str()),
+                detail: "cannot cast to timestamp".to_string(),
             }),
         },
         // An int is exactly a decimal; a string is read by the decimal grammar; a
@@ -1056,21 +1056,14 @@ fn apply_scalar(func: ScalarFn, args: &[Cell]) -> Result<Cell, EvalError> {
             if is_null(date) {
                 return Ok(NULL);
             }
-            let date_str = match date {
-                Cell::Date(s) | Cell::Timestamp(s) | Cell::Str(s) => s,
-                _ => {
-                    return Err(EvalError::TypeError {
-                        detail: "datePart expects (string part, date/timestamp/string)".to_string(),
-                    });
-                }
-            };
-            let part_str = match part {
-                Cell::Str(s) => s,
-                _ => {
-                    return Err(EvalError::TypeError {
-                        detail: "datePart expects (string part, date/timestamp/string)".to_string(),
-                    });
-                }
+            let (
+                Cell::Str(part_str),
+                Cell::Date(date_str) | Cell::Timestamp(date_str) | Cell::Str(date_str),
+            ) = (part, date)
+            else {
+                return Err(EvalError::TypeError {
+                    detail: "datePart expects (string part, date/timestamp/string)".to_string(),
+                });
             };
             let slice = |lo: usize, len: usize| -> Result<Cell, EvalError> {
                 let units = utf16_units(date_str);
