@@ -1569,6 +1569,8 @@ fn type_wire(t: ColumnType) -> &'static str {
 /// text with the even last digit, in an expression and on the wire; and a cast to any
 /// timestamp unit is refused in the same words.
 #[test]
+// The exact value of a float is what makes it a tie, so it is written out.
+#[allow(clippy::excessive_precision)]
 fn a_float_on_a_tie_and_a_timestamp_refusal_read_as_the_reference_does() {
     let input = Table {
         schema: schema(&[("k", ColumnType::Int)]),
