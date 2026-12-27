@@ -1475,7 +1475,11 @@ fn text_is_ordered_as_the_reference_orders_it() {
                     }],
                 };
                 let out = eval_pipeline(&[step], &two).unwrap();
-                assert_eq!(out.columns[0].cells, [want.clone()], "{func:?} {a:?} {b:?}");
+                assert_eq!(
+                    out.columns[0].cells,
+                    std::slice::from_ref(want),
+                    "{func:?} {a:?} {b:?}"
+                );
             }
         }
     }
