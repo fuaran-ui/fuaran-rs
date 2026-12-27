@@ -258,6 +258,16 @@ name = "fuaran-ui"
 # A cell that is neither text nor a timestamp, cast to `timestamp_ms`, `timestamp_us` or
 # `timestamp_ns`, is refused as `cannot cast to timestamp`, where the text named the
 # unit. The error is a `TypeError` as before.
+#
+# Phase 3278 rides it, BREAKING in behaviour (no signature moves): the evaluator orders
+# text by UTF-16 unit, as the reference does, where it ordered by character. Two texts
+# move only where, at the first character they differ in, one holds a character above
+# U+FFFF and the other U+E000 to U+FFFF: the first now stands below the second, so `😀`
+# (U+1F600) sorts before `Ａ` (U+FF21). A sort, the order inside a window, `Lt`, `Le`,
+# `Gt` and `Ge` over text, `Min` and `Max`, `Least` and `Greatest`, and the order of a
+# pivot's columns move with it, so a stored result over such text can differ from one
+# computed now. Equality, membership, grouping, joins and set steps answer as they did,
+# and so does every order of text that holds no character above U+FFFF.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

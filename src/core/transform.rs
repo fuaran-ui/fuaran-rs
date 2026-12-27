@@ -215,6 +215,24 @@ fn compare_float(a: f64, b: f64) -> Ordering {
     }
 }
 
+/// The order of text: by UTF-16 unit, as the reference orders it. A character above
+/// U+FFFF opens with a unit of U+D800 to U+DBFF, so it stands below U+E000 to U+FFFF.
+/// Everywhere else the order of the units is the order of the UTF-8 bytes, so the first
+/// two bytes that differ decide, and nothing is encoded: `0xF0` and up open a character
+/// above U+FFFF, `0xEE` and `0xEF` one of U+E000 to U+FFFF. An opening the two share is
+/// passed over sixteen bytes at a time.
+pub(super) fn compare_text(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    while a.len() >= 16 && b.len() >= 16 && a[..16] == b[..16] {
+        (a, b) = (&a[16..], &b[16..]);
+    }
+    match a.iter().zip(b).find(|(x, y)| x != y) {
+        None => a.len().cmp(&b.len()),
+        Some((x, y)) if *x.min(y) >= 0xEE && (*x >= 0xF0) != (*y >= 0xF0) => y.cmp(x),
+        Some((x, y)) => x.cmp(y),
+    }
+}
+
 /// Total comparison of two present cells; `None` ⇒ incomparable families. A
 /// decimal compares EXACTLY against a decimal or an int; against a float it is
 /// incomparable — nothing converts between the two unless a `Cast` says which way.
@@ -227,9 +245,10 @@ fn compare_cells(a: &Cell, b: &Cell) -> Option<Ordering> {
             decimal::compare(&decimal_text(a)?, &decimal_text(b)?)
         }
         (Cell::Bool(x), Cell::Bool(y)) => Some(x.cmp(y)),
-        (Cell::Str(x), Cell::Str(y)) => Some(x.cmp(y)),
-        (Cell::Date(x), Cell::Date(y)) => Some(x.cmp(y)),
-        (Cell::Timestamp(x), Cell::Timestamp(y)) => Some(instant_key(x).cmp(&instant_key(y))),
+        (Cell::Str(x), Cell::Str(y)) | (Cell::Date(x), Cell::Date(y)) => Some(compare_text(x, y)),
+        (Cell::Timestamp(x), Cell::Timestamp(y)) => {
+            Some(compare_text(&instant_key(x), &instant_key(y)))
+        }
         _ => None,
     }
 }
@@ -293,6 +312,64 @@ mod instant_order_tests {
         ];
         for (a, b, want) in cases {
             assert_eq!(compare_cells(&ts(a), &ts(b)), Some(want), "{a} vs {b}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod text_order_tests {
+    use super::compare_text;
+    use crate::canonical::ordinal_cmp;
+
+    /// Phase 3278: `compare_text` reads bytes and encodes nothing. For every two of these
+    /// texts, alone and after openings of every length up to 40 bytes, it answers what the
+    /// canonical key order answers, which encodes both; and where neither holds a character
+    /// above U+FFFF, what the order of the bytes answers.
+    #[test]
+    fn compare_text_is_the_order_of_the_units() {
+        let characters = [
+            "",
+            "\0",
+            "a",
+            "b",
+            "\u{7f}",
+            "\u{80}",
+            "é",
+            "\u{7ff}",
+            "\u{800}",
+            "\u{d7ff}",
+            "\u{e000}",
+            "\u{efff}",
+            "\u{f000}",
+            "Ａ",
+            "\u{ffff}",
+            "\u{10000}",
+            "😀",
+            "😁",
+            "\u{fffff}",
+            "\u{100000}",
+            "\u{10ffff}",
+        ];
+        let texts: Vec<String> = characters
+            .iter()
+            .flat_map(|x| characters.iter().map(move |y| format!("{x}{y}")))
+            .collect();
+        let above = |s: &str| s.chars().any(|c| c > '\u{ffff}');
+        for a in &texts {
+            for b in &texts {
+                assert_eq!(compare_text(a, b), ordinal_cmp(a, b), "{a:?} and {b:?}");
+                if !above(a) && !above(b) {
+                    assert_eq!(compare_text(a, b), a.cmp(b), "{a:?} and {b:?}");
+                }
+            }
+        }
+        for opening in (0..=40).map(|n| "a".repeat(n)) {
+            for x in characters {
+                for y in characters {
+                    let (a, b) = (format!("{opening}{x}"), format!("{opening}{y}"));
+                    assert_eq!(compare_text(&a, &b), ordinal_cmp(&a, &b), "{a:?} and {b:?}");
+                }
+            }
         }
     }
 }
@@ -3263,7 +3340,7 @@ fn eval_pivot(
             on_values.push(c.clone());
         }
     }
-    on_values.sort_by_key(cell_string);
+    on_values.sort_by(|a, b| compare_text(&cell_string(a), &cell_string(b)));
     let outs: Vec<(String, String)> = index
         .iter()
         .map(|n| (n.clone(), format!("the index column '{n}'")))

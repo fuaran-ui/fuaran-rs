@@ -10,7 +10,8 @@ use fuaran_rs::transform::{
 };
 use fuaran_rs::wire::{
     Agg, AggFn, BinOp, CaseArm, Cell, ColExpr, ColPair, ColumnType, DataColumn, DataSource,
-    JoinKind, ScalarFn, SchemaEntry, SortDir, SortKey, TransformStep, decode_node, encode_node,
+    JoinKind, ScalarFn, SchemaEntry, SortDir, SortKey, TransformStep, WindowFn, decode_node,
+    encode_node,
 };
 
 fn schema(entries: &[(&str, ColumnType)]) -> Vec<SchemaEntry> {
@@ -1333,6 +1334,152 @@ fn sort_is_stable_and_puts_nulls_last() {
         col_named(&out, "region").cells.last(),
         Some(&Cell::Str("EU".into()))
     );
+}
+
+/// Texts in the reference's order, by UTF-16 unit: a character above U+FFFF stands below
+/// U+E000 to U+FFFF, alone and after a shared opening. The texts that hold none above it
+/// stand in the order of their bytes.
+const TEXTS_IN_ORDER: [&str; 22] = [
+    "",
+    "A",
+    "a",
+    "ab",
+    "aé",
+    "a\u{d7ff}",
+    "a😀",
+    "a\u{e000}",
+    "aＡ",
+    "a\u{ffff}",
+    "b",
+    "é",
+    "\u{d7ff}",
+    "\u{10000}",
+    "😀",
+    "😀a",
+    "😁",
+    "\u{10ffff}",
+    "\u{e000}",
+    "Ａ",
+    "Ａa",
+    "\u{ffff}",
+];
+
+/// Phase 3278: every step that orders text orders it by UTF-16 unit, as the reference does.
+#[test]
+fn text_is_ordered_as_the_reference_orders_it() {
+    let texts: Vec<Cell> = TEXTS_IN_ORDER.map(|s| Cell::Str(s.into())).to_vec();
+    let backwards: Vec<Cell> = texts.iter().rev().cloned().collect();
+    let places: Vec<Cell> = (1..=texts.len() as i64).rev().map(Cell::Int).collect();
+    // `x` is the texts from the last to the first, `k` one key, `n` the place of each.
+    let table = Table {
+        schema: schema(&[
+            ("x", ColumnType::Str),
+            ("k", ColumnType::Str),
+            ("n", ColumnType::Int),
+        ]),
+        columns: vec![
+            column("x", ColumnType::Str, backwards.clone()),
+            column(
+                "k",
+                ColumnType::Str,
+                vec![Cell::Str("k".into()); texts.len()],
+            ),
+            column("n", ColumnType::Int, places.clone()),
+        ],
+    };
+    let key = |name: &str, dir| SortKey {
+        col: name.into(),
+        dir,
+    };
+    let answer = |step: TransformStep| eval_pipeline(&[step], &table).unwrap();
+
+    let sorted = |by: Vec<SortKey>| {
+        col_named(&answer(TransformStep::Sort { by }), "x")
+            .cells
+            .clone()
+    };
+    assert_eq!(sorted(vec![key("x", SortDir::Asc)]), texts);
+    assert_eq!(sorted(vec![key("x", SortDir::Desc)]), backwards);
+    assert_eq!(
+        sorted(vec![key("k", SortDir::Asc), key("x", SortDir::Asc)]),
+        texts
+    );
+
+    let window = |func| {
+        let step = TransformStep::Window {
+            partition_by: vec!["k".into()],
+            order_by: vec![key("x", SortDir::Asc)],
+            func,
+            of: "x".into(),
+            alias: "o".into(),
+        };
+        col_named(&answer(step), "o").cells.clone()
+    };
+    assert_eq!(window(WindowFn::Rank), places);
+    assert_eq!(window(WindowFn::RowNumber), places);
+    assert_eq!(
+        window(WindowFn::Lag),
+        [&backwards[1..], &[Cell::Null]].concat()
+    );
+    assert_eq!(
+        window(WindowFn::Lead),
+        [&[Cell::Null], &backwards[..texts.len() - 1]].concat()
+    );
+
+    let pivoted = answer(TransformStep::Pivot {
+        index: vec!["k".into()],
+        on: "x".into(),
+        values: "n".into(),
+        agg: AggFn::Min,
+    });
+    let names: Vec<&str> = pivoted.schema[1..]
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(names, TEXTS_IN_ORDER);
+
+    let mut cases = Vec::new();
+    for (i, a) in texts.iter().enumerate() {
+        for (j, b) in texts.iter().enumerate() {
+            for (op, want) in [
+                (BinOp::Eq, i == j),
+                (BinOp::Ne, i != j),
+                (BinOp::Lt, i < j),
+                (BinOp::Le, i <= j),
+                (BinOp::Gt, i > j),
+                (BinOp::Ge, i >= j),
+            ] {
+                let compared = ColExpr::Binary {
+                    op,
+                    left: Box::new(lit(a.clone())),
+                    right: Box::new(lit(b.clone())),
+                };
+                cases.push((compared, Ok(Cell::Bool(want))));
+            }
+            let (low, high) = (&texts[i.min(j)], &texts[i.max(j)]);
+            for (func, want) in [(ScalarFn::Least, low), (ScalarFn::Greatest, high)] {
+                let args = vec![lit(a.clone()), lit(b.clone())];
+                cases.push((ColExpr::Apply { func, args }, Ok(want.clone())));
+            }
+            let two = Table {
+                schema: schema(&[("x", ColumnType::Str)]),
+                columns: vec![column("x", ColumnType::Str, vec![a.clone(), b.clone()])],
+            };
+            for (func, want) in [(AggFn::Min, low), (AggFn::Max, high)] {
+                let step = TransformStep::GroupBy {
+                    keys: vec![],
+                    aggs: vec![Agg {
+                        name: "o".into(),
+                        func,
+                        of: "x".into(),
+                    }],
+                };
+                let out = eval_pipeline(&[step], &two).unwrap();
+                assert_eq!(out.columns[0].cells, [want.clone()], "{func:?} {a:?} {b:?}");
+            }
+        }
+    }
+    check(cases);
 }
 
 #[test]

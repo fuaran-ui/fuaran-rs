@@ -10,7 +10,7 @@
 use super::dataframe::{
     Cell, ColumnType, DataColumn, SchemaEntry, TransformStep, instant_fraction_digits,
 };
-use super::transform::{Table, cell_token, eval_error_string, eval_pipeline};
+use super::transform::{Table, cell_token, compare_text, eval_error_string, eval_pipeline};
 
 /// A columnar edit op over a [`Table`].
 #[derive(Debug, Clone, PartialEq)]
@@ -348,7 +348,7 @@ fn keys_of(t: &Table, field: &str) -> Vec<Option<String>> {
 }
 
 fn row_set(scheme: String, mut rows: Vec<(String, RowChange)>) -> TableDelta {
-    rows.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    rows.sort_by(|a, b| compare_text(&a.0, &b.0));
     TableDelta::RowSet { scheme, rows }
 }
 
