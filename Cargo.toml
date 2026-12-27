@@ -280,6 +280,17 @@ name = "fuaran-ui"
 # an `UnboundParam` lists, and the first member a `Print` action is refused for, follow
 # the same order. Names that hold no character above U+FFFF keep their order, and a
 # source that states its `schema` answers as it did.
+#
+# Phase 3279 rides it, BREAKING in behaviour (no signature moves): a rendered `DataGrid`
+# sorts a text column as this crate's evaluator does, by the text in the fixed table's
+# lower case and in the order of its UTF-16 units, where it asked the standard library's
+# lower case and compared characters. So a pipeline that derives `lower` and sorts by it
+# gives the rows the grid shows. Rows move only over text that holds a letter the two
+# lower otherwise, or two texts that first differ where one holds a character above
+# U+FFFF and the other U+E000 to U+FFFF: `İa` now stands before `ib`, `ΟΔΟΣ` sorts after
+# `οδος` and no longer equal to it, U+A7CE and U+A7CF each stand by themselves, and `😀`
+# stands before `Ａ` (U+FF21). ASCII and Latin text sorts as it did, `İ` aside; numbers,
+# booleans, empty cells, ties and both directions answer as they did.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

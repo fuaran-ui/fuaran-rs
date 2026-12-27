@@ -228,7 +228,7 @@ fn compare_float(a: f64, b: f64) -> Ordering {
 /// two bytes that differ decide, and nothing is encoded: `0xF0` and up open a character
 /// above U+FFFF, `0xEE` and `0xEF` one of U+E000 to U+FFFF. An opening the two share is
 /// passed over sixteen bytes at a time.
-pub(super) fn compare_text(a: &str, b: &str) -> Ordering {
+pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     while a.len() >= 16 && b.len() >= 16 && a[..16] == b[..16] {
         (a, b) = (&a[16..], &b[16..]);

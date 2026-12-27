@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::canonical::JVal;
+use crate::core::{text_case, transform::compare_text};
 use crate::ops::children::{Reach, children, map_children};
 use crate::wire::{
     Action, Binding, BoxLayout, BoxSpec, CellFormat, CellKindErased, ChartSpec, ColumnErased,
@@ -4545,8 +4546,9 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
 /// trusted — anything malformed reads as "no sort" so the authored order
 /// stands (never an arbitrary one). Empty / missing cells sort LAST in both
 /// directions (unmeasured is not zero); ties keep their authored relative
-/// order (the sort is stable); string comparison is ordinal over the
-/// lower-cased forms — the reference host's `sortRowsByDescriptor` rules.
+/// order (the sort is stable); text sorts by its lower-cased value, in the
+/// evaluator's own lower case and order of text, so a pipeline that derives
+/// `lower` and sorts by it gives the same rows (Phase 3279).
 fn grid_sorted_rows(ctx: &Ctx<'_>, spec: &GridSpec, rows: &[JVal]) -> Option<Vec<JVal>> {
     let sort_key = spec.sort_state_key.as_ref()?;
     let (column, ascending) = grid_sort_descriptor(ctx.sources.state.get(sort_key)?)?;
@@ -4601,36 +4603,59 @@ fn grid_sort_rows(
     Some(grid_sort_rows_by(field, ascending, rows))
 }
 
+/// What a row sorts by, read once per sort. The case order is the order of the
+/// kinds: numbers, booleans, text, and last an empty cell (null, missing or
+/// structured).
+enum GridSortKey {
+    Num(f64),
+    Bool(bool),
+    /// The text in the evaluator's own lower case.
+    Text(String),
+    Empty,
+}
+
+impl GridSortKey {
+    fn of(cell: Option<&JVal>) -> Self {
+        match cell {
+            Some(JVal::Num(n)) => Self::Num(*n),
+            Some(JVal::Bool(b)) => Self::Bool(*b),
+            Some(JVal::Str(s)) => Self::Text(text_case::lower(s)),
+            _ => Self::Empty,
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Num(_) => 0,
+            Self::Bool(_) => 1,
+            Self::Text(_) => 2,
+            Self::Empty => 3,
+        }
+    }
+}
+
 /// Sort rows STABLY by one row field — the sort the grid-window vectors drive
 /// directly.
 fn grid_sort_rows_by(field: &str, ascending: bool, rows: &[JVal]) -> Vec<JVal> {
-    let cell = |row: &JVal| -> Option<JVal> { row.field(field).cloned() };
-    let rank = |v: &Option<JVal>| -> u8 {
-        match v {
-            Some(JVal::Num(_)) => 0,
-            Some(JVal::Bool(_)) => 1,
-            Some(JVal::Str(_)) => 2,
-            _ => 3, // null / missing / structured — sorts last in both directions
-        }
-    };
-    let mut out: Vec<JVal> = rows.to_vec();
-    out.sort_by(|a, b| {
-        use std::cmp::Ordering;
-        let (ka, kb) = (cell(a), cell(b));
-        let (ra, rb) = (rank(&ka), rank(&kb));
-        // Empty cells last in BOTH directions — outside the direction flip.
-        if ra == 3 || rb == 3 {
-            return ra.cmp(&rb);
-        }
-        let ord = match (&ka, &kb) {
-            (Some(JVal::Num(x)), Some(JVal::Num(y))) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-            (Some(JVal::Bool(x)), Some(JVal::Bool(y))) => x.cmp(y),
-            (Some(JVal::Str(x)), Some(JVal::Str(y))) => x.to_lowercase().cmp(&y.to_lowercase()),
-            _ => ra.cmp(&rb),
+    use std::cmp::Ordering;
+    let mut keyed: Vec<(GridSortKey, &JVal)> = rows
+        .iter()
+        .map(|row| (GridSortKey::of(row.field(field)), row))
+        .collect();
+    keyed.sort_by(|(a, _), (b, _)| {
+        let ord = match (a, b) {
+            // Empty cells last in BOTH directions — outside the direction flip.
+            (GridSortKey::Empty, _) | (_, GridSortKey::Empty) => return a.rank().cmp(&b.rank()),
+            (GridSortKey::Num(x), GridSortKey::Num(y)) => {
+                x.partial_cmp(y).unwrap_or(Ordering::Equal)
+            }
+            (GridSortKey::Bool(x), GridSortKey::Bool(y)) => x.cmp(y),
+            (GridSortKey::Text(x), GridSortKey::Text(y)) => compare_text(x, y),
+            _ => a.rank().cmp(&b.rank()),
         };
         if ascending { ord } else { ord.reverse() }
     });
-    out
+    keyed.into_iter().map(|(_, row)| row.clone()).collect()
 }
 
 // ─── The row window (Phase 1892 contract; this host's adoption, Phase 1912) ─
@@ -5665,6 +5690,118 @@ mod grid_window_tests {
             "{html}"
         );
         assert_eq!(html.matches("aria-rowindex=").count(), 5, "{html}");
+    }
+
+    /// The rows' order as rendered: each row's second cell is `@<its authored index>@`.
+    fn rendered_order(json: &str) -> Vec<usize> {
+        let html = render_to_html(
+            &decode_node(json).expect("decodes"),
+            &BindingSources::default(),
+        );
+        html.split(">@")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("@<")?.0.parse().ok())
+            .collect()
+    }
+
+    /// `texts` as a grid's rows: `grid` members on the grid, `pipeline` over its source.
+    fn text_grid(texts: &[String], grid: &str, pipeline: &str) -> String {
+        let list = |each: &dyn Fn(usize) -> String| {
+            (0..texts.len()).map(each).collect::<Vec<_>>().join(",")
+        };
+        let valid = list(&|_| "true".into());
+        let ids = list(&|i| format!(r#""@{i}@""#));
+        let values = list(&|i| format!(r#""{}""#, texts[i]));
+        format!(
+            r#"{{"id":"g","kind":{{"$type":"DataGrid","columns":[{{"field":"t","kind":{{"$type":"Text"}},"label":"T"}},{{"field":"i","kind":{{"$type":"Text"}},"label":"I"}}]{grid},"rowKeyField":"i","source":{{"$type":"Transform","pipeline":{pipeline},"source":{{"columns":{{"i":{{"validity":[{valid}],"values":[{ids}]}},"t":{{"validity":[{valid}],"values":[{values}]}}}},"schema":[{{"name":"i","type":"string"}},{{"name":"t","type":"string"}}]}}}}}}}}"#
+        )
+    }
+
+    /// Lists of two to eight texts drawn from `pool`, the same on every run.
+    fn drawn_texts(pool: &[char], lists: usize) -> Vec<Vec<String>> {
+        let mut state: u32 = 3279;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % n
+        };
+        (0..lists)
+            .map(|_| {
+                (0..2 + next(7))
+                    .map(|_| (0..next(5)).map(|_| pool[next(pool.len())]).collect())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn grid_order(texts: &[String], dir: &str) -> Vec<usize> {
+        let sort = format!(
+            r#","defaultSort":{{"column":0,"direction":"{dir}"}},"sortStateKey":"k","windowSize":100,"windowStateKey":"w""#
+        );
+        rendered_order(&text_grid(texts, &sort, "[]"))
+    }
+
+    /// Phase 3279: a text column in the grid's order is the column in the order the
+    /// evaluator gives it, sorted by its lower-cased value.
+    #[test]
+    fn a_grid_sorts_text_as_the_evaluator_does() {
+        let pair = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+        let mut lists = vec![
+            pair("\u{130}a", "ib"),
+            pair("ΟΔΟΣ", "οδος"),
+            pair("\u{a7cb}a", "\u{265}a"),
+            pair("\u{a7cf}a", "\u{a7ce}b"),
+            pair("\u{ff21}", "\u{1f600}"),
+        ];
+        // Letters a runtime's own table may move otherwise, among their neighbours.
+        let rare: Vec<char> = "\u{130}iIıΣςσ\u{a7cb}\u{265}\u{a7ce}\u{a7cf}\u{a7d2}\u{a7d4}\u{a7da}\u{a7dc}\u{19b}\u{1c89}\u{1c8a}\u{10d50}\u{10d70}\u{1e9e}ß"
+            .chars()
+            .collect();
+        // Either side of the surrogates: UTF-16 orders these otherwise than code points do.
+        let wide: Vec<char> =
+            "\u{d7ff}\u{e000}\u{ff21}\u{fffd}\u{10400}\u{10428}\u{1f600}\u{10ffff}aB"
+                .chars()
+                .collect();
+        lists.extend(drawn_texts(&rare, 200));
+        lists.extend(drawn_texts(&wide, 200));
+        let mut differ = Vec::new();
+        for texts in &lists {
+            for dir in ["asc", "desc"] {
+                let pipeline = format!(
+                    r#"[{{"$type":"derive","expr":{{"$type":"apply","args":[{{"$type":"col","name":"t"}}],"fn":"lower"}},"name":"s"}},{{"$type":"sort","by":[{{"column":"s","dir":"{dir}"}}]}}]"#
+                );
+                let evaluated = rendered_order(&text_grid(texts, "", &pipeline));
+                assert_eq!(evaluated.len(), texts.len(), "every row is rendered");
+                if grid_order(texts, dir) != evaluated {
+                    differ.push((texts, dir));
+                }
+            }
+        }
+        assert!(
+            differ.is_empty(),
+            "{} orders differ: {:?}",
+            differ.len(),
+            &differ[..differ.len().min(12)]
+        );
+    }
+
+    /// ASCII and Latin text stands where this runtime's own lower case put it.
+    #[test]
+    fn a_grid_sorts_ascii_and_latin_text_as_it_did() {
+        let ascii: Vec<char> = "abcXYZ019 _-~".chars().collect();
+        let latin: Vec<char> = "aZÀàÉéßÿŸĀāŁłŽžſ".chars().collect();
+        for texts in drawn_texts(&ascii, 100)
+            .iter()
+            .chain(&drawn_texts(&latin, 100))
+        {
+            for dir in ["asc", "desc"] {
+                let mut before: Vec<usize> = (0..texts.len()).collect();
+                before.sort_by(|a, b| {
+                    let ord = texts[*a].to_lowercase().cmp(&texts[*b].to_lowercase());
+                    if dir == "asc" { ord } else { ord.reverse() }
+                });
+                assert_eq!(grid_order(texts, dir), before, "{texts:?} {dir}");
+            }
+        }
     }
 
     /// Phase 2755 — the curve floor: the drawing and one table row per knot,

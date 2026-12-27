@@ -41,7 +41,7 @@ pub mod dataframe;
 pub mod function;
 pub mod grid_edit;
 pub mod schema;
-mod text_case;
+pub(crate) mod text_case;
 pub mod transform;
 pub mod unit;
 pub use fuaran_core::{decimal, number};
