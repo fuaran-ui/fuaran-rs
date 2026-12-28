@@ -2200,6 +2200,7 @@ fn decode_binding_at(
             // `reject/reject-state-default-without-key` (the optionality, the
             // right way round), `kept-member/`'s `unreadable-default-*`;
             // `tests/state_seeding.rs` holds the seeding half.
+            kept_log::state_binding(fields);
             let parsed = read_default(
                 path,
                 fields,
@@ -5610,12 +5611,10 @@ fn decode_document<T>(
     }
 }
 
-/// A canonical `Node` document, parsed, with the `Binding` objects in it whose
-/// scalar `defaultValue` the slot cannot read (§5 rule 2, Phase 2945). The
-/// seeding pass walks these bytes and seeds nothing from such a default: it is
-/// carried, so the bytes still hold it, but it is no declaration. `None` when the
-/// document does not decode.
-pub(crate) fn unreadable_defaults(json: &str) -> Option<(JVal, UnreadableDefaults)> {
+/// A canonical `Node` document, parsed, with what its decode read of the bindings
+/// in it. The seeding pass walks these bytes. `None` when the document does not
+/// decode.
+pub(crate) fn read_bindings(json: &str) -> Option<(JVal, ReadBindings)> {
     let ast = parse(json).ok()?;
     // Held across the decode AND the read of the log, which the decode fills.
     let _scope = kept_log::KeptScope::enter();
@@ -5623,17 +5622,31 @@ pub(crate) fn unreadable_defaults(json: &str) -> Option<(JVal, UnreadableDefault
     decode_node_ast("$", &ast).ok()?;
     // An object is identified by its member buffer, which moving the parsed
     // document does not move.
-    let set = UnreadableDefaults(kept_log::unreadable_defaults());
-    Some((ast, set))
+    let read = kept_log::read_bindings();
+    Some((ast, read))
 }
 
-/// The binding objects [`unreadable_defaults`] found, in the document it returned.
-pub(crate) struct UnreadableDefaults(std::collections::HashSet<usize>);
+/// What the decode of [`read_bindings`] read, over the document it returned.
+pub(crate) struct ReadBindings {
+    /// The objects read as a `Binding.State`.
+    states: std::collections::HashSet<usize>,
+    /// The binding objects whose scalar `defaultValue` the slot cannot read.
+    unreadable: std::collections::HashSet<usize>,
+}
 
-impl UnreadableDefaults {
-    /// Whether the object `fields` is a binding whose default its slot cannot read.
-    pub(crate) fn contains(&self, fields: &Fields) -> bool {
-        kept_log::contains(&self.0, fields)
+impl ReadBindings {
+    /// Whether the object `fields` was read as a `Binding.State`. One spelled the
+    /// same inside a literal value, or under a member the wire does not declare,
+    /// was not: there it is data (Phase 3290).
+    pub(crate) fn is_state(&self, fields: &Fields) -> bool {
+        self.states.contains(&kept_log::id(fields))
+    }
+
+    /// Whether the object `fields` is a binding whose default its slot cannot read
+    /// (§5 rule 2, Phase 2945). The default is carried, so the bytes still hold it,
+    /// but it is no declaration.
+    pub(crate) fn is_unreadable(&self, fields: &Fields) -> bool {
+        self.unreadable.contains(&kept_log::id(fields))
     }
 }
 
@@ -5685,6 +5698,8 @@ mod kept_log {
         read: HashMap<(usize, usize), Step>,
         /// Binding objects whose scalar default the slot could not read.
         unreadable: HashSet<usize>,
+        /// Objects read as a `Binding.State`.
+        states: HashSet<usize>,
     }
 
     /// The step a read member takes in the place of what lies inside it.
@@ -5708,6 +5723,7 @@ mod kept_log {
             self.owners.clear();
             self.read.clear();
             self.unreadable.clear();
+            self.states.clear();
         }
     }
 
@@ -5715,7 +5731,7 @@ mod kept_log {
         static LOG: RefCell<Log> = RefCell::new(Log::default());
     }
 
-    fn id(fields: &Fields) -> usize {
+    pub(super) fn id(fields: &Fields) -> usize {
         fields.as_ptr() as usize
     }
 
@@ -5795,14 +5811,25 @@ mod kept_log {
         });
     }
 
-    /// The binding objects marked by [`unreadable`] so far in this scope.
-    pub(super) fn unreadable_defaults() -> HashSet<usize> {
-        LOG.with(|l| l.borrow().unreadable.clone())
+    /// Mark the object `fields` as read as a `Binding.State` (Phase 3290).
+    pub(super) fn state_binding(fields: &Fields) {
+        LOG.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.depth > 0 {
+                l.states.insert(id(fields));
+            }
+        });
     }
 
-    /// Whether `fields` is one of `set`'s objects.
-    pub(super) fn contains(set: &HashSet<usize>, fields: &Fields) -> bool {
-        set.contains(&id(fields))
+    /// The binding objects marked so far in this scope.
+    pub(super) fn read_bindings() -> super::ReadBindings {
+        LOG.with(|l| {
+            let l = l.borrow();
+            super::ReadBindings {
+                states: l.states.clone(),
+                unreadable: l.unreadable.clone(),
+            }
+        })
     }
 
     /// Mark member `i` of `fields`, already read, as a stripped wrapper's: what

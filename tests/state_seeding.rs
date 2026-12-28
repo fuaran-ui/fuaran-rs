@@ -864,3 +864,138 @@ fn a_static_envelope_default_seeds_the_value_it_wraps() {
         }
     }
 }
+
+// Phase 3290 — only a binding declares a slot. An object spelled as a State where
+// the schema types the value as plain JSON, or in a member the schema does not
+// declare, is data (WIRE_FORMAT §24.4). "@S@" marks where the declaration stands.
+const DECLARATION: &str = r#"{"$type":"State","key":"s","defaultValue":"SEEDED"}"#;
+
+const LITERAL_POSITIONS: &[(&str, &str)] = &[
+    (
+        "Custom.props value",
+        r##"{"id":"c","kind":{"$type":"Custom","componentId":"c","moduleId":"m","props":{"x":"@S@"}}}"##,
+    ),
+    (
+        "Custom.props nested",
+        r##"{"id":"c","kind":{"$type":"Custom","componentId":"c","moduleId":"m","props":{"x":{"y":["@S@"]}}}}"##,
+    ),
+    (
+        "Action.Call payload, undeclared",
+        r##"{"id":"b","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Call","endpoint":"e","payload":"@S@"}}}"##,
+    ),
+    (
+        "Action.Notify payload",
+        r##"{"id":"b","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Notify","channel":"e","payload":"@S@"}}}"##,
+    ),
+    (
+        "Action.SetState value",
+        r##"{"id":"b","kind":{"$type":"Button","label":"Go","onClick":{"$type":"SetState","key":"t","value":"@S@"}}}"##,
+    ),
+    (
+        "Action.SetState Chain nested value",
+        r##"{"id":"b","kind":{"$type":"Button","label":"Go","onClick":{"$type":"Chain","ops":[{"$type":"SetState","key":"t","value":{"a":"@S@"}}]}}}"##,
+    ),
+    (
+        "Action.AiTool args",
+        r##"{"id":"b","kind":{"$type":"Button","label":"Go","onClick":{"$type":"AiTool","toolName":"t","args":{"q":"@S@"}}}}"##,
+    ),
+    (
+        "Binding.I18n arg Static holding",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"Bound","binding":{"$type":"I18n","key":"k","args":{"a":{"$type":"Static","value":{"x":"@S@"}}}}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "Binding.I18n arg State default holding",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"Bound","binding":{"$type":"I18n","key":"k","args":{"a":{"$type":"State","key":"q","defaultValue":{"x":"@S@"}}}}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "TextSource.I18n arg literal object",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"I18n","key":"k","args":{"a":{"x":"@S@"}}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "Node undeclared member",
+        r##"{"id":"d","kind":{"$type":"Badge","label":"D","style":{"tone":"Info"}},"zz":"@S@"}"##,
+    ),
+    (
+        "Transform undeclared member",
+        r##"{"id":"g","kind":{"$type":"DataGrid","columns":[{"field":"team","kind":{"$type":"Text"},"label":"Team"}],"rowKeyField":"team","source":{"$type":"Transform","source":{"columns":{"n":{"validity":[true],"values":[1]}},"schema":[{"name":"n","type":"int"}]},"pipeline":[],"zz":"@S@"}}}"##,
+    ),
+    (
+        "Options Static extra member",
+        r##"{"id":"f","kind":{"$type":"Form","fields":[{"id":"x","label":"X","required":false,"kind":{"$type":"Choice","options":{"$type":"Static","value":[{"value":"a","label":"A","z":"@S@"}]}}}],"onSubmit":{"$type":"Print"},"submitLabel":"S"}}"##,
+    ),
+];
+
+const BINDING_POSITIONS: &[(&str, &str)] = &[
+    (
+        "Options Static label",
+        r##"{"id":"f","kind":{"$type":"Form","fields":[{"id":"x","label":"X","required":false,"kind":{"$type":"Choice","options":{"$type":"Static","value":[{"value":"a","label":{"$type":"Bound","binding":"@S@"}}]}}}],"onSubmit":{"$type":"Print"},"submitLabel":"S"}}"##,
+    ),
+    (
+        "Map Static label",
+        r##"{"id":"m","kind":{"$type":"Map","centreLatitude":1.0,"centreLongitude":1.0,"zoom":3,"source":{"$type":"Static","value":[{"label":{"$type":"Bound","binding":"@S@"},"latitude":1.0,"longitude":2.0}]}}}"##,
+    ),
+    (
+        "Binding.I18n arg State",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"Bound","binding":{"$type":"I18n","key":"k","args":{"a":"@S@"}}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "TextSource.I18n arg State",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"I18n","key":"k","args":{"a":"@S@"}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "Binding.I18n arg Local.initialFrom",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"Bound","binding":{"$type":"I18n","key":"k","args":{"a":{"$type":"Local","flushOn":{"$type":"OnBlur"},"initialFrom":"@S@","format":"<closure>","parse":"<closure>"}}}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "Transform.param from",
+        r##"{"id":"g","kind":{"$type":"DataGrid","columns":[{"field":"team","kind":{"$type":"Text"},"label":"Team"}],"rowKeyField":"team","source":{"$type":"Transform","source":{"columns":{"n":{"validity":[true],"values":[1]}},"schema":[{"name":"n","type":"int"}]},"pipeline":[{"$type":"derive","name":"team","expr":{"$type":"param","name":"p"}}],"params":[{"name":"p","from":"@S@"}]}}}"##,
+    ),
+    (
+        "Expr.param from",
+        r##"{"id":"d","kind":{"$type":"Badge","label":{"$type":"Bound","binding":{"$type":"Expr","expr":{"$type":"param","name":"p"},"params":[{"name":"p","from":"@S@"}]}},"style":{"tone":"Info"}}}"##,
+    ),
+    (
+        "Accessibility.label",
+        r##"{"id":"d","kind":{"$type":"Badge","label":"D","style":{"tone":"Info"}},"accessibility":{"label":{"$type":"Bound","binding":"@S@"}}}"##,
+    ),
+    (
+        "StaticRows cell",
+        r##"{"id":"g","kind":{"$type":"DataGrid","columns":[],"source":{"$type":"Static","value":[]},"staticRows":{"headers":["H"],"rows":[[{"$type":"Bound","binding":"@S@"}]]}}}"##,
+    ),
+    (
+        "FormField Text value",
+        r##"{"id":"f","kind":{"$type":"Form","fields":[{"id":"x","label":"X","required":false,"kind":{"$type":"Text","value":"@S@"}}],"onSubmit":{"$type":"Print"},"submitLabel":"S"}}"##,
+    ),
+];
+
+fn declared_at(template: &str) -> String {
+    template.replacen("\"@S@\"", DECLARATION, 1)
+}
+
+#[test]
+fn a_state_inside_a_literal_value_seeds_nothing() {
+    let seeded: Vec<_> = LITERAL_POSITIONS
+        .iter()
+        .filter(|(_, t)| seeds_of(&declared_at(t)).contains_key("s"))
+        .map(|(position, _)| *position)
+        .collect();
+    assert!(seeded.is_empty(), "seeded: {seeded:?}");
+}
+
+#[test]
+fn a_state_at_a_binding_position_seeds_its_default() {
+    let want = HashMap::from([("s".to_string(), JVal::Str("SEEDED".into()))]);
+    for (position, template) in BINDING_POSITIONS {
+        assert_eq!(seeds_of(&declared_at(template)), want, "{position}");
+    }
+}
+
+/// The first declaration wins its key (§24.4 rule 4), and a literal is not one.
+#[test]
+fn a_literal_does_not_win_a_key_from_the_declaration_after_it() {
+    let doc = boxed(&[
+        declared_at(LITERAL_POSITIONS[0].1),
+        metric("m", "s", r#""defaultValue":7,"#),
+    ]);
+    assert_eq!(seeds_of(&doc)["s"], JVal::Num(7.0));
+}

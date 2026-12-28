@@ -4367,56 +4367,40 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
     {
         return render_node(ctx, empty);
     }
-    // Phase 818 — `sortStateKey`: a host that seeds the named State key with a
-    // `{column, direction}` descriptor gets its resolved rows sorted by the
-    // addressed column's `field` before rendering (runtime-side sort — the
-    // author wires no Transform). No seeded descriptor (the SSR default), a
-    // malformed descriptor, an out-of-range column, or a field-less closure
-    // column leaves the authored order standing. The interactive affordance
+    // The rows a grid presents (Phase 3290, for every bound grid): its effective
+    // sort (`sortStateKey` over `defaultSort`), then the client page, then the
+    // window a `windowStateKey` names (Phase 1912; WIRE_FORMAT.md, "Row window and
+    // declared total"), all from the seeded State, with the pager a paged grid
+    // carries. A malformed descriptor, an out-of-range column, or a field-less
+    // closure column leaves the authored order standing. The interactive affordance
     // (`data-sortable` / live `aria-sort` on the headers) is a client-runtime
     // surface this inert renderer deliberately does not advertise — a table
     // never advertises an interaction it cannot perform.
-    let sorted: Option<Vec<JVal>> = grid_sorted_rows(ctx, spec, rows);
-    let rows: &[JVal] = sorted.as_deref().unwrap_or(rows);
-    // Phase 1912 — a grid naming a `windowStateKey` presents its WINDOW
-    // (WIRE_FORMAT.md, "Row window and declared total"): its effective sort
-    // (which also honours `defaultSort`), then the client page, then the window,
-    // all from the seeded State, with the pager a paged grid carries. A grid
-    // naming no window key renders exactly as it did before Phase 1892.
-    type Windowed<'r> = (
-        std::borrow::Cow<'r, [JVal]>,
-        Option<PresentedWindow>,
-        Option<GridPage>,
-    );
-    let (rows, window, page): Windowed<'_> = match &spec.window_state_key {
-        None => (std::borrow::Cow::Borrowed(rows), None, None),
-        Some(window_key) => {
-            let ordered: Vec<JVal> =
-                grid_effective_sorted_rows(ctx, spec, rows).unwrap_or_else(|| rows.to_vec());
-            let host_windows = source_host_slices_on(&spec.source, window_key);
-            let page = grid_page(ctx.sources, spec, ordered.len());
-            let page_rows: Vec<JVal> = match &page {
-                Some(p) if !p.host_pages && !host_windows => {
-                    slice_grid_rows_to_page(p.size, p.page, &ordered).to_vec()
-                }
-                _ => ordered,
-            };
-            let declared = if host_windows {
-                resolve_row_total(ctx.sources, spec.row_total.as_ref())
-            } else {
-                None
-            };
-            let descriptor = ctx
-                .sources
-                .state
-                .get(window_key)
-                .and_then(grid_window_of_value);
-            let window = present_grid_window(host_windows, declared, descriptor, page_rows.len());
-            let presented = page_rows[window.start..window.end].to_vec();
-            (std::borrow::Cow::Owned(presented), Some(window), page)
+    let sorted = grid_effective_sorted_rows(ctx, spec, rows);
+    let ordered: &[JVal] = sorted.as_deref().unwrap_or(rows);
+    let host_windows = spec
+        .window_state_key
+        .as_ref()
+        .is_some_and(|key| source_host_slices_on(&spec.source, key));
+    let page = grid_page(ctx.sources, spec, ordered.len());
+    let page_rows = match &page {
+        Some(p) if !p.host_pages && !host_windows => {
+            slice_grid_rows_to_page(p.size, p.page, ordered)
         }
+        _ => ordered,
     };
-    let rows: &[JVal] = &rows;
+    let window = spec.window_state_key.as_ref().map(|key| {
+        let declared = if host_windows {
+            resolve_row_total(ctx.sources, spec.row_total.as_ref())
+        } else {
+            None
+        };
+        let descriptor = ctx.sources.state.get(key).and_then(grid_window_of_value);
+        present_grid_window(host_windows, declared, descriptor, page_rows.len())
+    });
+    let rows = window
+        .as_ref()
+        .map_or(page_rows, |w| &page_rows[w.start..w.end]);
     // Phase 663's `GridSpec.editable` write-back is DECLARED NOT IMPLEMENTED on
     // this host (Phase 666), and this is the record of that decision rather than
     // an omission nobody wrote down. `spec.editable` decodes faithfully and is
@@ -4540,25 +4524,15 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
     }
 }
 
-/// Phase 818 — read the `{column, direction}` sort descriptor a `sortStateKey`
-/// grid's State key carries and sort the resolved rows by the addressed
-/// column's `field`. Every part of the descriptor is validated rather than
-/// trusted — anything malformed reads as "no sort" so the authored order
-/// stands (never an arbitrary one). Empty / missing cells sort LAST in both
-/// directions (unmeasured is not zero); ties keep their authored relative
-/// order (the sort is stable); text sorts by its lower-cased value, in the
-/// evaluator's own lower case and order of text, so a pipeline that derives
-/// `lower` and sorts by it gives the same rows (Phase 3279).
-fn grid_sorted_rows(ctx: &Ctx<'_>, spec: &GridSpec, rows: &[JVal]) -> Option<Vec<JVal>> {
-    let sort_key = spec.sort_state_key.as_ref()?;
-    let (column, ascending) = grid_sort_descriptor(ctx.sources.state.get(sort_key)?)?;
-    grid_sort_rows(spec, column, ascending, rows)
-}
-
-/// Phase 1912 — the grid's EFFECTIVE order, for the windowed path: the
-/// `sortStateKey` slot decides, and a declared `defaultSort` fills only the
-/// not-yet-sorted case (nothing held at the key). A key holding something that
-/// is not a usable descriptor is the AUTHORED order (`None`).
+/// The rows in the grid's EFFECTIVE order: the `{column, direction}` descriptor
+/// held at the `sortStateKey` slot decides, and a declared `defaultSort` fills only
+/// the not-yet-sorted case (nothing held at the key). A key holding something that
+/// is not a usable descriptor is the AUTHORED order (`None`), never an arbitrary
+/// one. Empty / missing cells sort LAST in both directions (unmeasured is not
+/// zero); ties keep their authored relative order (the sort is stable); text sorts
+/// by its lower-cased value, in the evaluator's own lower case and order of text,
+/// so a pipeline that derives `lower` and sorts by it gives the same rows (Phase
+/// 3279).
 fn grid_effective_sorted_rows(ctx: &Ctx<'_>, spec: &GridSpec, rows: &[JVal]) -> Option<Vec<JVal>> {
     if let Some(key) = &spec.sort_state_key
         && let Some(held) = ctx.sources.state.get(key)
@@ -5667,6 +5641,100 @@ mod grid_window_tests {
             "{html}"
         );
         assert!(html.contains("Page 3 of 3"), "{html}");
+    }
+
+    /// The row ids in document order.
+    fn row_ids(html: &str) -> Vec<String> {
+        html.split(">r")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('<')?.0.parse::<usize>().ok())
+            .map(|i| format!("r{i:02}"))
+            .collect()
+    }
+
+    fn authored_order() -> Vec<String> {
+        (0..12).map(|i| format!("r{i:02}")).collect()
+    }
+
+    fn by_score_descending() -> Vec<String> {
+        let mut rows: Vec<usize> = (0..12).collect();
+        rows.sort_by_key(|i| std::cmp::Reverse((i * 37) % 101));
+        rows.iter().map(|i| format!("r{i:02}")).collect()
+    }
+
+    fn held(json: &str) -> JVal {
+        crate::canonical::parse(json).expect("the descriptor parses")
+    }
+
+    // Phase 3290: a grid sorts, pages and draws its pager whether or not it names
+    // a window.
+    #[test]
+    fn a_grid_with_no_window_key_sorts() {
+        const DESC: &str = r#"{"column":1,"direction":"desc"}"#;
+        let by_default = format!(r#","defaultSort":{DESC}"#);
+        let keyed = format!(r#"{by_default},"sortStateKey":"s""#);
+        let cases = [
+            (by_default.as_str(), None, by_score_descending()),
+            (keyed.as_str(), None, by_score_descending()),
+            (r#","sortStateKey":"s""#, Some(DESC), by_score_descending()),
+            (
+                r#","defaultSort":{"column":0,"direction":"asc"},"sortStateKey":"s""#,
+                Some(DESC),
+                by_score_descending(),
+            ),
+            // A column the grid does not have, declared and held.
+            (
+                r#","defaultSort":{"column":9,"direction":"asc"}"#,
+                None,
+                authored_order(),
+            ),
+            (
+                keyed.as_str(),
+                Some(r#"{"column":9,"direction":"asc"}"#),
+                authored_order(),
+            ),
+        ];
+        for (extra, sort, want) in cases {
+            let html = render(extra, sort.map(|s| ("s", held(s))).into_iter().collect());
+            assert_eq!(row_ids(&html), want, "{extra} holding {sort:?}");
+            assert!(!html.contains("aria-row"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_grid_with_no_window_key_pages() {
+        let extra =
+            r#","defaultSort":{"column":1,"direction":"desc"},"pageSize":5,"pageStateKey":"p""#;
+        let order = by_score_descending();
+        let cases = [
+            (None, &order[..5], "Page 1 of 3"),
+            (Some(r#"{"page":2}"#), &order[5..10], "Page 2 of 3"),
+            (Some(r#"{"page":99}"#), &order[10..], "Page 3 of 3"),
+        ];
+        for (page, want, text) in cases {
+            let html = render(extra, page.map(|p| ("p", held(p))).into_iter().collect());
+            assert_eq!(row_ids(&html), want, "{page:?}");
+            assert!(
+                html.contains(r#"<div class="fuaran-grid-paged">"#) && html.contains(text),
+                "{html}"
+            );
+            assert!(!html.contains("aria-row"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_grid_that_neither_sorts_nor_pages_is_unchanged() {
+        let plain = render("", vec![]);
+        assert_eq!(row_ids(&plain), authored_order());
+        assert!(!plain.contains("fuaran-grid-paged"), "{plain}");
+        // A size with no key, a key with no size, and a sort key holding nothing declare nothing.
+        for extra in [
+            r#","pageSize":5"#,
+            r#","pageStateKey":"p""#,
+            r#","sortStateKey":"s""#,
+        ] {
+            assert_eq!(render(extra, vec![]), plain, "{extra}");
+        }
     }
 
     #[test]

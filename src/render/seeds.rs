@@ -44,29 +44,34 @@
 //! binding-bearing field added tomorrow would silently stop being seeded rather
 //! than failing to compile — the walk would still be exhaustive, just wrong.
 //!
-//! A structural descent over the tree's own canonical JSON has no such duty: it
-//! finds a `State` binding in any slot, including one added later. And it fixes
+//! A descent over the tree's own canonical JSON has no such duty: it finds a
+//! `State` binding in any slot, including one added later. And it fixes
 //! the seed to what the DOCUMENT declares, which is the definition every host
 //! can agree on by construction — the corpus round-trip law makes
 //! `encode_node(decode(x)) == x`, so the bytes walked here are the bytes that
 //! arrived. The cost is one encode + parse per render pass, paid once and not
 //! per binding.
 //!
-//! ## A default its slot cannot read declares nothing (§5 rule 2, Phase 2945)
+//! ## What the decoder read decides (Phases 2945 and 3290)
 //!
-//! The bytes still carry such a default, as the document wrote it, so a walk of
-//! the bytes alone would seed it. The parse walked here is therefore DECODED once
-//! more, and the decoder's own typed reading names the bindings whose scalar
-//! default the slot could not read; the walk records nothing from those and does
-//! not descend into their default. What is readable is the decoder's answer, never
-//! a list kept here.
+//! The bytes alone do not say which objects are bindings, so the parse walked here
+//! is DECODED once more and the decoder's own reading answers two questions. Neither
+//! answer is a list kept here.
+//!
+//! * **Which `State` objects are bindings.** One inside a LITERAL value (a custom
+//!   node's prop, the value an `Action.SetState` writes, what a `Static` or a default
+//!   carries), or under a member the wire does not declare, is data: the decoder did
+//!   not read it as a binding, and it declares nothing.
+//! * **Which defaults their slot could read** (§5 rule 2). The bytes still carry an
+//!   unreadable one, as the document wrote it. The walk records nothing from it and
+//!   does not descend into it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::canonical::JVal;
 use crate::render::BindingSources;
-use crate::wire::{Node, UnreadableDefaults, encode_node, unreadable_defaults};
+use crate::wire::{Node, ReadBindings, encode_node, read_bindings};
 
 /// The HOST-OWNED state namespace (§12). A tree-originated write naming one of
 /// these keys is refused, so a tree-originated SEED naming one must be too.
@@ -84,8 +89,8 @@ pub fn collect_state_seeds(tree: &Node) -> HashMap<String, JVal> {
     // panicking: a renderer is total, and refusing to draw a page because a
     // seeding pass could not read it would be a worse answer than drawing it
     // unseeded.
-    if let Some((doc, unreadable)) = unreadable_defaults(&encode_node(tree)) {
-        walk(&doc, &unreadable, &mut seeds);
+    if let Some((doc, read)) = read_bindings(&encode_node(tree)) {
+        walk(&doc, &read, &mut seeds);
     }
     seeds
 }
@@ -114,18 +119,18 @@ pub fn with_state_seeds<'a>(tree: &Node, sources: &'a BindingSources) -> Cow<'a,
 /// (`JVal::Obj` is an ordered association list, and the encoder emits the
 /// ordinal member sort), so "first in tree order" is a property of the BYTES
 /// rather than of any host's map iteration. Array order is the wire's own.
-fn walk(value: &JVal, unreadable: &UnreadableDefaults, seeds: &mut HashMap<String, JVal>) {
+fn walk(value: &JVal, read: &ReadBindings, seeds: &mut HashMap<String, JVal>) {
     match value {
         JVal::Arr(items) => {
             for item in items {
-                walk(item, unreadable, seeds);
+                walk(item, read, seeds);
             }
         }
         JVal::Obj(fields) => {
             // A binding whose default its slot cannot read declares nothing, and
             // what that default holds is no binding (§5 rule 2).
-            let unread = unreadable.contains(fields);
-            if !unread && matches!(field(fields, "$type"), Some(JVal::Str(t)) if t == "State") {
+            let unread = read.is_unreadable(fields);
+            if !unread && read.is_state(fields) {
                 record(fields, seeds);
             }
             // Keep descending whatever the tag: a `Local` re-sync source, an
@@ -133,7 +138,7 @@ fn walk(value: &JVal, unreadable: &UnreadableDefaults, seeds: &mut HashMap<Strin
             // binding underneath this one.
             for (k, v) in fields {
                 if !(unread && k == "defaultValue") {
-                    walk(v, unreadable, seeds);
+                    walk(v, read, seeds);
                 }
             }
         }

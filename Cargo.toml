@@ -326,6 +326,27 @@ name = "fuaran-ui"
 # outer object stood before those inside it: `$.kind.a` stands before `$.z`, where it stood
 # after. Plain names move in these two lists. What is accepted, what is refused, and the
 # bytes of a document with no such `params` are as they were.
+#
+# Phase 3290 rides it, BREAKING in behaviour (no signature moves): two things a rendered
+# page shows.
+# A `DataGrid` that names no `windowStateKey` now sorts, pages and draws its pager, as one
+# that names it does. Before, `defaultSort` was read only beside a window key, and so were
+# `pageSize` and `pageStateKey`: the grid drew every row in the authored order, or in the
+# order held at its `sortStateKey`, and no pager. Now `defaultSort` decides the order while
+# that key holds nothing, and a grid with a `pageSize` and a `pageStateKey` draws one page
+# (the first while the key holds nothing, the last for a page past the end) and
+# `Page n of m`. A key that holds something other than a usable descriptor gives the
+# authored order, not the declared default. A grid with no `defaultSort` and no page
+# renders the same bytes, and so does one that names a window key.
+# A `State` object inside a literal value seeds nothing. `collect_state_seeds`, and so
+# every render that seeds, read an object spelled as a `State` with a default as a
+# declaration wherever it stood. It is data where the value is plain JSON: a custom node's
+# `props`, the `value` an `Action.SetState` writes, the `payload` of a `Notify`, the `args`
+# of an `AiTool`, what a `Static` binding or another default holds, and a member the
+# schema does not declare. A page moves where it reads such a key and declares it nowhere
+# else: the reader is empty where it showed the literal's default. A `State` at a binding
+# position seeds as it did, the label of an option or of a map marker included. What
+# decodes, what is refused and every encoded byte are as they were.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
