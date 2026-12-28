@@ -347,6 +347,16 @@ name = "fuaran-ui"
 # else: the reader is empty where it showed the literal's default. A `State` at a binding
 # position seeds as it did, the label of an option or of a map marker included. What
 # decodes, what is refused and every encoded byte are as they were.
+#
+# Phase 3294 rides it, BREAKING in behaviour (no signature moves): a cast of an instant to
+# a timestamp unit whose fraction digits do not hold it is `EvalError::TypeError`,
+# `cannot cast '<instant>' to <unit>: a <unit> value's fraction is finer than the target
+# unit holds: <unit that does> or finer is needed`. It kept the instant, so a pipeline
+# could write a column that no reader takes back. The refusal is the cast's own: a
+# comparison, a filter, `IsNull` or a further cast over it is refused too. The value
+# decides, not the type of its column. Cast to a unit that holds the instant instead; no
+# cast rounds one. An instant the unit holds, a null, and every cast from text answer, and
+# are refused, as they were.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

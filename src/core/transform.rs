@@ -700,13 +700,23 @@ fn cast_cell(ty: ColumnType, c: &Cell) -> Result<Cell, EvalError> {
                 detail: "cannot cast to date".to_string(),
             }),
         },
-        // Phase 2206 — a cast to any unit keeps the instant's one canonical
-        // text; the unit is a statement about the column, not the cell.
+        // Phase 3294 — an instant keeps its one canonical text where the unit holds
+        // its fraction, and is refused, never rounded, where it does not.
         ColumnType::Timestamp
         | ColumnType::TimestampMs
         | ColumnType::TimestampUs
         | ColumnType::TimestampNs => match c {
-            Cell::Timestamp(_) => Ok(c.clone()),
+            Cell::Timestamp(s) => match instant_fraction_digits(s) {
+                Some(n) if ty.timestamp_digits().is_some_and(|held| n > held) => {
+                    let (ty, need) = (ty.as_str(), ColumnType::timestamp_of_digits(n).as_str());
+                    Err(EvalError::TypeError {
+                        detail: format!(
+                            "cannot cast '{s}' to {ty}: a {ty} value's fraction is finer than the target unit holds: {need} or finer is needed"
+                        ),
+                    })
+                }
+                _ => Ok(c.clone()),
+            },
             Cell::Str(s)
                 if instant_fraction_digits(s)
                     .is_some_and(|n| ty.timestamp_digits().is_some_and(|held| n <= held)) =>

@@ -1058,6 +1058,98 @@ fn check(cases: Vec<(ColExpr, Result<Cell, EvalError>)>) {
     );
 }
 
+/// A cast of an instant to a timestamp unit answers the instant where the unit holds
+/// its fraction, and is refused where it does not (Phase 3294). The value decides, not
+/// the type of its column.
+#[test]
+fn an_instant_is_cast_only_to_a_unit_that_holds_it() {
+    let units = [
+        ColumnType::Timestamp,
+        ColumnType::TimestampMs,
+        ColumnType::TimestampUs,
+        ColumnType::TimestampNs,
+    ];
+    let cast = |column_type: ColumnType, expr: ColExpr| ColExpr::Cast {
+        column_type,
+        expr: Box::new(expr),
+    };
+    let finer = |s: &str, ty: ColumnType, need: ColumnType| {
+        let (ty, need) = (ty.as_str(), need.as_str());
+        EvalError::TypeError {
+            detail: format!(
+                "cannot cast '{s}' to {ty}: a {ty} value's fraction is finer than the target unit holds: {need} or finer is needed"
+            ),
+        }
+    };
+    let mut cases = Vec::new();
+    for (fraction, coarsest) in [
+        ("", 0),
+        (".5", 1),
+        (".123", 1),
+        (".1234", 2),
+        (".000001", 2),
+        (".1234567", 3),
+        (".000000001", 3),
+    ] {
+        let s = format!("1969-12-31T23:59:59{fraction}Z");
+        for (i, &ty) in units.iter().enumerate() {
+            let cell = Cell::Timestamp(s.clone());
+            let want = if i >= coarsest {
+                Ok(cell.clone())
+            } else {
+                Err(finer(&s, ty, units[coarsest]))
+            };
+            cases.push((cast(ty, lit(cell)), want));
+        }
+    }
+    // A null, and a cell whose text is no canonical instant, are cast as they were.
+    for ty in units {
+        for cell in [
+            Cell::Null,
+            Cell::Timestamp("2026-12-25".into()),
+            Cell::Timestamp("2026-12-25T10:20:30.50Z".into()),
+        ] {
+            cases.push((cast(ty, lit(cell.clone())), Ok(cell)));
+        }
+    }
+    check(cases);
+
+    // The refusal is the cast's own, though no column takes its answer.
+    let over = |s: &str, expr: &ColExpr| {
+        let ty = ColumnType::TimestampMs;
+        let input = Table {
+            schema: schema(&[("t", ty)]),
+            columns: vec![column("t", ty, vec![Cell::Timestamp(s.into())])],
+        };
+        let step = TransformStep::Derive {
+            name: "o".into(),
+            expr: expr.clone(),
+        };
+        eval_pipeline(&[step], &input)
+    };
+    let to_second = cast(ColumnType::Timestamp, col("t"));
+    let half = "2026-12-25T10:20:30.5Z";
+    for expr in [
+        to_second.clone(),
+        ColExpr::Binary {
+            op: BinOp::Eq,
+            left: Box::new(to_second.clone()),
+            right: Box::new(col("t")),
+        },
+        ColExpr::IsNull {
+            expr: Box::new(to_second.clone()),
+        },
+        cast(ColumnType::TimestampMs, to_second.clone()),
+        cast(ColumnType::Str, to_second.clone()),
+        cast(ColumnType::Date, to_second.clone()),
+    ] {
+        let want = finer(half, ColumnType::Timestamp, ColumnType::TimestampMs);
+        assert_eq!(over(half, &expr), Err(want), "{expr:?}");
+        let whole = over("2026-12-25T10:20:30Z", &expr);
+        assert!(whole.is_ok(), "{expr:?}: {whole:?}");
+    }
+}
+
 /// `DateDiffDays` reads the first ten characters of a text and `DatePart` the
 /// characters of its part, both counted in UTF-16 units, as the reference does
 /// (Phase 3267).
