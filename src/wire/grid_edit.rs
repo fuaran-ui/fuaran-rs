@@ -13,7 +13,7 @@ use crate::canonical::{JVal, parse};
 pub use crate::core::grid_edit::*;
 use crate::core::transform::Table;
 
-use super::decode::{decode_data_source, decode_pipeline};
+use super::decode::{decode_data_source, decode_pipeline, int32_value};
 use super::encode::{arr, boolean, case_obj, data_source, field, int, num, obj, s, transform_step};
 use super::model::{Cell, ColumnType, DataColumn, DataSource};
 
@@ -144,7 +144,7 @@ fn str_member(j: &JVal, key: &str) -> Option<String> {
 
 fn int_member(j: &JVal, key: &str) -> Option<i64> {
     match member(j, key) {
-        Some(JVal::Num(n)) if n.fract() == 0.0 && n.abs() <= 2f64.powi(31) => Some(*n as i64),
+        Some(JVal::Num(n)) => int32_value(*n).map(i64::from),
         _ => None,
     }
 }
@@ -155,12 +155,11 @@ fn decode_op_cell(j: &JVal) -> Result<Cell, String> {
         return Ok(Cell::Null);
     }
     let v = member(j, "v").ok_or("cell: missing field: v")?;
+    let wrong_kind = || format!("cell: a {kind} cell carries the wrong value type");
     match (kind.as_str(), v) {
-        ("Int", JVal::Num(n))
-            if n.fract() == 0.0 && (-2_147_483_648.0..=2_147_483_647.0).contains(n) =>
-        {
-            Ok(Cell::Int(*n as i64))
-        }
+        ("Int", JVal::Num(n)) => int32_value(*n)
+            .map(|i| Cell::Int(i64::from(i)))
+            .ok_or_else(wrong_kind),
         ("Float", JVal::Num(n)) => Ok(Cell::Float(*n)),
         ("Bool", JVal::Bool(b)) => Ok(Cell::Bool(*b)),
         ("Str", JVal::Str(t)) => Ok(Cell::Str(t.clone())),
@@ -169,11 +168,11 @@ fn decode_op_cell(j: &JVal) -> Result<Cell, String> {
         ("Decimal", JVal::Str(t)) => crate::core::decimal::try_canonical(t)
             .map(Cell::Decimal)
             .ok_or_else(|| format!("cell: not decimal text: {t}")),
-        ("Decimal", JVal::Num(n)) if n.fract() == 0.0 => {
-            Ok(Cell::Decimal(format!("{}", *n as i64)))
-        }
+        ("Decimal", JVal::Num(n)) => int32_value(*n)
+            .map(|i| Cell::Decimal(i.to_string()))
+            .ok_or_else(wrong_kind),
         ("Int" | "Float" | "Bool" | "Str" | "Date" | "Timestamp" | "Decimal", _) => {
-            Err(format!("cell: a {kind} cell carries the wrong value type"))
+            Err(wrong_kind())
         }
         _ => Err(format!("unknown cell kind: {kind}")),
     }

@@ -586,7 +586,9 @@ pub(super) fn decode_cell_lit(j: &JVal) -> CResult<Cell> {
     let mismatch = || format!("column 'lit': expected {tag} value, got value");
     let v = get(fields, "value").ok_or_else(mismatch)?;
     match (tag.as_str(), v) {
-        ("Int", JVal::Num(n)) => Ok(Cell::Int(n.trunc() as i64)),
+        ("Int", JVal::Num(n)) => int32_value(*n)
+            .map(|i| Cell::Int(i64::from(i)))
+            .ok_or_else(mismatch),
         ("Float", JVal::Num(n)) => Ok(Cell::Float(*n)),
         ("Bool", JVal::Bool(b)) => Ok(Cell::Bool(*b)),
         ("Str", JVal::Str(s)) => Ok(Cell::Str(s.clone())),
@@ -598,11 +600,9 @@ pub(super) fn decode_cell_lit(j: &JVal) -> CResult<Cell> {
         ("Decimal", JVal::Str(s)) => crate::core::decimal::try_canonical(s)
             .map(Cell::Decimal)
             .ok_or_else(mismatch),
-        ("Decimal", JVal::Num(n))
-            if *n == n.trunc() && *n >= INT_SLOT_MIN && *n <= INT_SLOT_MAX =>
-        {
-            Ok(Cell::Decimal((*n as i64).to_string()))
-        }
+        ("Decimal", JVal::Num(n)) => int32_value(*n)
+            .map(|i| Cell::Decimal(i.to_string()))
+            .ok_or_else(mismatch),
         _ => Err(mismatch()),
     }
 }
@@ -1454,8 +1454,11 @@ pub(super) fn decode_transform_step(j: &JVal) -> CResult<TransformStep> {
                 (None, Some(v)) => ColExpr::Lit {
                     cell: match v {
                         JVal::Str(s) => Cell::Str(s.clone()),
-                        JVal::Num(n) if *n == n.trunc() => Cell::Int(*n as i64),
-                        JVal::Num(n) => Cell::Float(*n),
+                        // The value declares no type: a whole number past int32 is
+                        // a float, as it is in an inferred column.
+                        JVal::Num(n) => {
+                            int32_value(*n).map_or(Cell::Float(*n), |i| Cell::Int(i64::from(i)))
+                        }
                         JVal::Bool(b) => Cell::Bool(*b),
                         _ => {
                             return Err(

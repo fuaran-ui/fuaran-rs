@@ -225,8 +225,12 @@ fn as_num(v: &JVal) -> Option<f64> {
     }
 }
 
+fn in_int32(f: f64) -> bool {
+    f >= i32::MIN as f64 && f <= i32::MAX as f64
+}
+
 fn is_whole_int32(f: f64) -> bool {
-    f == f.floor() && f >= i32::MIN as f64 && f <= i32::MAX as f64
+    f == f.floor() && in_int32(f)
 }
 
 // ─── Space decode / encode ───────────────────────────────────────────────────
@@ -268,6 +272,18 @@ fn decode_space(raw: &JVal, path: &str) -> Result<Space, ElicitError> {
                     "missing/invalid 'max'",
                 )
             })?;
+            if tag != "floatRange" {
+                // An intRange and a stringLen have 32-bit ends.
+                for (name, end) in [("min", min), ("max", max)] {
+                    if !in_int32(end) {
+                        return Err(core(
+                            DecodeErrorCode::WrongType,
+                            format!("{path}.{name}"),
+                            format!("'{name}' must be a 32-bit integer"),
+                        ));
+                    }
+                }
+            }
             if min > max {
                 return Err(core(DecodeErrorCode::WrongType, path, "min must be <= max"));
             }
@@ -646,7 +662,7 @@ pub fn decode_elicitation(text: &str) -> Result<Elicitation, ElicitError> {
     let timeout_ms = match get(fields, "timeoutMs") {
         None => None,
         Some(v) => {
-            let ok = as_num(v).filter(|f| *f >= 1.0 && *f == f.floor());
+            let ok = as_num(v).filter(|f| *f >= 1.0 && is_whole_int32(*f));
             match ok {
                 Some(f) => Some(f as i64),
                 None => {

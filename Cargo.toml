@@ -291,6 +291,23 @@ name = "fuaran-ui"
 # `οδος` and no longer equal to it, U+A7CE and U+A7CF each stand by themselves, and `😀`
 # stands before `Ａ` (U+FF21). ASCII and Latin text sorts as it did, `İ` aside; numbers,
 # booleans, empty cells, ties and both directions answer as they did.
+#
+# Phase 3287 rides it, BREAKING in behaviour (no signature moves): a document that writes
+# a whole number below -2147483648 or above 2147483647 where a signed 32-bit integer is
+# meant is refused, as the reference refuses it, where it was read and the number kept.
+# Now refused: an `Int` literal wherever an expression holds one, the items of an `in`
+# list included (`WRONG_TYPE` at the pipeline or the expression); in a grid edit, the
+# `row` of a `setCell` and the `index` of an `insertColumn` at 2147483648, and a `Decimal`
+# cell written as a number; the `min` and `max` of an elicitation's `intRange` and
+# `stringLen`, and its `timeoutMs` (`WRONG_TYPE` at the member). An `Int` literal with a
+# fraction is refused too, where the fraction was dropped: `2.5` was read as `2`.
+# A flat filter's `value` past the range is a `Float` literal, where it was an `Int` one:
+# it declares no type, so it is read as an inferred column reads it, and it is written
+# back as `Float`. A comparison with an int or a float column answers as it did; one with
+# a decimal column is refused at evaluation, as a decimal beside a float is; and an
+# arithmetic `op` over an int column is float arithmetic, which does not overflow.
+# A document whose numbers are inside the range reads, writes and answers as it did. A
+# `Cell::Int` that a caller builds past the range is still written as it stands.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
