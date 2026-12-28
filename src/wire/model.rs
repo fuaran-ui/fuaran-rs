@@ -13,7 +13,9 @@
 //! presence only: [`Closure`] marks "a closure rode the wire here", and decodes
 //! /re-encodes to the same sentinel, keeping the round-trip byte-stable.
 
-use crate::canonical::JVal;
+use std::cmp::Ordering;
+
+use crate::canonical::{JVal, ordinal_cmp};
 
 // The structural layer generated from the corpus's `idl.json` — the bare-string
 // enums, the kind and discriminator sets and every wire type. Re-exported from
@@ -431,6 +433,24 @@ impl KeptMember {
         &self.value
     }
 
+    /// The order of two members' whole paths, step by step: a name by its UTF-16
+    /// units, an index as a number, a name before an index, and a path before
+    /// the longer ones that start with it.
+    fn path_cmp(&self, other: &Self) -> Ordering {
+        fn steps(m: &KeptMember) -> impl Iterator<Item = (Option<usize>, &str)> {
+            let at = m.at.iter().map(|s| match s {
+                KeptStep::Key(k) => (None, k.as_str()),
+                KeptStep::Index(i) => (Some(*i), ""),
+            });
+            at.chain([(None, m.key.as_str())])
+        }
+        steps(self)
+            .zip(steps(other))
+            .map(|((i, a), (j, b))| i.cmp(&j).then_with(|| ordinal_cmp(a, b)))
+            .find(|o| o.is_ne())
+            .unwrap_or_else(|| self.at.len().cmp(&other.at.len()))
+    }
+
     /// The member's `$`-rooted path inside its node (or op): `$.kind.zzz`.
     pub fn path(&self) -> String {
         let mut p = String::from("$");
@@ -470,7 +490,7 @@ impl KeptMembers {
         self.0.len()
     }
 
-    /// The kept members, ordered by place then name.
+    /// The kept members, in the order of their whole paths.
     pub fn iter(&self) -> std::slice::Iter<'_, KeptMember> {
         self.0.iter()
     }
@@ -478,7 +498,7 @@ impl KeptMembers {
     /// A slot of these members, in its one order (so equal slots compare equal
     /// whatever order the JSON listed them in).
     pub(crate) fn from_members(mut members: Vec<KeptMember>) -> Self {
-        members.sort_by(|a, b| (&a.at, &a.key).cmp(&(&b.at, &b.key)));
+        members.sort_by(KeptMember::path_cmp);
         members.dedup_by(|a, b| a.at == b.at && a.key == b.key);
         KeptMembers(members)
     }
@@ -632,5 +652,32 @@ impl From<TreeOp> for KeptOp {
     fn from(op: TreeOp) -> Self {
         let kept = op.kept_members_within();
         KeptOp { op, kept }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answers of the reference host's path-keyed map. A document cannot put a
+    /// name and an index at one place, or a member inside another, so only here
+    /// are those two pairs seen.
+    #[test]
+    fn the_whole_path_orders_kept_members_step_by_step() {
+        let key = |k: &str| KeptStep::Key(k.to_string());
+        let member = |at: &[KeptStep], k: &str| KeptMember::new(at.to_vec(), k.into(), JVal::Null);
+        let in_order = [
+            member(&[], "a"),
+            member(&[key("a")], "b"),
+            member(&[key("a")], "c"),
+            member(&[key("a"), KeptStep::Index(2)], "z"),
+            member(&[key("a"), KeptStep::Index(10)], "z"),
+            member(&[], "b"),
+            member(&[], "\u{1F600}"),
+            member(&[], "\u{FF21}"),
+        ];
+        let mut given = in_order.to_vec();
+        given.reverse();
+        assert_eq!(KeptMembers::from_members(given).0, in_order);
     }
 }

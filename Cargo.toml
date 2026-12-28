@@ -308,6 +308,24 @@ name = "fuaran-ui"
 # arithmetic `op` over an int column is float arithmetic, which does not overflow.
 # A document whose numbers are inside the range reads, writes and answers as it did. A
 # `Cell::Int` that a caller builds past the range is still written as it stands.
+#
+# Phase 3288 rides it, BREAKING in behaviour and WIRE-VISIBLE (no signature moves): three
+# more lists of names stand in the order the reference gives them.
+# The `params` of a `Transform` or an `Expr` written as an object are read in the order of
+# their names' UTF-16 units, where they were in the order of their characters: `😀` stands
+# before `Ａ` (U+FF21), where it stood after. The binding is written back as a list in that
+# order, so the canonical bytes of a document that holds such names change, and any digest
+# made from them. Of two params that are refused, the refusal names the first in the new
+# order. No other name moves here.
+# The option values a `Select` refusal lists are ordered as the values stand, by unit, and
+# each is listed once, where they were ordered with their quotes on and a value given twice
+# was listed twice: so `a` stands before `a!`, where it stood after. Its two messages lose a
+# run of spaces in mid-sentence.
+# `KeptMembers::iter`, and the validator's warning for each kept member, follow the whole
+# path, step by step, a name by unit and an index as a number, where every member of an
+# outer object stood before those inside it: `$.kind.a` stands before `$.z`, where it stood
+# after. Plain names move in these two lists. What is accepted, what is refused, and the
+# bytes of a document with no such `params` are as they were.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"

@@ -966,7 +966,7 @@ pub(super) fn decode_binding_params(
         Some(JVal::Obj(map_fields)) => {
             let mut entries: Vec<(&String, &JVal)> =
                 map_fields.iter().map(|(k, v)| (k, v)).collect();
-            entries.sort_by_key(|(k, _)| *k);
+            entries.sort_by(|(a, _), (b, _)| crate::canonical::ordinal_cmp(a, b));
             let mut out = Vec::with_capacity(entries.len());
             for (name, from_j) in entries {
                 let from = decode_binding(&format!("{path}.params.{name}.from"), from_j)?;
@@ -4817,7 +4817,7 @@ fn check_select_groups(path: &str, spec: &SelectSpec) -> DResult<()> {
                     DecodeErrorCode::WrongType,
                     &at,
                     format!(
-                        "option value '{value}' is already named by group {first} ('{first_label}'):                          an option belongs to at most one group"
+                        "option value '{value}' is already named by group {first} ('{first_label}'): an option belongs to at most one group"
                     ),
                     Some(
                         "a value no other group (and no earlier entry of this group) names"
@@ -4827,17 +4827,19 @@ fn check_select_groups(path: &str, spec: &SelectSpec) -> DResult<()> {
             }
             if let Some(known) = &known {
                 if !known.contains(&value.as_str()) {
-                    let mut names: Vec<String> = known.iter().map(|v| format!("'{v}'")).collect();
-                    names.sort();
+                    let mut names: Vec<&str> = known.clone();
+                    names.sort_by(|a, b| crate::canonical::ordinal_cmp(a, b));
+                    names.dedup();
+                    let quoted: Vec<String> = names.iter().map(|v| format!("'{v}'")).collect();
                     return Err(make_error(
                         DecodeErrorCode::WrongType,
                         &at,
                         format!(
-                            "option value '{value}' names no option of this Select:                              a group can only gather the options its Select carries"
+                            "option value '{value}' names no option of this Select: a group can only gather the options its Select carries"
                         ),
                         Some(format!(
                             "the value of one of this Select's options: {}",
-                            names.join(", ")
+                            quoted.join(", ")
                         )),
                     ));
                 }
