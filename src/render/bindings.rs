@@ -32,7 +32,7 @@ use crate::transform::{self, Table};
 use crate::wire::{
     Accessibility, AggFn, Binding, Cell, CellFormat, ColExpr, DataSource, DateStyle, DurationStyle,
     DurationUnit, Format, I18nArg, LocaleSource, RelativeTimeUnit, SelectOption, StaticValue,
-    TextSource, TimeGrain, TimeStyle, TransformParam, TransformSource, TransformStep,
+    TextSource, TimeGrain, TimeStyle, TransformParam, TransformSource, TransformStep, coerce,
 };
 
 /// The em-dash placeholder an unresolved value renders as.
@@ -1009,25 +1009,22 @@ fn value_display_string(value: &Value<'_>) -> Option<String> {
 }
 
 /// Options for a select-shaped slot: the typed `Static` payload, or a
-/// source-supplied array of `{label, value}` objects; anything else is empty
-/// (the defensive `asArray` posture).
+/// source-supplied array of `{label, value}` objects, a label being any
+/// `TextSource`. A list holding an item that is no option offers none, as the
+/// slot's own decoder reads it; anything else is empty.
 pub fn resolve_options(sources: &BindingSources, binding: &Binding) -> Vec<SelectOption> {
     match resolve(sources, binding) {
         Resolution::Resolved(Value::Static(StaticValue::Options(options))) => options.clone(),
         Resolution::Resolved(Value::Json(JVal::Arr(items))) => items
             .iter()
-            .filter_map(|item| {
-                let value = match item.field("value") {
-                    Some(JVal::Str(s)) => s.clone(),
-                    _ => return None,
-                };
-                let label = match item.field("label") {
-                    Some(JVal::Str(s)) => TextSource::Literal(s.clone()),
-                    _ => TextSource::Literal(value.clone()),
-                };
-                Some(SelectOption { value, label })
+            .map(|item| {
+                Some(SelectOption {
+                    label: coerce::text_source(item.field("label")?).ok()?,
+                    value: coerce::string(item.field("value")?).ok()?,
+                })
             })
-            .collect(),
+            .collect::<Option<_>>()
+            .unwrap_or_default(),
         _ => vec![],
     }
 }

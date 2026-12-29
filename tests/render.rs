@@ -443,7 +443,7 @@ fn select_option_groups_render_as_optgroups_with_the_remainder_last() {
         r#"{"id":"s","kind":{"$type":"Select","groups":[{"label":"Second","values":["d","b"]},{"label":"First","values":["a"]}],"label":"Pick","source":{"$type":"Static","value":[{"label":"A","value":"a"},{"label":"B","value":"b"},{"label":"C","value":"c"},{"label":"D","value":"d"}]},"value":{"$type":"Static","value":"b"}}}"#,
     );
     assert!(
-        html.contains(r#"<optgroup label="Second"><option value="b">B</option><option value="d">D</option></optgroup><optgroup label="First"><option value="a">A</option></optgroup><option value="c">C</option></select>"#),
+        html.contains(r#"<optgroup label="Second"><option value="b" selected>B</option><option value="d">D</option></optgroup><optgroup label="First"><option value="a">A</option></optgroup><option value="c">C</option></select>"#),
         "{html}"
     );
 }

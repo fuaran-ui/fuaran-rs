@@ -39,9 +39,8 @@ use crate::wire::{
     DisclosureSpec, DividerSpec, EmbedPermission, FilterSpec, FormField, FormFieldKind, FormSpec,
     GridSpec, ImageAspect, ImageFit, ImageLoading, ImageVariant, MapSpec, MathDisplay, MediaKind,
     ModalSpec, ModalityKind, Node, NodeKind, Orientation, ScrollAreaSpec, ScrollOrientation,
-    SelectOption, SelectSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue,
-    SwitchCondition, TabsSpec, TextDirection, TextFormat, TextSource, ToneVariant, TrackKind,
-    TreeItem, TreeSpec, encode_node,
+    SelectSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue, SwitchCondition, TabsSpec,
+    TextDirection, TextFormat, TextSource, ToneVariant, TrackKind, TreeItem, TreeSpec, encode_node,
 };
 use crate::wire::{CurveMethod, RangePair};
 
@@ -2702,10 +2701,83 @@ fn render_drawing(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
 
 // ─── Inputs (inert) ──────────────────────────────────────────────────────────
 
+/// An option as a control offers it: its value, and its label resolved to text.
+struct DrawnOption {
+    value: String,
+    label: String,
+}
+
+/// The options every option-bearing control offers. The placeholder of a source that
+/// could not cross the wire is no option (WIRE_FORMAT §5); an option an author gave the
+/// same value under a label of its own is one.
+fn drawn_options(ctx: &Ctx<'_>, options: &Binding) -> Vec<DrawnOption> {
+    const OPAQUE: &str = "<opaque>";
+    resolve_options(ctx.sources, options)
+        .into_iter()
+        .filter(|o| o.value != OPAQUE || !matches!(&o.label, TextSource::Literal(l) if l == OPAQUE))
+        .map(|o| DrawnOption {
+            label: render_text(ctx.sources, &o.label),
+            value: o.value,
+        })
+        .collect()
+}
+
+fn option_el(option: &DrawnOption, selected: bool) -> String {
+    text_el(
+        "option",
+        &[
+            ("value", s(option.value.clone())),
+            ("selected", AttrVal::Flag(selected)),
+        ],
+        &option.label,
+    )
+}
+
+/// The value a single-choice control holds. The empty string is no choice.
+fn chosen_value(sources: &BindingSources, value: &Binding) -> Option<String> {
+    try_string(sources, value).filter(|v| !v.is_empty())
+}
+
+/// The options of a `Choice`, which a form field and a filter chip share: a leading dash
+/// that makes "none" selectable, then the options, the held one selected.
+fn choice_options(ctx: &Ctx<'_>, options: &Binding, value: &Binding) -> String {
+    let chosen = chosen_value(ctx.sources, value);
+    let dash = DrawnOption {
+        value: String::new(),
+        label: EM_DASH.to_string(),
+    };
+    std::iter::once(option_el(&dash, chosen.is_none()))
+        .chain(
+            drawn_options(ctx, options)
+                .iter()
+                .map(|o| option_el(o, chosen.as_ref() == Some(&o.value))),
+        )
+        .collect()
+}
+
+/// The suggestions behind a `Combobox` or a `Tokens` input.
+fn datalist(ctx: &Ctx<'_>, id: String, options: &Binding) -> String {
+    let options: String = drawn_options(ctx, options)
+        .iter()
+        .map(|o| option_el(o, false))
+        .collect();
+    el("datalist", &[("id", s(id))], &options)
+}
+
 fn render_select(ctx: &Ctx<'_>, spec: &SelectSpec) -> String {
-    let options = resolve_options(ctx.sources, &spec.source);
-    // The opaque placeholder never reaches the DOM (render contract §5).
-    let options: Vec<&SelectOption> = options.iter().filter(|o| o.value != "<opaque>").collect();
+    let options = drawn_options(ctx, &spec.source);
+    let chosen: Vec<String> = if spec.multiple {
+        spec.values
+            .as_ref()
+            .map(|v| resolve_token_list(ctx.sources, v))
+            .unwrap_or_default()
+    } else {
+        spec.value
+            .as_ref()
+            .and_then(|v| chosen_value(ctx.sources, v))
+            .into_iter()
+            .collect()
+    };
     let is_disabled = spec
         .disabled
         .as_ref()
@@ -2720,13 +2792,7 @@ fn render_select(ctx: &Ctx<'_>, spec: &SelectSpec) -> String {
         .as_ref()
         .map(|p| text_el("option", &[("value", s(""))], &render_text(ctx.sources, p)))
         .unwrap_or_default();
-    let option = |o: &&SelectOption| {
-        text_el(
-            "option",
-            &[("value", s(o.value.clone()))],
-            &render_text(ctx.sources, &o.label),
-        )
-    };
+    let option = |o: &DrawnOption| option_el(o, chosen.contains(&o.value));
     // Phase 2571 — option groups (WIRE_FORMAT §3.6.30): one `<optgroup label>` per group in list
     // order holding the options it names in `source` order, then the options no group names. No
     // groups: the flat list exactly as before.
@@ -3177,6 +3243,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 ("id", s(field.id.clone())),
                 ("data-fuaran-field", s(field.id.clone())),
                 ("type", s("range")),
+                ("required", AttrVal::Flag(field.required)),
                 ("min", s(&min_str)),
                 ("max", s(&max_str)),
             ];
@@ -3228,30 +3295,15 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 ],
             )
         }
-        FormFieldKind::Choice { options, .. } => {
-            let opts = resolve_options(ctx.sources, options);
-            let options_html = format!(
-                "{}{}",
-                text_el("option", &[("value", s(""))], EM_DASH),
-                opts.iter()
-                    .filter(|o| o.value != "<opaque>")
-                    .map(|o| text_el(
-                        "option",
-                        &[("value", s(o.value.clone()))],
-                        &render_text(ctx.sources, &o.label),
-                    ))
-                    .collect::<String>()
-            );
-            el(
-                "select",
-                &[
-                    ("class", s("fuaran-form-select")),
-                    ("id", s(field.id.clone())),
-                    ("required", AttrVal::Flag(field.required)),
-                ],
-                &options_html,
-            )
-        }
+        FormFieldKind::Choice { options, value, .. } => el(
+            "select",
+            &[
+                ("class", s("fuaran-form-select")),
+                ("id", s(field.id.clone())),
+                ("required", AttrVal::Flag(field.required)),
+            ],
+            &choice_options(ctx, options, value),
+        ),
         // Phase 1113 obligations 3 and 4 - WIRE_FORMAT.md 3.6.9.
         //
         // The no-script floor is a native `<input type="text" list>` bound to a
@@ -3276,7 +3328,6 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             ..
         } => {
             let list_id = format!("{}-options", field.id);
-            let opts = resolve_options(ctx.sources, options);
             let current = try_string(ctx.sources, value).unwrap_or_default();
             let input = void_el(
                 "input",
@@ -3300,21 +3351,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("value", s(current)),
                 ],
             );
-            let list = el(
-                "datalist",
-                &[("id", s(list_id))],
-                &opts
-                    .iter()
-                    .filter(|o| o.value != "<opaque>")
-                    .map(|o| {
-                        text_el(
-                            "option",
-                            &[("value", s(o.value.clone()))],
-                            &render_text(ctx.sources, &o.label),
-                        )
-                    })
-                    .collect::<String>(),
-            );
+            let list = datalist(ctx, list_id, options);
             el(
                 "span",
                 &[("class", s("fuaran-combobox"))],
@@ -3439,117 +3476,23 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 ),
             )
         }
-        // Phase 1130 — the score. Two shapes, and which one is emitted is
-        // decided by whether anything can WRITE the value (WIRE_FORMAT.md
-        // §3.6.17 obligations 3 and 4):
-        //
-        //   * a rating nothing can write is `role="img"` carrying the whole
-        //     reading as its accessible name and taking no focus — a slider a
-        //     reader can focus and can never move is a fake affordance, and the
-        //     honest markup for a picture of a score is a picture;
-        //   * a WRITABLE rating floors on native RADIOS, one per enterable
-        //     position. Zero-JS, a `role="slider"` element can be neither
-        //     adjusted nor submitted, and NO hand-written ARIA is emitted here
-        //     for §3.6.9's reason — a static `aria-valuenow` that can never
-        //     change replaces the user agent's correct semantics with a claim
-        //     inert markup cannot keep.
-        //
-        // RECORDED KNOWN LIMIT, matching the reference host's: a writable
-        // rating whose current value is a fraction landing on no enterable
-        // position checks no radio. The floor shows the positions a reader can
-        // choose, not the average; the exact figure rides as
-        // `data-fuaran-rating-value` so it is visibly not dropped, and it is
-        // NOT claimed as coverage.
         FormFieldKind::Rating {
             value,
             max,
             allow_half,
             on_change,
-        } => {
-            let scale = *max;
-            let current = try_number(ctx.sources, value).unwrap_or(0.0);
-            let shown = current.clamp(0.0, scale as f64);
-            let reading = format!("{} out of {}", display_number(shown), scale);
-            let star_row: String = (1..=scale)
-                .map(|position| {
-                    // Whole / partial / empty, per position — the reference
-                    // host's `RatingModel.fills`. A fractional value MUST draw
-                    // a partial position rather than round: rounding would show
-                    // the reader a figure the document did not state.
-                    let fill = if shown >= position as f64 {
-                        "fuaran-rating-star-full"
-                    } else if shown > (position - 1) as f64 {
-                        "fuaran-rating-star-partial"
-                    } else {
-                        "fuaran-rating-star-empty"
-                    };
-                    void_el(
-                        "span",
-                        &[
-                            ("class", s(format!("fuaran-rating-star {fill}"))),
-                            ("aria-hidden", s("true")),
-                        ],
-                    )
-                })
-                .collect();
-            if on_change.is_none() && !is_write_back_target(value) {
-                el(
-                    "span",
-                    &[
-                        (
-                            "class",
-                            s("fuaran-form-field-control fuaran-rating fuaran-rating-static"),
-                        ),
-                        ("role", s("img")),
-                        ("aria-label", s(reading)),
-                        ("data-fuaran-field", s(field.id.clone())),
-                    ],
-                    &star_row,
-                )
-            } else {
-                let step = if *allow_half { 0.5 } else { 1.0 };
-                let positions = (scale as f64 / step).round() as i64;
-                let choices: String = (1..=positions)
-                    .map(|i| {
-                        let target = i as f64 * step;
-                        let radio = void_el(
-                            "input",
-                            &[
-                                ("type", s("radio")),
-                                ("name", s(field.id.clone())),
-                                ("value", s(display_number(target))),
-                                ("checked", AttrVal::Flag((target - shown).abs() < 1e-9)),
-                            ],
-                        );
-                        let caption = text_el(
-                            "span",
-                            &[("class", s("fuaran-rating-choice-label"))],
-                            &format!("{} out of {}", display_number(target), scale),
-                        );
-                        el(
-                            "label",
-                            &[("class", s("fuaran-rating-choice"))],
-                            &format!("{radio}{caption}"),
-                        )
-                    })
-                    .collect();
-                el(
-                    "span",
-                    &[
-                        (
-                            "class",
-                            s("fuaran-form-field-control fuaran-rating fuaran-rating-choices"),
-                        ),
-                        ("data-fuaran-field", s(field.id.clone())),
-                        (
-                            "data-fuaran-rating-value",
-                            s(format!("{} out of {}", display_number(shown), scale)),
-                        ),
-                    ],
-                    &format!("{star_row}{choices}"),
-                )
-            }
-        }
+        } => render_rating(
+            "fuaran-form-field-control fuaran-rating",
+            &[
+                ("id", s(field.id.clone())),
+                ("data-fuaran-field", s(field.id.clone())),
+            ],
+            &field.id,
+            try_number(ctx.sources, value),
+            *max,
+            *allow_half,
+            on_change.is_some() || is_write_back_target(value),
+        ),
         // Phase 1130 — the swatch. The platform's native colour input carries
         // both the ARIA and the keyboard model, so there is nothing to
         // hand-write. A value that resolves to something the element cannot
@@ -3622,24 +3565,10 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             attrs.push(("id", s(field.id.clone())));
             attrs.push(("required", AttrVal::Flag(field.required)));
             attrs.push(("value", s(current)));
-            let list = match suggestions {
-                None => String::new(),
-                Some(suggestions) => el(
-                    "datalist",
-                    &[("id", s(list_id))],
-                    &resolve_options(ctx.sources, suggestions)
-                        .iter()
-                        .filter(|o| o.value != "<opaque>")
-                        .map(|o| {
-                            text_el(
-                                "option",
-                                &[("value", s(o.value.clone()))],
-                                &render_text(ctx.sources, &o.label),
-                            )
-                        })
-                        .collect::<String>(),
-                ),
-            };
+            let list = suggestions
+                .as_ref()
+                .map(|options| datalist(ctx, list_id, options))
+                .unwrap_or_default();
             el(
                 "span",
                 &[("class", s("fuaran-tokens"))],
@@ -3647,6 +3576,97 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             )
         }
     }
+}
+
+/// Phase 1130 — the score. Two shapes, and which one is emitted is decided by whether
+/// anything can WRITE the value (WIRE_FORMAT.md §3.6.17 obligations 3 and 4):
+///
+///   * a rating nothing can write is `role="img"` carrying the whole reading as its
+///     accessible name and taking no focus — a slider a reader can focus and can never
+///     move is a fake affordance, and the honest markup for a picture of a score is a
+///     picture;
+///   * a WRITABLE rating floors on native RADIOS, one per enterable position. Zero-JS, a
+///     `role="slider"` element can be neither adjusted nor submitted, and NO hand-written
+///     ARIA is emitted here for §3.6.9's reason — a static `aria-valuenow` that can never
+///     change replaces the user agent's correct semantics with a claim inert markup cannot
+///     keep.
+///
+/// RECORDED KNOWN LIMIT, matching the reference host's: a writable rating whose current
+/// value is a fraction landing on no enterable position checks no radio. The floor shows
+/// the positions a reader can choose, not the average; the reading rides as
+/// `data-fuaran-rating-value` so it is visibly not dropped, and it is NOT claimed as
+/// coverage.
+///
+/// `identity` is what addresses the control: a form field's, or a filter chip's.
+fn render_rating(
+    class: &str,
+    identity: &[Attr],
+    name: &str,
+    current: Option<f64>,
+    max: i64,
+    allow_half: bool,
+    writable: bool,
+) -> String {
+    let shown = current.unwrap_or(0.0).clamp(0.0, max as f64);
+    let reading = |score: f64| format!("{} out of {max}", display_number(score));
+    let star_row: String = (1..=max)
+        .map(|position| {
+            // Whole / partial / empty, per position. A fractional value MUST draw a
+            // partial position rather than round: rounding would show the reader a
+            // figure the document did not state.
+            let fill = if shown >= position as f64 {
+                "fuaran-rating-star-full"
+            } else if shown > (position - 1) as f64 {
+                "fuaran-rating-star-partial"
+            } else {
+                "fuaran-rating-star-empty"
+            };
+            el(
+                "span",
+                &[
+                    ("class", s(format!("fuaran-rating-star {fill}"))),
+                    ("aria-hidden", s("true")),
+                ],
+                "",
+            )
+        })
+        .collect();
+    let shape = if writable { "choices" } else { "static" };
+    let mut attrs: Vec<Attr> = vec![("class", s(format!("{class} fuaran-rating-{shape}")))];
+    attrs.extend_from_slice(identity);
+    if !writable {
+        attrs.push(("role", s("img")));
+        attrs.push(("aria-label", s(reading(shown))));
+        return el("span", &attrs, &star_row);
+    }
+    attrs.push(("data-fuaran-rating-value", s(reading(shown))));
+    let step = if allow_half { 0.5 } else { 1.0 };
+    let positions = (max as f64 / step).round() as i64;
+    let choices: String = (1..=positions)
+        .map(|i| {
+            let target = i as f64 * step;
+            let radio = void_el(
+                "input",
+                &[
+                    ("type", s("radio")),
+                    ("name", s(name)),
+                    ("value", s(display_number(target))),
+                    ("checked", AttrVal::Flag((target - shown).abs() < 1e-9)),
+                ],
+            );
+            let caption = text_el(
+                "span",
+                &[("class", s("fuaran-rating-choice-label"))],
+                &reading(target),
+            );
+            el(
+                "label",
+                &[("class", s("fuaran-rating-choice"))],
+                &format!("{radio}{caption}"),
+            )
+        })
+        .collect();
+    el("span", &attrs, &format!("{star_row}{choices}"))
 }
 
 /// Whether the declarative write-back can arm on this slot — a `State`, a
@@ -3899,9 +3919,8 @@ fn render_segmented_choice(
     value: &Binding,
     orientation: Orientation,
 ) -> String {
-    let opts = resolve_options(ctx.sources, options);
-    let opts: Vec<&SelectOption> = opts.iter().filter(|o| o.value != "<opaque>").collect();
-    let current = try_string(ctx.sources, value);
+    let opts = drawn_options(ctx, options);
+    let current = chosen_value(ctx.sources, value);
     let option_id = |index: usize| format!("{id_namespace}-opt-{index}");
 
     if orientation == Orientation::Horizontal {
@@ -3930,7 +3949,7 @@ fn render_segmented_choice(
                         ("role", s("radio")),
                         ("tabindex", s(tab_index)),
                     ],
-                    &render_text(ctx.sources, &o.label),
+                    &o.label,
                 )
             })
             .collect();
@@ -3969,11 +3988,7 @@ fn render_segmented_choice(
                     ),
                 ],
             );
-            let label = text_el(
-                "label",
-                &[("for", s(input_id))],
-                &render_text(ctx.sources, &o.label),
-            );
+            let label = text_el("label", &[("for", s(input_id))], &o.label);
             el(
                 "div",
                 &[("class", s("fuaran-segmented-row"))],
@@ -4021,26 +4036,11 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                 ],
             )
         }
-        FormFieldKind::Choice { options, .. } => {
-            let opts = resolve_options(ctx.sources, options);
-            let options_html = format!(
-                "{}{}",
-                text_el("option", &[("value", s(""))], EM_DASH),
-                opts.iter()
-                    .filter(|o| o.value != "<opaque>")
-                    .map(|o| text_el(
-                        "option",
-                        &[("value", s(o.value.clone()))],
-                        &render_text(ctx.sources, &o.label),
-                    ))
-                    .collect::<String>()
-            );
-            el(
-                "select",
-                &[("class", s("fuaran-filter-select"))],
-                &options_html,
-            )
-        }
+        FormFieldKind::Choice { options, value, .. } => el(
+            "select",
+            &[("class", s("fuaran-filter-select"))],
+            &choice_options(ctx, options, value),
+        ),
         // Phase 1113 - the same control in the filter-chip carrier. One control
         // vocabulary since the filters/forms unification, so the emission is the
         // form field's with the chip's own class and the filter's name.
@@ -4051,7 +4051,6 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
             ..
         } => {
             let list_id = format!("{}-filter-options", spec.name);
-            let opts = resolve_options(ctx.sources, options);
             let current = try_string(ctx.sources, value).unwrap_or_default();
             let input = void_el(
                 "input",
@@ -4069,21 +4068,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                     ("data-filter-name", s(spec.name.clone())),
                 ],
             );
-            let list = el(
-                "datalist",
-                &[("id", s(list_id))],
-                &opts
-                    .iter()
-                    .filter(|o| o.value != "<opaque>")
-                    .map(|o| {
-                        text_el(
-                            "option",
-                            &[("value", s(o.value.clone()))],
-                            &render_text(ctx.sources, &o.label),
-                        )
-                    })
-                    .collect::<String>(),
-            );
+            let list = datalist(ctx, list_id, options);
             el(
                 "span",
                 &[("class", s("fuaran-combobox"))],
@@ -4123,6 +4108,22 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
             value,
             ..
         } => render_segmented_choice(ctx, &spec.name, options, value, *orientation),
+        // A chip's own write always has somewhere to go, so its rating is the writable
+        // shape whatever its value reads.
+        FormFieldKind::Rating {
+            value,
+            max,
+            allow_half,
+            ..
+        } => render_rating(
+            "fuaran-rating",
+            &[("data-filter-name", s(spec.name.clone()))],
+            &spec.name,
+            try_number(ctx.sources, value),
+            *max,
+            *allow_half,
+            true,
+        ),
         other => {
             let synthetic = FormField {
                 id: spec.name.clone(),
