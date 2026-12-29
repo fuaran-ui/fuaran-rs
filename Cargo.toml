@@ -357,6 +357,16 @@ name = "fuaran-ui"
 # decides, not the type of its column. Cast to a unit that holds the instant instead; no
 # cast rounds one. An instant the unit holds, a null, and every cast from text answer, and
 # are refused, as they were.
+#
+# Phase 3312 rides it, BREAKING in behaviour (no signature moves): what a control shows.
+# An option in a list the page's state holds shows its label as text, bound and translated
+# labels included; it showed its raw value for all but a plain label. Such a list holding
+# an item that is no option offers none. A `Select` marks the options it holds and a
+# `Choice` its one, or its dash. A writable `Rating` draws its radios beside its stars, not
+# inside them, and one in `Filters` always offers its choices. A required `Slider` carries
+# `required`. An option valued `<opaque>` under a label of its own is offered; only the
+# placeholder, which has the word as both, is dropped. What decodes, what is refused and
+# every encoded byte are as they were.
 version ="0.0.6-alpha.1"
 edition = "2024"
 rust-version = "1.85"
