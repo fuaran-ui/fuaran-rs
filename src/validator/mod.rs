@@ -2132,6 +2132,7 @@ pub fn validate_op(op: &TreeOp) -> Vec<Finding> {
         | TreeOp::PatchStyle { .. }
         | TreeOp::UpdateAccessibility { .. }
         | TreeOp::UpdateTooltip { .. }
+        | TreeOp::AppendText { .. }
         | TreeOp::UpdateState { .. }
         | TreeOp::RemoveNode { .. }
         | TreeOp::MoveNode { .. }

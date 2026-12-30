@@ -235,7 +235,8 @@ pub fn footprint_of(op: &TreeOp) -> Footprint {
         | TreeOp::UpdateStyle { target, .. }
         | TreeOp::PatchStyle { target, .. }
         | TreeOp::UpdateAccessibility { target, .. }
-        | TreeOp::UpdateTooltip { target, .. } => vertical(target, &[]),
+        | TreeOp::UpdateTooltip { target, .. }
+        | TreeOp::AppendText { target, .. } => vertical(target, &[]),
         TreeOp::ReplaceRoot { node, .. } => {
             let ids = keyed_ids(node);
             Footprint {
@@ -468,11 +469,11 @@ fn resolved_at(state: &Node, after: Option<&Node>, op: &TreeOp) -> Footprint {
                 touched,
             )
         }),
-        TreeOp::UpdateProp { target, .. } | TreeOp::ReplaceBinding { target, .. } => {
-            vertical_at(target, &|node| {
-                guarded(&one("kind"), &[], target, held_change(target, node))
-            })
-        }
+        TreeOp::UpdateProp { target, .. }
+        | TreeOp::ReplaceBinding { target, .. }
+        | TreeOp::AppendText { target, .. } => vertical_at(target, &|node| {
+            guarded(&one("kind"), &[], target, held_change(target, node))
+        }),
         TreeOp::UpdateState { target, .. } => vertical_at(target, &|node| {
             let mut touched = ids_of(&children(node, Reach::of(&[Position::StateArm])));
             touched.extend(ids_of(&inserted_nodes(op)));

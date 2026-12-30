@@ -1424,6 +1424,7 @@ fn written(op: &TreeOp) -> Option<Written<'_>> {
         | TreeOp::MoveNode { .. }
         | TreeOp::ReorderChildren { .. }
         | TreeOp::ReplaceRoot { .. }
+        | TreeOp::AppendText { .. }
         | TreeOp::Batch(_, _) => None,
     }
 }
@@ -1746,6 +1747,56 @@ fn apply_one(op: &TreeOp, root: &Node, telem: &mut Vec<OpApplyTelemetryRecord>) 
             node.tooltip = tooltip.clone();
             telem.push(OpApplyTelemetryRecord {
                 op: "UpdateTooltip",
+                target_id: target.clone(),
+            });
+            Ok(new_tree)
+        }
+        TreeOp::AppendText { target, delta, .. } => {
+            // Phase 2537 — append a string delta to the literal text of a Text
+            // or Markdown node; every other kind or non-literal text source is
+            // refused with KindMismatch.
+            let mut new_tree = root.clone();
+            let Some(node) = find_node_mut(&mut new_tree, target) else {
+                return fail(
+                    ApplyErrorCode::NodeNotFound,
+                    format!("Node '{target}' not found in tree."),
+                );
+            };
+            match &mut node.kind {
+                NodeKind::Text(spec) => match &mut spec.text {
+                    crate::wire::TextSource::Literal(existing) => existing.push_str(delta),
+                    _ => {
+                        return fail(
+                            ApplyErrorCode::KindMismatch,
+                            format!(
+                                "AppendText on node '{target}' (Text): target Text node does not carry a Literal text source."
+                            ),
+                        );
+                    }
+                },
+                NodeKind::Markdown(spec) => match &mut spec.text {
+                    crate::wire::TextSource::Literal(existing) => existing.push_str(delta),
+                    _ => {
+                        return fail(
+                            ApplyErrorCode::KindMismatch,
+                            format!(
+                                "AppendText on node '{target}' (Markdown): target Markdown node does not carry a Literal text source."
+                            ),
+                        );
+                    }
+                },
+                other => {
+                    return fail(
+                        ApplyErrorCode::KindMismatch,
+                        format!(
+                            "AppendText on node '{target}' ({}): AppendText targets only Text and Markdown nodes.",
+                            other.type_name()
+                        ),
+                    );
+                }
+            }
+            telem.push(OpApplyTelemetryRecord {
+                op: "AppendText",
                 target_id: target.clone(),
             });
             Ok(new_tree)
@@ -2099,6 +2150,7 @@ pub(crate) fn inserted_nodes(op: &TreeOp) -> Vec<&Node> {
         | TreeOp::PatchStyle { .. }
         | TreeOp::UpdateAccessibility { .. }
         | TreeOp::UpdateTooltip { .. }
+        | TreeOp::AppendText { .. }
         | TreeOp::RemoveNode { .. }
         | TreeOp::MoveNode { .. }
         | TreeOp::ReorderChildren { .. } => Vec::new(),

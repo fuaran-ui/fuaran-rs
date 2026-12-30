@@ -235,6 +235,24 @@ fn cases(family: &str, tree: &Node, n: &Node) -> Vec<Case> {
             brought: vec![(t.clone(), "$.tooltip.zzTip".to_string())],
             replaces_subtree: false,
         }],
+        "AppendText"
+            if matches!(
+                &n.kind,
+                NodeKind::Text(s) if matches!(s.text, fuaran_rs::wire::TextSource::Literal(_))
+            ) || matches!(
+                &n.kind,
+                NodeKind::Markdown(s) if matches!(s.text, fuaran_rs::wire::TextSource::Literal(_))
+            ) =>
+        {
+            vec![Case {
+                op: op_json(&format!(
+                    r#"{{"$type":"AppendText","delta":" more","target":"{t}"}}"#
+                )),
+                written: None,
+                brought: vec![],
+                replaces_subtree: false,
+            }]
+        }
         "UpdateState" => vec![Case {
             op: op_json(&format!(
                 r#"{{"$type":"UpdateState","state":{{"zzState":1}},"target":"{t}"}}"#
@@ -314,6 +332,7 @@ fn cases(family: &str, tree: &Node, n: &Node) -> Vec<Case> {
 }
 
 const FAMILIES: &[&str] = &[
+    "AppendText",
     "Batch",
     "EditNode",
     "InsertChild",

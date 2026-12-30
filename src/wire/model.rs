@@ -591,7 +591,8 @@ impl TreeOp {
             | TreeOp::UpdateProp { kept, .. }
             | TreeOp::UpdateState { kept, .. }
             | TreeOp::UpdateStyle { kept, .. }
-            | TreeOp::UpdateTooltip { kept, .. } => kept,
+            | TreeOp::UpdateTooltip { kept, .. }
+            | TreeOp::AppendText { kept, .. } => kept,
         }
     }
 

@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "ed1379f1b976fccbdf60920b07aace83529c986d483cca7f977412102b2429d4";
+pub const IDL_SHA256: &str = "090a083188fdd0b26414f13d30e1bf9d4df67b327029becd357929616425e751";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -469,6 +469,7 @@ pub(crate) const TEXT_SOURCE_TAGS: &[&str] = &[
 ];
 
 pub(crate) const TREE_OP_TAGS: &[&str] = &[
+    "AppendText",
     "Batch",
     "EditNode",
     "InsertChild",
@@ -2650,6 +2651,13 @@ pub struct Node {
 /// [`TreeOp::kept_members`]. An authored op carries `KeptMembers::empty()`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeOp {
+    /// Phase 2537 — appends `delta` to the literal text of a `Text` or `Markdown` node.
+    AppendText {
+        delta: String,
+        target: NodeId,
+        /// The op's host-only kept slot (Phase 2957): see [`TreeOp::kept_members`].
+        kept: KeptMembers,
+    },
     Batch(Vec<TreeOp>, KeptMembers),
     EditNode {
         new_kind: NodeKind,
@@ -4960,6 +4968,9 @@ pub(super) mod gen_encode {
 
     pub(in super::super) fn tree_op(v: &TreeOp) -> String {
         match v {
+            TreeOp::AppendText { delta: m_delta, target: m_target, kept: m_kept } => {
+            encode_kept(m_kept, case_obj("AppendText", vec![field("delta", s(m_delta)), field("target", s(m_target))]))
+            }
             TreeOp::Batch(m_0, m_1) => {
             encode_kept(m_1, case_obj("Batch", vec![field("ops", enc_list(m_0, tree_op))]))
             }
@@ -7264,6 +7275,7 @@ pub(super) mod gen_decode {
         let _guard = enter_op(path)?;
         let fields = as_obj(path, j)?;
         match disc(path, fields)? {
+            "AppendText" => decode_tree_op_ast_append_text(path, fields),
             "Batch" => decode_tree_op_ast_batch(path, fields),
             "EditNode" => decode_tree_op_ast_edit_node(path, fields),
             "InsertChild" => decode_tree_op_ast_insert_child(path, fields),
@@ -7280,6 +7292,13 @@ pub(super) mod gen_decode {
             "UpdateTooltip" => decode_tree_op_ast_update_tooltip(path, fields),
             other => Err(unknown_du_case(path, other, TREE_OP_TAGS)),
         }
+    }
+
+    pub(in super::super) fn decode_tree_op_ast_append_text(path: &str, fields: &Fields) -> DResult<TreeOp> {
+        let m_delta = field_req(path, fields, "delta", &[], "TreeOp.AppendText.delta: string", dec_string)?;
+        let m_target = field_req(path, fields, "target", &[], "TreeOp.AppendText.target: string", dec_string)?;
+        let m_kept = decode_kept(path, fields)?;
+        Ok(TreeOp::AppendText { delta: m_delta, target: m_target, kept: m_kept })
     }
 
     pub(in super::super) fn decode_tree_op_ast_batch(path: &str, fields: &Fields) -> DResult<TreeOp> {

@@ -585,3 +585,43 @@ fn the_trait_ops_replace_and_remove_their_slot() {
         );
     }
 }
+
+#[test]
+fn append_text_applies_to_literal_text_and_markdown_and_refuses_others() {
+    let cases = [
+        (
+            r#"{"$type":"AppendText","delta":" world","target":"t"}"#,
+            r#"{"id":"t","kind":{"$type":"Text","text":"Hello"}}"#,
+            r#"{"id":"t","kind":{"$type":"Text","text":"Hello world"}}"#,
+        ),
+        (
+            r#"{"$type":"AppendText","delta":"","target":"t"}"#,
+            r#"{"id":"t","kind":{"$type":"Text","text":"Hello"}}"#,
+            r#"{"id":"t","kind":{"$type":"Text","text":"Hello"}}"#,
+        ),
+        (
+            r#"{"$type":"AppendText","delta":" **bold**","target":"m"}"#,
+            r#"{"id":"m","kind":{"$type":"Markdown","text":"Answer"}}"#,
+            r#"{"id":"m","kind":{"$type":"Markdown","text":"Answer **bold**"}}"#,
+        ),
+    ];
+    for (edit, tree, want) in cases {
+        let out = apply(&node(tree), &op(edit)).expect("AppendText applies");
+        assert_eq!(encode_node(&out.new_tree), want, "{edit}");
+    }
+    let append_op = op(r#"{"$type":"AppendText","delta":"x","target":"n"}"#);
+    for bad in [
+        r#"{"id":"n","kind":{"$type":"Heading","level":2,"text":"Title"}}"#,
+        r#"{"id":"n","kind":{"$type":"Text","text":{"$type":"I18n","args":{},"key":"k"}}}"#,
+        r#"{"id":"n","kind":{"$type":"Markdown","text":{"$type":"Bound","binding":{"$type":"State","key":"s"}}}}"#,
+    ] {
+        assert_code(apply(&node(bad), &append_op), ApplyErrorCode::KindMismatch);
+    }
+    assert_code(
+        apply(
+            &node(r#"{"id":"other","kind":{"$type":"Text","text":"Hi"}}"#),
+            &append_op,
+        ),
+        ApplyErrorCode::NodeNotFound,
+    );
+}

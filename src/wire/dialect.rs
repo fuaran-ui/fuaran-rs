@@ -530,6 +530,12 @@ pub(super) const FIELDS: &[FieldEntry] = &[
         NODE_ID,
     ),
     (
+        "TreeOp.AppendText",
+        "target",
+        &[("target", "NodeId")],
+        NODE_ID,
+    ),
+    (
         "TreeOp.RemoveNode",
         "target",
         &[("target", "NodeId")],
@@ -1785,6 +1791,10 @@ setting no member removes it."#,
     (
         "TreeOp::UpdateTooltip",
         r#"Phase 2527 — sets the target's `tooltip`, or clears it on `None`."#,
+    ),
+    (
+        "TreeOp::AppendText",
+        r#"Phase 2537 — appends `delta` to the literal text of a `Text` or `Markdown` node."#,
     ),
 ];
 
