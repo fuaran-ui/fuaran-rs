@@ -455,10 +455,10 @@ fn walk_node_kind(kind: &NodeKind, seeds: &mut HashMap<String, JVal>) {
             } in columns
             {
                 match kind {
-                    CellKindErased::Button { label } => walk_text_source(label, seeds),
-                    CellKindErased::ButtonGroup { labels } => {
-                        for l in labels {
-                            walk_text_source(l, seeds);
+                    CellKindErased::Button { label, .. } => walk_text_source(label, seeds),
+                    CellKindErased::ButtonGroup { buttons } => {
+                        for item in buttons {
+                            walk_text_source(&item.label, seeds);
                         }
                     }
                     CellKindErased::Text

@@ -1107,17 +1107,6 @@ pub(super) fn encode_binding_params(params: &Option<Vec<TransformParam>>) -> Opt
         .map(|p| enc_list(p, transform_param))
 }
 
-/// `CellKindErased.ButtonGroup.buttons` — each item is inlined to its label; its
-/// click handler is the closure sentinel.
-pub(super) fn encode_button_group(labels: &[TextSource]) -> Option<String> {
-    Some(enc_list(labels, |label| {
-        obj(vec![
-            field("label", text_source(label)),
-            field("onClick", CLOSURE.to_string()),
-        ])
-    }))
-}
-
 /// `CellKindErased.TonedPill.map` — the lookup table, as an object keyed by the
 /// row value (`obj` sorts, so the `BTreeMap`'s order is a convenience).
 pub(super) fn encode_tone_map(map: &BTreeMap<String, ToneVariant>) -> Option<String> {

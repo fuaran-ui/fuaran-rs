@@ -4246,6 +4246,69 @@ fn push_cell_value_span(format: &CellFormat, value: &CellVal<'_>, out: &mut Stri
     out.push_str("</span>");
 }
 
+/// Phase 3363 (D107) — evaluate declarative row-field predicates (`whenField`,
+/// `whenEquals`, `disabledField`, `labelField`) for one action button against
+/// a single resolved row, parity-locked with `.NET` `GridModel.evalRowButton`.
+/// Returns `None` when hidden, or `Some((disabled, label))` when visible.
+fn eval_row_button(
+    row: &JVal,
+    sources: &BindingSources,
+    fallback_label: &TextSource,
+    when_field: Option<&str>,
+    when_equals: Option<&str>,
+    disabled_field: Option<&str>,
+    label_field: Option<&str>,
+) -> Option<(bool, String)> {
+    if let Some(wf) = when_field {
+        let cell = row.field(wf);
+        let visible = if let Some(expected) = when_equals {
+            match cell {
+                Some(JVal::Str(v)) => v.as_str() == expected,
+                Some(JVal::Bool(v)) => (if *v { "true" } else { "false" }) == expected,
+                Some(JVal::Num(v)) => format_number(&CellFormat::None, *v) == expected,
+                _ => false,
+            }
+        } else {
+            matches!(cell, Some(JVal::Bool(true)))
+        };
+        if !visible {
+            return None;
+        }
+    }
+
+    let disabled = disabled_field.is_some_and(|df| matches!(row.field(df), Some(JVal::Bool(true))));
+
+    let label = label_field
+        .and_then(|lf| match row.field(lf) {
+            Some(JVal::Str(v)) if !v.is_empty() => Some(v.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| render_text(sources, fallback_label));
+
+    Some((disabled, label))
+}
+
+fn push_row_button(out: &mut String, disabled: bool, label: &str) {
+    if disabled {
+        push_text_el(
+            out,
+            "button",
+            &[
+                ("class", s("fuaran-grid-cell-button")),
+                ("disabled", AttrVal::Flag(true)),
+            ],
+            label,
+        );
+    } else {
+        push_text_el(
+            out,
+            "button",
+            &[("class", s("fuaran-grid-cell-button"))],
+            label,
+        );
+    }
+}
+
 fn render_grid_cell_into(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal, out: &mut String) {
     let value = project_cell(col, row);
     match &col.kind {
@@ -4271,21 +4334,39 @@ fn render_grid_cell_into(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal, out: &mu
         CellKindErased::Checkbox => {
             out.push_str("<input type=\"checkbox\" />");
         }
-        CellKindErased::Button { label } => push_text_el(
-            out,
-            "button",
-            &[("class", s("fuaran-grid-cell-button"))],
-            &render_text(ctx.sources, label),
-        ),
-        CellKindErased::ButtonGroup { labels } => {
+        CellKindErased::Button {
+            label,
+            when_field,
+            when_equals,
+            disabled_field,
+            label_field,
+        } => {
+            if let Some((disabled, text)) = eval_row_button(
+                row,
+                ctx.sources,
+                label,
+                when_field.as_deref(),
+                when_equals.as_deref(),
+                disabled_field.as_deref(),
+                label_field.as_deref(),
+            ) {
+                push_row_button(out, disabled, &text);
+            }
+        }
+        CellKindErased::ButtonGroup { buttons } => {
             out.push_str("<span class=\"fuaran-grid-cell-button-group\">");
-            for label in labels {
-                push_text_el(
-                    out,
-                    "button",
-                    &[("class", s("fuaran-grid-cell-button"))],
-                    &render_text(ctx.sources, label),
-                );
+            for item in buttons {
+                if let Some((disabled, text)) = eval_row_button(
+                    row,
+                    ctx.sources,
+                    &item.label,
+                    item.when_field.as_deref(),
+                    item.when_equals.as_deref(),
+                    item.disabled_field.as_deref(),
+                    item.label_field.as_deref(),
+                ) {
+                    push_row_button(out, disabled, &text);
+                }
             }
             out.push_str("</span>");
         }

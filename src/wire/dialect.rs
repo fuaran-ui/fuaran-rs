@@ -49,16 +49,10 @@ pub(super) const TYPE_NAMES: &[(&str, &str)] = &[
 
 /// IDL records this host has no Rust type for: each is inlined into the one
 /// position that carries it, as that position's dialect entry says.
-pub(super) const INLINED: &[(&str, &str)] = &[
-    (
-        "ButtonGroupItem",
-        "inlined into CellKindErased::ButtonGroup, which carries the labels only",
-    ),
-    (
-        "DateTimeRangePair",
-        "inlined into the DateTimeRange control's value binding",
-    ),
-];
+pub(super) const INLINED: &[(&str, &str)] = &[(
+    "DateTimeRangePair",
+    "inlined into the DateTimeRange control's value binding",
+)];
 
 /// IDL unions this host models by hand in `model.rs`, because its case set is not
 /// the IDL's. The tag set is still generated, for the decoder's refusal hints.
@@ -317,16 +311,10 @@ pub(super) const FIELDS: &[FieldEntry] = &[
         "the hosted source is decoded into TransformSource (embedded data or a live \
          binding)",
     ),
-    // ── CellFormat / CellKindErased ────────────────────────────────────────
+    // ── CellFormat / CellKindErased / ButtonGroupItem ──────────────────────
+    ("ButtonGroupItem", "onClick", &[], CLOSURE_UNMODELLED),
     ("CellFormat.Custom", "fn", &[], CLOSURE_UNMODELLED),
     ("CellKindErased.Button", "onClick", &[], CLOSURE_UNMODELLED),
-    (
-        "CellKindErased.ButtonGroup",
-        "buttons",
-        &[("labels", "Vec<TextSource>")],
-        "each ButtonGroupItem is inlined to its label: its only other member is a closure \
-         this host does not carry",
-    ),
     ("CellKindErased.Checkbox", "get", &[], CLOSURE_UNMODELLED),
     (
         "CellKindErased.Checkbox",
@@ -1940,13 +1928,6 @@ pub(super) const ENCODE_HOOKS: &[(&str, &str, &str, Hook, &str)] = &[
         "§3.3 omits the slot when empty: Some(empty) is the same fact as None",
     ),
     (
-        "CellKindErased.ButtonGroup",
-        "buttons",
-        "encode_button_group",
-        Hook::Shape,
-        "each item is inlined to its label; the click handler is the sentinel",
-    ),
-    (
         "CellKindErased.TonedPill",
         "map",
         "encode_tone_map",
@@ -2057,13 +2038,6 @@ pub(super) const DECODE_HOOKS: &[(&str, &str, &str, Hook, &str)] = &[
         "decode_aria_role",
         Hook::Shape,
         "a hosted JSON position this host carries as the role's token string",
-    ),
-    (
-        "CellKindErased.ButtonGroup",
-        "buttons",
-        "decode_button_group",
-        Hook::Shape,
-        "each button object contributes its label; the click handler is the sentinel",
     ),
     (
         "CellKindErased.TonedPill",
@@ -2370,6 +2344,18 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "check_skeleton",
         Check::Post,
         "the §21.9 row bound",
+    ),
+    (
+        "ButtonGroupItem",
+        "check_button_group_item",
+        Check::Post,
+        "Phase 3363 (D107) — non-blank field names and whenEquals requiring whenField",
+    ),
+    (
+        "CellKindErased.Button",
+        "check_cell_kind_button",
+        Check::Post,
+        "Phase 3363 (D107) — non-blank field names and whenEquals requiring whenField",
     ),
     (
         "FieldRule",

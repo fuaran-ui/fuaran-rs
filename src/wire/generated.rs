@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "027dc473b30d7aa7a3ad0b41f06d76d29abe60b67152badabb7f41d574fb139c";
+pub const IDL_SHA256: &str = "2fb60fea0ac09330301dc3541a3a3fd6dc5713af7111305b95ec0db3055136ba";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -1236,6 +1236,15 @@ pub struct AffordanceAlias {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ButtonGroupItem {
+    pub label: TextSource,
+    pub when_field: Option<String>,
+    pub when_equals: Option<String>,
+    pub disabled_field: Option<String>,
+    pub label_field: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChartHandle {
     pub label: TextSource,
     pub moves: ChartHandleMove,
@@ -2015,10 +2024,14 @@ pub enum CellKindErased {
     /// `onClick` closure — always emitted.
     Button {
         label: TextSource,
+        when_field: Option<String>,
+        when_equals: Option<String>,
+        disabled_field: Option<String>,
+        label_field: Option<String>,
     },
     /// Each button's `onClick` closure — always emitted.
     ButtonGroup {
-        labels: Vec<TextSource>,
+        buttons: Vec<ButtonGroupItem>,
     },
     Link,
     Pill,
@@ -3810,6 +3823,24 @@ pub(super) mod gen_encode {
         obj(vec![field("alias", s(m_alias)), field("value", s(m_value))])
     }
 
+    pub(in super::super) fn button_group_item(v: &ButtonGroupItem) -> String {
+        let ButtonGroupItem { label: m_label, when_field: m_when_field, when_equals: m_when_equals, disabled_field: m_disabled_field, label_field: m_label_field } = v;
+        let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("onClick", CLOSURE.to_string())];
+        if let Some(x) = m_when_field {
+            f.push(field("whenField", s(x)));
+        }
+        if let Some(x) = m_when_equals {
+            f.push(field("whenEquals", s(x)));
+        }
+        if let Some(x) = m_disabled_field {
+            f.push(field("disabledField", s(x)));
+        }
+        if let Some(x) = m_label_field {
+            f.push(field("labelField", s(x)));
+        }
+        obj(f)
+    }
+
     pub(in super::super) fn chart_handle(v: &ChartHandle) -> String {
         let ChartHandle { label: m_label, moves: m_moves, state_key: m_state_key, step: m_step } = v;
         let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("moves", chart_handle_move(m_moves)), field("stateKey", s(m_state_key))];
@@ -4620,15 +4651,24 @@ pub(super) mod gen_encode {
             CellKindErased::Checkbox => {
             case_obj("Checkbox", vec![field("get", CLOSURE.to_string()), field("onToggle", CLOSURE.to_string())])
             }
-            CellKindErased::Button { label: m_label } => {
-            case_obj("Button", vec![field("label", text_source(m_label)), field("onClick", CLOSURE.to_string())])
+            CellKindErased::Button { label: m_label, when_field: m_when_field, when_equals: m_when_equals, disabled_field: m_disabled_field, label_field: m_label_field } => {
+            let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("onClick", CLOSURE.to_string())];
+            if let Some(x) = m_when_field {
+                f.push(field("whenField", s(x)));
             }
-            CellKindErased::ButtonGroup { labels: m_labels } => {
-            let mut f: Vec<Field> = vec![];
-            if let Some(j) = encode_button_group(m_labels) {
-                f.push(field("buttons", j));
+            if let Some(x) = m_when_equals {
+                f.push(field("whenEquals", s(x)));
             }
-            case_obj("ButtonGroup", f)
+            if let Some(x) = m_disabled_field {
+                f.push(field("disabledField", s(x)));
+            }
+            if let Some(x) = m_label_field {
+                f.push(field("labelField", s(x)));
+            }
+            case_obj("Button", f)
+            }
+            CellKindErased::ButtonGroup { buttons: m_buttons } => {
+            case_obj("ButtonGroup", vec![field("buttons", enc_list(m_buttons, button_group_item))])
             }
             CellKindErased::Link => {
             case_obj("Link", vec![field("hrefFn", CLOSURE.to_string()), field("labelFn", CLOSURE.to_string())])
@@ -5931,6 +5971,19 @@ pub(super) mod gen_decode {
         Ok(AffordanceAlias { alias: m_alias, value: m_value })
     }
 
+    pub(in super::super) fn decode_button_group_item(path: &str, j: &JVal) -> DResult<ButtonGroupItem> {
+        let fields = as_obj(path, j)?;
+        let m_label = field_req(path, fields, "label", &[], "ButtonGroupItem.label: TextSource", decode_text_source)?;
+        host_only(fields, "onClick");
+        let m_when_field = field_opt(path, fields, "whenField", &[], dec_string)?;
+        let m_when_equals = field_opt(path, fields, "whenEquals", &[], dec_string)?;
+        let m_disabled_field = field_opt(path, fields, "disabledField", &[], dec_string)?;
+        let m_label_field = field_opt(path, fields, "labelField", &[], dec_string)?;
+        let v = ButtonGroupItem { label: m_label, when_field: m_when_field, when_equals: m_when_equals, disabled_field: m_disabled_field, label_field: m_label_field };
+        check_button_group_item(path, fields, &v)?;
+        Ok(v)
+    }
+
     pub(in super::super) fn decode_chart_handle(path: &str, j: &JVal) -> DResult<ChartHandle> {
         let fields = as_obj(path, j)?;
         let m_label = field_req(path, fields, "label", &[], "ChartHandle.label: TextSource", decode_text_source)?;
@@ -6674,12 +6727,18 @@ pub(super) mod gen_decode {
     pub(in super::super) fn decode_cell_kind_erased_button(path: &str, fields: &Fields) -> DResult<CellKindErased> {
         let m_label = field_req(path, fields, "label", &[], "CellKindErased.Button.label: TextSource", decode_text_source)?;
         host_only(fields, "onClick");
-        Ok(CellKindErased::Button { label: m_label })
+        let m_when_field = field_opt(path, fields, "whenField", &[], dec_string)?;
+        let m_when_equals = field_opt(path, fields, "whenEquals", &[], dec_string)?;
+        let m_disabled_field = field_opt(path, fields, "disabledField", &[], dec_string)?;
+        let m_label_field = field_opt(path, fields, "labelField", &[], dec_string)?;
+        let v = CellKindErased::Button { label: m_label, when_field: m_when_field, when_equals: m_when_equals, disabled_field: m_disabled_field, label_field: m_label_field };
+        check_cell_kind_button(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_cell_kind_erased_button_group(path: &str, fields: &Fields) -> DResult<CellKindErased> {
-        let m_labels = decode_button_group(path, fields)?;
-        Ok(CellKindErased::ButtonGroup { labels: m_labels })
+        let m_buttons = field_req(path, fields, "buttons", &[], "CellKindErased.ButtonGroup.buttons: list of ButtonGroupItem", |p, j| dec_list(p, j, decode_button_group_item))?;
+        Ok(CellKindErased::ButtonGroup { buttons: m_buttons })
     }
 
     pub(in super::super) fn decode_cell_kind_erased_link(_path: &str, fields: &Fields) -> DResult<CellKindErased> {
@@ -7898,8 +7957,12 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "BoxLayout.Masonry",
     "BoxLayout.Masonry.cols",
     "BoxLayout.Masonry.gap",
+    "ButtonGroupItem.disabledField",
     "ButtonGroupItem.label",
+    "ButtonGroupItem.labelField",
     "ButtonGroupItem.onClick",
+    "ButtonGroupItem.whenEquals",
+    "ButtonGroupItem.whenField",
     "CallResultTarget.Query",
     "CallResultTarget.Query.name",
     "CallResultTarget.State",
@@ -7927,8 +7990,12 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "CellFormat.SignificantDigits",
     "CellFormat.SignificantDigits.digits",
     "CellKindErased.Button",
+    "CellKindErased.Button.disabledField",
     "CellKindErased.Button.label",
+    "CellKindErased.Button.labelField",
     "CellKindErased.Button.onClick",
+    "CellKindErased.Button.whenEquals",
+    "CellKindErased.Button.whenField",
     "CellKindErased.ButtonGroup",
     "CellKindErased.ButtonGroup.buttons",
     "CellKindErased.Checkbox",

@@ -2442,3 +2442,37 @@ fn appearance_and_surface_role_classes_emit_before_dir_and_omit_when_auto() {
     assert!(btn.contains("fuaran-appearance-plain"), "{btn}");
     assert!(btn.contains("<button"), "{btn}");
 }
+
+// Phase 3363 (D107) — row-varying DataGrid action cells.
+#[test]
+fn bound_grid_row_varying_action_cells_render_per_row() {
+    let html = render(
+        r#"{"id":"grid-row-varying-actions","kind":{"$type":"DataGrid","columns":[{"field":"name","kind":{"$type":"Text"},"label":"Name"},{"kind":{"$type":"ButtonGroup","buttons":[{"disabledField":"isPending","label":"Archive","labelField":"archiveLabel","onClick":"<closure>","whenEquals":"active","whenField":"status"},{"disabledField":"isPending","label":"Restore","onClick":"<closure>","whenEquals":"archived","whenField":"status"},{"disabledField":"isPending","label":"Delete","onClick":"<closure>","whenEquals":"archived","whenField":"status"}]},"label":"Actions"},{"kind":{"$type":"Button","disabledField":"isPending","label":"Promote","labelField":"promoteLabel","onClick":"<closure>","whenField":"canPromote"},"label":"Promote"}],"rowKeyField":"name","source":{"$type":"Transform","pipeline":[],"source":{"columns":{"archiveLabel":{"validity":[true,true,true,true],"values":["","Archiving...","",""]},"canPromote":{"validity":[true,true,true,true],"values":[true,false,false,false]},"isPending":{"validity":[true,true,true,true],"values":[false,true,false,false]},"name":{"validity":[true,true,true,true],"values":["Alpha","Beta","Gamma","Delta"]},"promoteLabel":{"validity":[true,true,true,true],"values":["Promote now","","",""]},"status":{"validity":[true,true,true,true],"values":["active","active","archived","pending"]}},"schema":[{"name":"name","type":"string"},{"name":"status","type":"string"},{"name":"isPending","type":"bool"},{"name":"canPromote","type":"bool"},{"name":"archiveLabel","type":"string"},{"name":"promoteLabel","type":"string"}]}}}}"#,
+    );
+    assert!(
+        html.contains(r#"<span class="fuaran-grid-cell-button-group"><button class="fuaran-grid-cell-button">Archive</button></span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<td class="fuaran-grid-cell"><button class="fuaran-grid-cell-button">Promote now</button></td>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="fuaran-grid-cell-button-group"><button class="fuaran-grid-cell-button" disabled>Archiving...</button></span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="fuaran-grid-cell-button-group"><button class="fuaran-grid-cell-button">Restore</button><button class="fuaran-grid-cell-button">Delete</button></span>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<span class="fuaran-grid-cell-button-group"></span>"#),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches(r#"<td class="fuaran-grid-cell"></td>"#)
+            .count(),
+        3,
+        "{html}"
+    );
+}

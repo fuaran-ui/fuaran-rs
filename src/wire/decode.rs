@@ -2609,16 +2609,6 @@ pub(super) fn opt_binding_slot(
     }
 }
 
-pub(super) fn req_text_source(
-    path: &str,
-    fields: &Fields,
-    key: &str,
-    expected: &str,
-) -> DResult<TextSource> {
-    let v = req(path, fields, key, expected)?;
-    decode_text_source(&format!("{path}.{key}"), v)
-}
-
 /// Phase 1537 — fail when a `Confirm` is reachable from `action`. Confirmation
 /// is bounded at ONE question: a dialogue that answers a dialogue is a modal
 /// stack the reader cannot escape, and it expresses no intent a single question
@@ -3952,16 +3942,70 @@ pub(super) fn decode_toned_pill_map(
     decode_tone_map(&format!("{path}.map"), map_j)
 }
 
-/// `CellKindErased.ButtonGroup.buttons` — each button object contributes its
-/// label; the click handler is the sentinel.
-pub(super) fn decode_button_group(path: &str, fields: &Fields) -> DResult<Vec<TextSource>> {
-    field_req(path, fields, "buttons", &[], "button group list", |p, j| {
-        dec_list(p, j, |bp, item| {
-            let bf = as_obj(bp, item)?;
-            host_only(bf, "onClick");
-            req_text_source(bp, bf, "label", "button label TextSource")
-        })
-    })
+/// Phase 3363 (D107) — enforce row-field predicate invariants on both
+/// `CellKindErased::Button` and `ButtonGroupItem`: `whenField`, `disabledField`,
+/// and `labelField` must be non-empty/non-whitespace when present, and
+/// `whenEquals` requires `whenField`.
+fn check_row_button_predicates(
+    path: &str,
+    when_field: &Option<String>,
+    when_equals: &Option<String>,
+    disabled_field: &Option<String>,
+    label_field: &Option<String>,
+) -> DResult<()> {
+    for (name, val) in [
+        ("whenField", when_field),
+        ("disabledField", disabled_field),
+        ("labelField", label_field),
+    ] {
+        if let Some(s) = val {
+            if s.trim().is_empty() {
+                return Err(wrong_type(
+                    &format!("{path}.{name}"),
+                    "a non-empty field name string",
+                ));
+            }
+        }
+    }
+    if when_equals.is_some() && when_field.is_none() {
+        return Err(wrong_type(
+            &format!("{path}.whenEquals"),
+            "whenField to be present alongside whenEquals",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_button_group_item(
+    path: &str,
+    _fields: &Fields,
+    item: &ButtonGroupItem,
+) -> DResult<()> {
+    check_row_button_predicates(
+        path,
+        &item.when_field,
+        &item.when_equals,
+        &item.disabled_field,
+        &item.label_field,
+    )
+}
+
+pub(super) fn check_cell_kind_button(
+    path: &str,
+    _fields: &Fields,
+    kind: &CellKindErased,
+) -> DResult<()> {
+    if let CellKindErased::Button {
+        when_field,
+        when_equals,
+        disabled_field,
+        label_field,
+        ..
+    } = kind
+    {
+        check_row_button_predicates(path, when_field, when_equals, disabled_field, label_field)?;
+    }
+    Ok(())
 }
 
 /// `BoxLayout` — a `Grid` naming neither a column count nor a template is `Auto`.
