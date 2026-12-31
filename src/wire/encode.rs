@@ -1173,6 +1173,7 @@ pub(super) fn encode_switch_case(child: &Node, condition: &SwitchCondition) -> S
 
 /// `FormField` — its control's `value` is omitted when it is the auto-binding the
 /// field id implies (see `form_field_kind`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn encode_form_field(
     id: &str,
     kind: &FormFieldKind,
@@ -1181,6 +1182,7 @@ pub(super) fn encode_form_field(
     help: &Option<TextSource>,
     rule: &Option<FieldRule>,
     declared: &Option<Affordance>,
+    disabled: &Option<Binding>,
 ) -> String {
     let mut fields = vec![
         field("id", s(id)),
@@ -1204,20 +1206,33 @@ pub(super) fn encode_form_field(
     if let Some(declared) = declared {
         fields.push(field("affordance", affordance(declared)));
     }
+    // Phase 3364 (D108) — optional reactive disabled binding, absent at `None`.
+    if let Some(disabled) = disabled {
+        fields.push(field("disabled", binding(disabled)));
+    }
     obj(fields)
 }
 
 /// `FilterSpec` — its control's `value` is omitted when it is the auto-binding the
 /// chip name implies (see `form_field_kind`).
-pub(super) fn encode_filter_spec(kind: &FormFieldKind, label: &TextSource, name: &str) -> String {
-    obj(vec![
+pub(super) fn encode_filter_spec(
+    kind: &FormFieldKind,
+    label: &TextSource,
+    name: &str,
+    disabled: &Option<Binding>,
+) -> String {
+    let mut fields = vec![
         field(
             "kind",
             form_field_kind(ControlAutoBind::FilterChip(name), kind),
         ),
         field("label", text_source(label)),
         field("name", s(name)),
-    ])
+    ];
+    if let Some(disabled) = disabled {
+        fields.push(field("disabled", binding(disabled)));
+    }
+    obj(fields)
 }
 
 // ─── Public surface ──────────────────────────────────────────────────────────

@@ -631,9 +631,13 @@ fn walk_node_kind(kind: &NodeKind, seeds: &mut HashMap<String, JVal>) {
                 kind,
                 label,
                 name: _,
+                disabled,
             } in items
             {
-                // "kind" < "label" < "name"
+                // "disabled" < "kind" < "label" < "name"
+                if let Some(d) = disabled {
+                    walk_binding(d, seeds);
+                }
                 walk_form_field_kind(None, kind, seeds);
                 walk_text_source(label, seeds);
             }
@@ -1137,8 +1141,12 @@ fn walk_form_field(ff: &FormField, seeds: &mut HashMap<String, JVal>) {
         help,
         rule,
         affordance: _,
+        disabled,
     } = ff;
-    // "affordance" < "help" < "id" < "kind" < "label" < "required" < "rule"
+    // "affordance" < "disabled" < "help" < "id" < "kind" < "label" < "required" < "rule"
+    if let Some(d) = disabled {
+        walk_binding(d, seeds);
+    }
     if let Some(h) = help {
         walk_text_source(h, seeds);
     }

@@ -247,6 +247,7 @@ fn slider_corpus_validate_and_render() {
                     value: StaticValue::Ast(JVal::Num(50.0)),
                 },
             },
+            disabled: None,
         }]),
         state: Default::default(),
         style: Default::default(),
@@ -279,5 +280,6 @@ fn slider_corpus_validate_and_render() {
         help: None,
         rule: None,
         affordance: None,
+        disabled: None,
     };
 }

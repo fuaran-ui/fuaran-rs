@@ -451,6 +451,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                     // model. Carried through unchanged rather than silently mapped.
                     rule: f.rule.clone(),
                     affordance: f.affordance.clone(),
+                    disabled: f.disabled.clone(),
                 })
                 .collect(),
             on_submit: spec.on_submit.clone(),
@@ -464,6 +465,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                     kind: f.kind.clone(),
                     label: map_text(sources, &f.label),
                     name: f.name.clone(),
+                    disabled: f.disabled.clone(),
                 })
                 .collect(),
         ),

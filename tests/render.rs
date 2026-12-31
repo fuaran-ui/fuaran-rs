@@ -2476,3 +2476,22 @@ fn bound_grid_row_varying_action_cells_render_per_row() {
         "{html}"
     );
 }
+
+// Phase 3364 (D108) — optional disabled: Binding<bool> on FilterSpec and FormField.
+#[test]
+fn disabled_filter_chip_and_form_field_render_disabled_semantics() {
+    let filters_html = render(
+        r#"{"id":"filters-disabled-chip","kind":{"$type":"Filters","items":[{"disabled":{"$type":"Static","value":true},"kind":{"$type":"Toggle","value":{"$type":"Static","value":false}},"label":{"$type":"Literal","text":"Locked toggle"},"name":"locked"},{"kind":{"$type":"Toggle","value":{"$type":"Static","value":true}},"label":{"$type":"Literal","text":"Active toggle"},"name":"active"}]}}"#,
+    );
+    assert!(
+        filters_html.contains("fuaran-filter-disabled"),
+        "{filters_html}"
+    );
+    assert!(filters_html.contains(" disabled"), "{filters_html}");
+
+    let form_html = render(
+        r#"{"id":"form-disabled-field","kind":{"$type":"Form","fields":[{"disabled":{"$type":"Static","value":true},"id":"lockedEmail","kind":{"$type":"Text","inputType":"Email","value":{"$type":"Static","value":"locked@example.com"}},"label":{"$type":"Literal","text":"Email"},"required":true},{"id":"notes","kind":{"$type":"Text","inputType":"Plain","value":{"$type":"Static","value":"Editable"}},"label":{"$type":"Literal","text":"Notes"},"required":false}],"onSubmit":{"$type":"Chain","ops":[]},"submitLabel":"Save"}}"#,
+    );
+    assert!(form_html.contains("fuaran-field-disabled"), "{form_html}");
+    assert!(form_html.contains(" disabled"), "{form_html}");
+}

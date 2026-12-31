@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "2fb60fea0ac09330301dc3541a3a3fd6dc5713af7111305b95ec0db3055136ba";
+pub const IDL_SHA256: &str = "30e0c05349b53915b23611fe8a40fe09ff3399a96f397aee220d522da9b717e4";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -1477,6 +1477,7 @@ pub struct FilterSpec {
     pub kind: FormFieldKind,
     pub label: TextSource,
     pub name: String,
+    pub disabled: Option<Binding>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1488,6 +1489,7 @@ pub struct FormField {
     pub help: Option<TextSource>,
     pub rule: Option<FieldRule>,
     pub affordance: Option<Affordance>,
+    pub disabled: Option<Binding>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4109,13 +4111,13 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn filter_spec(v: &FilterSpec) -> String {
-        let FilterSpec { kind: m_kind, label: m_label, name: m_name } = v;
-        encode_filter_spec(m_kind, m_label, m_name)
+        let FilterSpec { kind: m_kind, label: m_label, name: m_name, disabled: m_disabled } = v;
+        encode_filter_spec(m_kind, m_label, m_name, m_disabled)
     }
 
     pub(in super::super) fn form_field(v: &FormField) -> String {
-        let FormField { id: m_id, kind: m_kind, label: m_label, required: m_required, help: m_help, rule: m_rule, affordance: m_affordance } = v;
-        encode_form_field(m_id, m_kind, m_label, m_required, m_help, m_rule, m_affordance)
+        let FormField { id: m_id, kind: m_kind, label: m_label, required: m_required, help: m_help, rule: m_rule, affordance: m_affordance, disabled: m_disabled } = v;
+        encode_form_field(m_id, m_kind, m_label, m_required, m_help, m_rule, m_affordance, m_disabled)
     }
 
     pub(in super::super) fn mount_channel(v: &MountChannel) -> String {
@@ -6174,7 +6176,8 @@ pub(super) mod gen_decode {
         let m_kind = decode_filter_control(path, fields)?;
         let m_label = field_req(path, fields, "label", &[], "FilterSpec.label: TextSource", decode_text_source)?;
         let m_name = field_req(path, fields, "name", &[], "FilterSpec.name: string", dec_string)?;
-        Ok(FilterSpec { kind: m_kind, label: m_label, name: m_name })
+        let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
+        Ok(FilterSpec { kind: m_kind, label: m_label, name: m_name, disabled: m_disabled })
     }
 
     pub(in super::super) fn decode_form_field(path: &str, j: &JVal) -> DResult<FormField> {
@@ -6187,7 +6190,8 @@ pub(super) mod gen_decode {
         let m_help = field_opt(path, fields, "help", &[], decode_text_source)?;
         let m_rule = field_opt(path, fields, "rule", &[], decode_field_rule)?;
         let m_affordance = field_opt(path, fields, "affordance", &[], decode_affordance)?;
-        let v = FormField { id: m_id, kind: m_kind, label: m_label, required: m_required, help: m_help, rule: m_rule, affordance: m_affordance };
+        let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
+        let v = FormField { id: m_id, kind: m_kind, label: m_label, required: m_required, help: m_help, rule: m_rule, affordance: m_affordance, disabled: m_disabled };
         check_form_field_affordance(path, fields, &v)?;
         Ok(v)
     }
@@ -8187,10 +8191,12 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "FieldRule.message",
     "FieldRule.minLength",
     "FieldRule.pattern",
+    "FilterSpec.disabled",
     "FilterSpec.kind",
     "FilterSpec.label",
     "FilterSpec.name",
     "FormField.affordance",
+    "FormField.disabled",
     "FormField.help",
     "FormField.id",
     "FormField.kind",

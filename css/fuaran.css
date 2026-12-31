@@ -2430,7 +2430,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:51c6067ac0211969
+/* fuaran-vocabulary-fingerprint: fv1:ab4f9522400b4a51
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -5572,12 +5572,29 @@ input[type="checkbox"][aria-invalid="true"] {
 .fuaran-select-control[aria-disabled="true"],
 .fuaran-field-range-min:disabled,
 .fuaran-field-range-max:disabled,
+.fuaran-filter-input:disabled,
+.fuaran-filter-input[aria-disabled="true"],
+.fuaran-filter-select:disabled,
+.fuaran-filter-select[aria-disabled="true"],
+.fuaran-filter-range-min:disabled,
+.fuaran-filter-range-max:disabled,
 .fuaran-segmented-option:disabled,
 .fuaran-segmented-option[aria-disabled="true"] {
   cursor: not-allowed;
   background: var(--fuaran-tone-default-disabled-bg, #f3f4f6);
   color: var(--fuaran-tone-default-disabled-fg, #6b7280);
   border-color: var(--fuaran-tone-default-disabled-border, #d1d5db);
+}
+
+.fuaran-filter-disabled,
+.fuaran-field-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.fuaran-filter-disabled > .fuaran-filter-label,
+.fuaran-field-disabled > .fuaran-form-label {
+  color: var(--fuaran-tone-default-disabled-fg, #6b7280);
 }
 
 .fuaran-grid-row-selected[aria-disabled="true"],

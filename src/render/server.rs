@@ -2908,6 +2908,10 @@ fn render_form(ctx: &Ctx<'_>, spec: &FormSpec) -> String {
 }
 
 fn render_form_field(ctx: &Ctx<'_>, field: &FormField) -> String {
+    let is_disabled = field
+        .disabled
+        .as_ref()
+        .is_some_and(|d| try_bool(ctx.sources, d) == Some(true));
     let label_text = render_text(ctx.sources, &field.label);
     let label_with_required = if field.required {
         format!("{label_text} *")
@@ -2934,9 +2938,14 @@ fn render_form_field(ctx: &Ctx<'_>, field: &FormField) -> String {
             )
         })
         .unwrap_or_default();
+    let field_class = if is_disabled {
+        "fuaran-form-field fuaran-field-disabled"
+    } else {
+        "fuaran-form-field"
+    };
     el(
         "div",
-        &[("class", s("fuaran-form-field"))],
+        &[("class", s(field_class))],
         &format!("{label}{control}{help}"),
     )
 }
@@ -3145,6 +3154,10 @@ fn render_tree_items(
 }
 
 fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
+    let is_disabled = field
+        .disabled
+        .as_ref()
+        .is_some_and(|d| try_bool(ctx.sources, d) == Some(true));
     match &field.kind {
         FormFieldKind::Text { value, .. } => {
             if field.rule.as_ref().and_then(|r| r.format) == Some(TextFormat::Password) {
@@ -3158,6 +3171,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                         ("required", AttrVal::Flag(field.required)),
                         ("autocomplete", s("off")),
                         ("spellcheck", s("false")),
+                        ("disabled", AttrVal::Flag(is_disabled)),
                     ],
                 )
             } else {
@@ -3170,6 +3184,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                         ("id", s(field.id.clone())),
                         ("required", AttrVal::Flag(field.required)),
                         ("value", s(current)),
+                        ("disabled", AttrVal::Flag(is_disabled)),
                     ],
                 )
             }
@@ -3184,6 +3199,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("id", s(field.id.clone())),
                     ("required", AttrVal::Flag(field.required)),
                     ("value", s(display_number(current))),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             )
         }
@@ -3211,6 +3227,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                             ("data-fuaran-field", s(field.id.clone())),
                             ("type", s("number")),
                             ("value", s(end_text(lo))),
+                            ("disabled", AttrVal::Flag(is_disabled)),
                         ]
                     ),
                     text_el("span", &[("class", s("fuaran-field-range-sep"))], "–"),
@@ -3220,6 +3237,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                             ("class", s("fuaran-field-range-max")),
                             ("type", s("number")),
                             ("value", s(end_text(hi))),
+                            ("disabled", AttrVal::Flag(is_disabled)),
                         ]
                     )
                 ),
@@ -3248,6 +3266,9 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             }
             if let Some(step) = step {
                 attrs.push(("step", s(display_number(*step))));
+            }
+            if is_disabled {
+                attrs.push(("disabled", AttrVal::Flag(true)));
             }
             void_el("input", &attrs)
         }
@@ -3296,6 +3317,9 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 attrs.push(("aria-valuetext", s(format!("{val_str} {u}"))));
                 attrs.push(("data-fuaran-slider-unit", s(u)));
             }
+            if is_disabled {
+                attrs.push(("disabled", AttrVal::Flag(true)));
+            }
             void_el("input", &attrs)
         }
         FormFieldKind::Checkbox { value, .. } => {
@@ -3307,6 +3331,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("type", s("checkbox")),
                     ("id", s(field.id.clone())),
                     ("checked", AttrVal::Flag(current)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             )
         }
@@ -3325,6 +3350,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("aria-checked", s(if current { "true" } else { "false" })),
                     ("id", s(field.id.clone())),
                     ("checked", AttrVal::Flag(current)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             )
         }
@@ -3334,6 +3360,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 ("class", s("fuaran-form-select")),
                 ("id", s(field.id.clone())),
                 ("required", AttrVal::Flag(field.required)),
+                ("disabled", AttrVal::Flag(is_disabled)),
             ],
             &choice_options(ctx, options, value),
         ),
@@ -3382,14 +3409,15 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("id", s(field.id.clone())),
                     ("required", AttrVal::Flag(field.required)),
                     ("value", s(current)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             );
             let list = datalist(ctx, list_id, options);
-            el(
-                "span",
-                &[("class", s("fuaran-combobox"))],
-                &format!("{input}{list}"),
-            )
+            let mut wrapper_attrs: Vec<Attr> = vec![("class", s("fuaran-combobox"))];
+            if is_disabled {
+                wrapper_attrs.push(("aria-disabled", s("true")));
+            }
+            el("span", &wrapper_attrs, &format!("{input}{list}"))
         }
         FormFieldKind::TextArea { value, rows, .. } => {
             let current = try_string(ctx.sources, value).unwrap_or_default();
@@ -3400,6 +3428,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("id", s(field.id.clone())),
                     ("required", AttrVal::Flag(field.required)),
                     ("rows", s(rows.to_string())),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
                 &current,
             )
@@ -3409,7 +3438,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             orientation,
             value,
             ..
-        } => render_segmented_choice(ctx, &field.id, options, value, *orientation),
+        } => render_segmented_choice(ctx, &field.id, options, value, *orientation, is_disabled),
         FormFieldKind::DateTime {
             value,
             variant,
@@ -3439,6 +3468,9 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             }
             if let Some(step) = step {
                 attrs.push(("step", s(display_number(*step))));
+            }
+            if is_disabled {
+                attrs.push(("disabled", AttrVal::Flag(true)));
             }
             void_el("input", &attrs)
         }
@@ -3481,6 +3513,9 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                 }
                 if let Some(step) = step {
                     attrs.push(("step", s(display_number(*step))));
+                }
+                if is_disabled {
+                    attrs.push(("disabled", AttrVal::Flag(true)));
                 }
                 attrs
             };
@@ -3525,6 +3560,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             *max,
             *allow_half,
             on_change.is_some() || is_write_back_target(value),
+            is_disabled,
         ),
         // Phase 1130 — the swatch. The platform's native colour input carries
         // both the ARIA and the keyboard model, so there is nothing to
@@ -3546,6 +3582,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
                     ("id", s(field.id.clone())),
                     ("required", AttrVal::Flag(field.required)),
                     ("value", s(current)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             )
         }
@@ -3562,7 +3599,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             x,
             y,
             ..
-        } => render_curve_floor(ctx, field, *method, x, y, value),
+        } => render_curve_floor(ctx, field, *method, x, y, value, is_disabled),
         // Phase 1121 — the token floor: ONE comma-separated text input,
         // optionally backed by a `<datalist>` when a suggestion source
         // resolves. The datalist is a real gain rather than decoration — it
@@ -3598,13 +3635,20 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
             attrs.push(("id", s(field.id.clone())));
             attrs.push(("required", AttrVal::Flag(field.required)));
             attrs.push(("value", s(current)));
+            if is_disabled {
+                attrs.push(("disabled", AttrVal::Flag(true)));
+            }
             let list = suggestions
                 .as_ref()
                 .map(|options| datalist(ctx, list_id, options))
                 .unwrap_or_default();
+            let mut wrapper_attrs: Vec<Attr> = vec![("class", s("fuaran-tokens"))];
+            if is_disabled {
+                wrapper_attrs.push(("aria-disabled", s("true")));
+            }
             el(
                 "span",
-                &[("class", s("fuaran-tokens"))],
+                &wrapper_attrs,
                 &format!("{}{}", void_el("input", &attrs), list),
             )
         }
@@ -3631,6 +3675,7 @@ fn render_form_control(ctx: &Ctx<'_>, field: &FormField) -> String {
 /// coverage.
 ///
 /// `identity` is what addresses the control: a form field's, or a filter chip's.
+#[allow(clippy::too_many_arguments)]
 fn render_rating(
     class: &str,
     identity: &[Attr],
@@ -3639,6 +3684,7 @@ fn render_rating(
     max: i64,
     allow_half: bool,
     writable: bool,
+    is_disabled: bool,
 ) -> String {
     let shown = current.unwrap_or(0.0).clamp(0.0, max as f64);
     let reading = |score: f64| format!("{} out of {max}", display_number(score));
@@ -3670,9 +3716,15 @@ fn render_rating(
     if !writable {
         attrs.push(("role", s("img")));
         attrs.push(("aria-label", s(reading(shown))));
+        if is_disabled {
+            attrs.push(("aria-disabled", s("true")));
+        }
         return el("span", &attrs, &star_row);
     }
     attrs.push(("data-fuaran-rating-value", s(reading(shown))));
+    if is_disabled {
+        attrs.push(("aria-disabled", s("true")));
+    }
     let step = if allow_half { 0.5 } else { 1.0 };
     let positions = (max as f64 / step).round() as i64;
     let choices: String = (1..=positions)
@@ -3685,6 +3737,7 @@ fn render_rating(
                     ("name", s(name)),
                     ("value", s(display_number(target))),
                     ("checked", AttrVal::Flag((target - shown).abs() < 1e-9)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             );
             let caption = text_el(
@@ -3794,6 +3847,7 @@ fn render_curve_floor(
     x: &RangePair,
     y: &RangePair,
     value: &Binding,
+    is_disabled: bool,
 ) -> String {
     let knots = resolve_knots(ctx.sources, value)
         .filter(|k| crate::wire::knots::check_knots(k).is_none())
@@ -3880,6 +3934,7 @@ fn render_curve_floor(
                     ("data-fuaran-curve-knot", s(k.to_string())),
                     ("data-fuaran-curve-axis", s(axis)),
                     ("value", s(curve_figure(v))),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             ),
         )
@@ -3916,13 +3971,17 @@ fn render_curve_floor(
             el("tbody", &[], &rows)
         ),
     );
+    let mut wrapper_attrs: Vec<Attr> = vec![
+        ("class", s("fuaran-curve")),
+        ("data-fuaran-field", s(field.id.clone())),
+        ("id", s(field.id.clone())),
+    ];
+    if is_disabled {
+        wrapper_attrs.push(("aria-disabled", s("true")));
+    }
     el(
         "span",
-        &[
-            ("class", s("fuaran-curve")),
-            ("data-fuaran-field", s(field.id.clone())),
-            ("id", s(field.id.clone())),
-        ],
+        &wrapper_attrs,
         &format!(
             "{}{}",
             el("span", &[("class", s("fuaran-curve-drawing"))], &svg),
@@ -3951,6 +4010,7 @@ fn render_segmented_choice(
     options: &Binding,
     value: &Binding,
     orientation: Orientation,
+    is_disabled: bool,
 ) -> String {
     let opts = drawn_options(ctx, options);
     let current = chosen_value(ctx.sources, value);
@@ -3981,21 +4041,22 @@ fn render_segmented_choice(
                         ("aria-checked", s(if is_active { "true" } else { "false" })),
                         ("role", s("radio")),
                         ("tabindex", s(tab_index)),
+                        ("disabled", AttrVal::Flag(is_disabled)),
                     ],
                     &o.label,
                 )
             })
             .collect();
-        return el(
-            "div",
-            &[
-                ("class", s("fuaran-segmented-horizontal")),
-                ("id", s(id_namespace)),
-                ("role", s("radiogroup")),
-                ("aria-orientation", s("horizontal")),
-            ],
-            &buttons,
-        );
+        let mut div_attrs: Vec<Attr> = vec![
+            ("class", s("fuaran-segmented-horizontal")),
+            ("id", s(id_namespace)),
+            ("role", s("radiogroup")),
+            ("aria-orientation", s("horizontal")),
+        ];
+        if is_disabled {
+            div_attrs.push(("aria-disabled", s("true")));
+        }
+        return el("div", &div_attrs, &buttons);
     }
 
     let legend = text_el(
@@ -4019,6 +4080,7 @@ fn render_segmented_choice(
                         "checked",
                         AttrVal::Flag(current.as_deref() == Some(o.value.as_str())),
                     ),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             );
             let label = text_el("label", &[("for", s(input_id))], &o.label);
@@ -4029,14 +4091,14 @@ fn render_segmented_choice(
             )
         })
         .collect();
-    el(
-        "fieldset",
-        &[
-            ("class", s("fuaran-segmented-vertical")),
-            ("aria-orientation", s("vertical")),
-        ],
-        &format!("{legend}{rows}"),
-    )
+    let mut fs_attrs: Vec<Attr> = vec![
+        ("class", s("fuaran-segmented-vertical")),
+        ("aria-orientation", s("vertical")),
+    ];
+    if is_disabled {
+        fs_attrs.push(("aria-disabled", s("true")));
+    }
+    el("fieldset", &fs_attrs, &format!("{legend}{rows}"))
 }
 
 fn render_filters(ctx: &Ctx<'_>, specs: &[FilterSpec]) -> String {
@@ -4055,6 +4117,10 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
     // FormFieldKind. The four legacy chip shapes keep their `fuaran-filter-*`
     // class hooks; any other control renders through the shared form-control
     // path keyed by the chip name.
+    let is_disabled = spec
+        .disabled
+        .as_ref()
+        .is_some_and(|d| try_bool(ctx.sources, d) == Some(true));
     let label_text = render_text(ctx.sources, &spec.label);
     let control = match &spec.kind {
         FormFieldKind::Text { value, .. } => {
@@ -4066,12 +4132,16 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                     ("type", s("text")),
                     ("placeholder", s(label_text.clone())),
                     ("value", s(current)),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             )
         }
         FormFieldKind::Choice { options, value, .. } => el(
             "select",
-            &[("class", s("fuaran-filter-select"))],
+            &[
+                ("class", s("fuaran-filter-select")),
+                ("disabled", AttrVal::Flag(is_disabled)),
+            ],
             &choice_options(ctx, options, value),
         ),
         // Phase 1113 - the same control in the filter-chip carrier. One control
@@ -4099,14 +4169,15 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                     ("placeholder", s(label_text.clone())),
                     ("value", s(current)),
                     ("data-filter-name", s(spec.name.clone())),
+                    ("disabled", AttrVal::Flag(is_disabled)),
                 ],
             );
             let list = datalist(ctx, list_id, options);
-            el(
-                "span",
-                &[("class", s("fuaran-combobox"))],
-                &format!("{input}{list}"),
-            )
+            let mut wrapper_attrs: Vec<Attr> = vec![("class", s("fuaran-combobox"))];
+            if is_disabled {
+                wrapper_attrs.push(("aria-disabled", s("true")));
+            }
+            el("span", &wrapper_attrs, &format!("{input}{list}"))
         }
         FormFieldKind::Range { value, .. } => {
             let (min, max) = resolve_float_ends(ctx.sources, value);
@@ -4121,6 +4192,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                             ("type", s("number")),
                             ("class", s("fuaran-filter-range-min")),
                             ("value", s(end_text(min))),
+                            ("disabled", AttrVal::Flag(is_disabled)),
                         ],
                     ),
                     text_el("span", &[("class", s("fuaran-filter-range-sep"))], "–"),
@@ -4130,6 +4202,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                             ("type", s("number")),
                             ("class", s("fuaran-filter-range-max")),
                             ("value", s(end_text(max))),
+                            ("disabled", AttrVal::Flag(is_disabled)),
                         ],
                     )
                 ),
@@ -4140,7 +4213,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
             orientation,
             value,
             ..
-        } => render_segmented_choice(ctx, &spec.name, options, value, *orientation),
+        } => render_segmented_choice(ctx, &spec.name, options, value, *orientation, is_disabled),
         // A chip's own write always has somewhere to go, so its rating is the writable
         // shape whatever its value reads.
         FormFieldKind::Rating {
@@ -4156,6 +4229,7 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
             *max,
             *allow_half,
             true,
+            is_disabled,
         ),
         other => {
             let synthetic = FormField {
@@ -4169,13 +4243,19 @@ fn render_filter(ctx: &Ctx<'_>, spec: &FilterSpec) -> String {
                 // constraint the tree never declared.
                 rule: None,
                 affordance: None,
+                disabled: spec.disabled.clone(),
             };
             render_form_control(ctx, &synthetic)
         }
     };
+    let chip_class = if is_disabled {
+        "fuaran-filter fuaran-filter-disabled"
+    } else {
+        "fuaran-filter"
+    };
     el(
         "label",
-        &[("class", s("fuaran-filter"))],
+        &[("class", s(chip_class))],
         &format!(
             "{}{control}",
             text_el("span", &[("class", s("fuaran-filter-label"))], &label_text)
