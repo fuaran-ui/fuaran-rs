@@ -33,9 +33,9 @@ fn drawn(node: &Node, rows: &[JVal]) -> String {
     encode_node(&painted)
 }
 
-/// What this host does not draw (tests/chart_lowering.rs, `SERIES_NOT_LOWERED`): a withheld
-/// row's placeholder, an interval, bars in a stated order, and bars along the page.
-const NOT_LOWERED: &[&str] = &["bar-cap", "forecast", "horizontal", "not-drawn", "repeated"];
+/// What this host does not draw (tests/chart_lowering.rs, `SERIES_NOT_LOWERED`): an
+/// interval, bars in a stated order, and bars along the page.
+const NOT_LOWERED: &[&str] = &["bar-cap", "forecast", "horizontal", "repeated"];
 
 #[test]
 fn a_chart_with_handles_is_drawn_at_rest() {

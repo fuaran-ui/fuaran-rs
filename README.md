@@ -551,10 +551,25 @@ against the shared `wire-format-fixtures/chart-lowering/*` goldens by
 the corpus), and the render-path lowering is pinned by `tests/render.rs`.
 Lowered arms: `Bar` (grouped + stacked), `Line`, `Area` (overlaid + stacked),
 `Scatter` (linear numeric x-scale, point marks), `Pie` (polar,
-cubic-approximated wedges), `Donut` (the same with a hole, and its total in it) and
-`Histogram` (rows already binned: a start, an end and a count); every data-bearing shape carries a derivation-based
+cubic-approximated wedges), `Donut` (the same with a hole, and its total in it),
+`Histogram` (rows already binned: a start, an end and a count) and `Heatmap`; every data-bearing shape carries a derivation-based
 `markId` (emitted as `data-fuaran-mark` in the SVG) for object constancy.
-`Heatmap` yields an empty (but titled) drawing region, never a silent blank.
+
+**A heatmap** (`chart-lowering/heatmap/`, every case of it) is a grid over two categorical
+axes, `yFields` naming the row field and then the value field. `scale` says what the values
+mean, `Sequential` or `Diverging`, and the colours are the host's: `ChartLowerStyle.ramps`.
+`ChartRamps::install` measures a ramp before a chart can be drawn on it, and refuses one whose
+neighbouring stops merge under full colour vision, protanopia or deuteranopia, or whose stops
+do not carry a label, naming the stops. A `scale` on a kind that fills by no value is
+`FUARAN169`, and any other count of `yFields` is `FUARAN170`.
+
+**Missing and withheld values** (`chart-lowering/withheld/`, every case of it) are never a
+zero, on any kind. A missing value is a gap. A row whose `withheldField` column holds `true`
+is withheld: a small outline stands on the zero line in place of each of its marks, a heatmap's
+cell is outlined and its legend gains a key, a pie's category stays in the legend as
+`(withheld)`, the data table says `withheld`, and the summary counts them. Nothing drawn
+depends on the value that was withheld. Before Phase 2808 this host drew no placeholder, and a
+scatter's row with no x as a point at zero; charts with neither kind of value are unchanged.
 
 **Boxes, spans, tiles and flows** (`chart-lowering/marks/`, every case of it) are drawn
 whole: `BoxPlot` from five numbers a group and its outliers, `RangeBar` from a start and an
@@ -574,12 +589,10 @@ are projected before they are stated.
 `Area`: each series has its own mark, axis, stack group, role and label, a right
 axis has its own ticks and title on the left axis's gridlines, and `normalized`
 draws the left axis's stacks as shares, refusing one that holds a negative value
-(`negative-shares`). A bar, a point and a slice carry the id their `factField`
-column holds, emitted as `data-fuaran-fact`. A missing value is a gap, in a `yFields`
-column as in a stated series, and a withheld one is not drawn. Not lowered here, and answered
+(`negative-shares`). A bar, a point, a slice and a cell carry the id their `factField`
+column holds, emitted as `data-fuaran-fact`. Not lowered here, and answered
 by `try_lower_with_diagnostics` as `NotLowered`: a series' `interval`, and with any
-series the facet grid, the horizontal bar, a declared order, withheld rows and the
-heatmap. `tests/chart_lowering.rs` lists the `chart-lowering/series/` cases these
+series the facet grid, the horizontal bar and a declared order. `tests/chart_lowering.rs` lists the `chart-lowering/series/` cases these
 account for and fails when one of them starts to match.
 
 **Scales, times, curves and names at the ends** (`chart-lowering/forms/`, the same list of

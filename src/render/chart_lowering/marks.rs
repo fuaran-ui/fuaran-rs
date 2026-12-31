@@ -28,35 +28,6 @@ mod regions;
 const MAX_FLOWS: usize = 1_000;
 const MAX_FLOW_NODES: usize = 200;
 
-/// A name as a summary says it.
-fn said(name: &str) -> String {
-    clamp_text(SUMMARY_MAX_NAME_CHARS, name)
-}
-
-/// "1 box", "2 boxes".
-fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// The same, and nothing for none.
-fn some_of(count: usize, one: &str, many: &str) -> Option<String> {
-    (count > 0).then(|| counted(count, one, many))
-}
-
-fn withheld_clause(count: usize) -> Option<String> {
-    some_of(count, "value", "values").map(|words| format!("{words} {WITHHELD_WORD}"))
-}
-
-/// The style of a mark: the parts of its identity (`data-fuaran-mark`), the column first and
-/// then what tells its marks apart; its readout; and its row's fact.
-fn marked(id: &[&str], tip: &[&str], fact: Option<&str>, paint: DrawStyle) -> DrawStyle {
-    let paint = DrawStyle {
-        mark_id: Some(id.join("|")),
-        ..paint
-    };
-    with_fact(fact, with_tip(tip.join(TIP_SEPARATOR), paint))
-}
-
 /// The first of `items` whose key is above every other's.
 fn greatest<T>(items: &[T], key: impl Fn(&T) -> f64) -> Option<&T> {
     items
@@ -191,6 +162,7 @@ pub(super) fn read(spec: &ChartSpec, rows: &[JVal]) -> ChartReading {
         refusal,
         facts: Vec::new(),
         marks,
+        grid: None,
     }
 }
 
@@ -244,7 +216,9 @@ pub(super) fn lower(
             withheld,
             empty,
         } => lower_flows(spec, flows, withheld, *empty),
-        MarkRows::Places { places, unmatched } => regions::lower_regions(spec, places, *unmatched),
+        MarkRows::Places { places, unmatched } => {
+            regions::lower_regions(spec, style, places, *unmatched)
+        }
     }
 }
 
@@ -379,15 +353,16 @@ impl LaneFrame {
     /// which is the same whatever is behind it.
     fn withheld(&self, column: &str, name: &str, centre: f64) -> Shape {
         let (a, b) = (self.along(self.axis.nice_lo), self.along(self.axis.nice_hi));
-        let paint = DrawStyle {
-            fill: Some(static_str("none")),
-            ..style_stroke_ink(AXIS_OPACITY, 1.0)
-        };
         self.rectangle(
             (r2(centre - self.thickness / 2.0), a.min(b)),
             self.thickness,
             r2((a - b).abs()),
-            marked(&[column, name], &[name, WITHHELD_WORD], None, paint),
+            marked(
+                &[column, name],
+                &[name, WITHHELD_WORD],
+                None,
+                withheld_style(1.0),
+            ),
         )
     }
 

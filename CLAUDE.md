@@ -124,7 +124,8 @@ fuaran-rs/
 ├── src/validator/       # pre-emit structural validator — canonical FUARAN### defect codes
 ├── src/render/          # emission tier — server.rs (HTML walk + islands) + markdown.rs (corpus-certified)
 │                        #   + chart_lowering.rs / sparkline_lowering.rs (golden-certified Drawing lowerings)
-│                        #   + chart_lowering/ (boxes, spans, tiles, flows and regions: what rows hold, where it goes, how it is drawn)
+│                        #   + chart_lowering/ (boxes, spans, tiles, flows and regions: what rows hold, where it goes, how it is drawn;
+│                        #     heatmap.rs, the grid of cells; ramps.rs, the colour scale, its key and the gate on its ramps)
 │                        #   + chart_handles.rs (which of a chart's values can be dragged, and where each rests)
 │                        #   + sanitize.rs (injection floor) + egress.rs (destination policy, §14.1)
 │                        #   + bindings.rs / class_names.rs / html.rs

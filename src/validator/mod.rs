@@ -34,6 +34,9 @@
 //! | `FUARAN097` | Error | a declared TEMPORAL x-axis over a grounded non-date column (Phase 882) |
 //! | `FUARAN108` | Error | a `Media` node with an empty literal label — a transport has no decorative case (Phase 1076) |
 //! | `FUARAN084` | Warning / Error | `Binding.Computed` — host-only, erases on the wire (Error in orchestrated runs) |
+//! | `FUARAN169` | Error | a colour `scale` on a kind that does not fill by value (every kind but Heatmap and Choropleth; Phases 2655/2808) |
+//! | `FUARAN170` | Error | a Heatmap whose `yFields` is not exactly its row field and its value field (Phases 2655/2808) |
+//! | `FUARAN171` | Error | a grounded `withheldField` of a non-boolean column type, which would withhold nothing (Phases 2809/2808) |
 //! | `FUARAN175` | Warning | a member the node's JSON carried that its shape does not declare: kept on re-encode and never read (WIRE_FORMAT 15.8; Phase 2883), one finding per kept member |
 //! | `FUARAN184` | Error | `Drawing.manipulation` present with all five channels (`x`, `y`, `panX`, `panY`, `zoom`) absent (Phase 3076) |
 //! | `FUARAN185` | Error | `Drawing.manipulation` channel `stateKey` empty/whitespace or starting with `"host."` (Phase 3076) |
@@ -1421,6 +1424,32 @@ impl Walker {
             );
         }
 
+        // FUARAN169 — a colour scale is read by the kinds that fill by value.
+        if s.scale.is_some() && !matches!(s.kind, ChartKind::Heatmap | ChartKind::Choropleth) {
+            self.push(
+                Severity::Error,
+                "FUARAN169",
+                id,
+                format!(
+                    "chart '{id}' declares a colour scale on kind {} — a scale is read only by the value field of a Heatmap or a Choropleth (Phase 2655); drop the scale, or switch the kind to one of those",
+                    s.kind.as_str()
+                ),
+            );
+        }
+
+        // FUARAN170 — a heatmap names its row field, then its value field.
+        if s.kind == ChartKind::Heatmap && s.series.is_none() && s.y_fields.len() != 2 {
+            self.push(
+                Severity::Error,
+                "FUARAN170",
+                id,
+                format!(
+                    "heatmap chart '{id}' declares {} yFields — a heatmap takes exactly two: the row field, then the value field (Phase 2655)",
+                    s.y_fields.len()
+                ),
+            );
+        }
+
         // FUARAN217 — a handle a reader could not drag, or whose value could not be held,
         // each for the first thing wrong with it.
         for i in 0..s.handles.len() {
@@ -1592,6 +1621,22 @@ impl Walker {
                         mismatch(self, yf, t);
                     }
                 }
+            }
+        }
+        // FUARAN171 — a row is withheld only where the column holds `true`.
+        if let Some(field) = &s.withheld_field {
+            match col_type(field) {
+                None => ungrounded(self, field),
+                Some(ColumnType::Bool) => {}
+                Some(t) => self.push(
+                    Severity::Error,
+                    "FUARAN171",
+                    id,
+                    format!(
+                        "chart '{id}' declares withheld field '{field}' of type '{}' — a row is withheld only where that column holds the boolean true, so this column would never withhold a value (Phase 2809)",
+                        t.as_str()
+                    ),
+                ),
             }
         }
     }

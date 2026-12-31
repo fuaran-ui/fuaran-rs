@@ -5,141 +5,11 @@
 
 use super::super::geometry::{Ring, hatch, ring_box, wound};
 use super::super::mark_rows::Place;
+use super::super::ramps::{
+    ColourScale, KEY_DROP, RAMP_INK, RampKey, key_line, ramp_column, ramp_reserve, square_swatch,
+};
 use super::*;
-use crate::wire::{ChartRegion, ChartScale};
-
-// ── The scale and its key ────────────────────────────────────────────────────
-
-const SEQUENTIAL_RAMP: [&str; 5] = ["#e8f2f7", "#bcdae8", "#8ec2da", "#5caacb", "#2c92b9"];
-const DIVERGING_RAMP: [&str; 7] = [
-    "#2c92b9", "#7ab2cc", "#b9d2df", "#f2f2f0", "#ddcbb2", "#c9a26c", "#b47803",
-];
-
-/// The ink on every stop of a ramp.
-const RAMP_INK: &str = "#1a1a19";
-
-/// A declared scale, settled over the values it colours: the ramp, and the ends and midpoint
-/// the key states. A diverging scale runs as far below its midpoint as above it.
-struct ColourScale {
-    ramp: &'static [&'static str],
-    low: f64,
-    high: f64,
-    /// A diverging scale's midpoint, and how far it runs either way.
-    middle: Option<(f64, f64)>,
-}
-
-impl ColourScale {
-    fn of(scale: Option<&ChartScale>, values: &[f64]) -> ColourScale {
-        let least = values.iter().copied().reduce(f64::min).unwrap_or(0.0);
-        let most = values.iter().copied().reduce(f64::max).unwrap_or(0.0);
-        let bound =
-            |stated: Option<f64>, from: f64| stated.filter(|v| v.is_finite()).unwrap_or(from);
-        match scale {
-            Some(ChartScale::Diverging { midpoint, min, max }) => {
-                let middle = bound(*midpoint, 0.0);
-                let reach = (middle - bound(*min, least)).max(bound(*max, most) - middle);
-                let reach = if reach > 0.0 { reach } else { 0.0 };
-                ColourScale {
-                    ramp: &DIVERGING_RAMP,
-                    low: middle - reach,
-                    high: middle + reach,
-                    middle: Some((middle, reach)),
-                }
-            }
-            stated => {
-                let (min, max) = match stated {
-                    Some(ChartScale::Sequential { min, max }) => (*min, *max),
-                    _ => (None, None),
-                };
-                ColourScale {
-                    ramp: &SEQUENTIAL_RAMP,
-                    low: bound(min, least),
-                    high: bound(max, most),
-                    middle: None,
-                }
-            }
-        }
-    }
-
-    /// The colour of a value: a bin is a run of the scale, and each has one stop of the ramp.
-    fn fill_of(&self, v: f64) -> &'static str {
-        let stops = self.ramp.len() as f64;
-        let at = match self.middle {
-            Some((middle, reach)) if reach > 0.0 => {
-                (((v - middle) / reach).clamp(-1.0, 1.0) + 1.0) / 2.0 * stops
-            }
-            Some(_) => stops / 2.0,
-            None if self.high > self.low => {
-                ((v - self.low) / (self.high - self.low)).clamp(0.0, 1.0) * stops
-            }
-            None => 0.0,
-        };
-        self.ramp[(at.floor().max(0.0) as usize).min(self.ramp.len() - 1)]
-    }
-
-    /// The words at the ramp's top, its middle and its foot.
-    fn words(&self, text: impl Fn(f64) -> String) -> [Option<String>; 3] {
-        let middle = self.middle.map(|(at, _)| at);
-        [Some(self.high), middle, Some(self.low)].map(|at| at.map(&text))
-    }
-}
-
-/// A look that is no bin: its word, and its swatch by its left edge and middle.
-struct RampKey {
-    word: &'static str,
-    swatch: fn(f64, f64) -> Vec<Shape>,
-}
-
-/// How far below its top a key's line stands from the next one's.
-fn key_line() -> f64 {
-    text_line_height(TICK_FONT_SIZE, TEXT_LINE_HEIGHT_FACTOR)
-}
-
-/// Where the first key stands below the ramp's foot.
-const KEY_DROP: f64 = CATEGORY_LABEL_OFFSET_Y - TICK_LABEL_BASELINE_DY;
-
-/// The column beside a plot whose right edge is `plot_x1`: one swatch a stop with the highest
-/// bin on top, the scale's ends and midpoint beside it, and the keys below.
-fn ramp_column(
-    ramp: &[&str],
-    words: [Option<String>; 3],
-    keys: &[RampKey],
-    plot_x1: f64,
-    (y0, y1): (f64, f64),
-) -> Vec<Shape> {
-    let swatch_x = r2(plot_x1 + LEGEND_COLUMN_GAP);
-    let label = |y: f64, text: String| Shape::Label {
-        x: r2(plot_x1 + LEGEND_COLUMN_GAP + LEGEND_LABEL_OFFSET_X),
-        y: r2(y + TICK_LABEL_BASELINE_DY),
-        text: TextSource::Literal(text),
-        style: text_style(
-            Some(LABEL_OPACITY),
-            TextAnchor::Start,
-            TICK_FONT_SIZE,
-            Emphasis::Normal,
-        ),
-    };
-    let stop = (y1 - y0) / ramp.len() as f64;
-    let mut shapes: Vec<Shape> = Vec::new();
-    for (k, fill) in ramp.iter().enumerate() {
-        shapes.push(Shape::Rectangle {
-            x: swatch_x,
-            y: r2(y0 + stop * (ramp.len() - 1 - k) as f64),
-            width: LEGEND_SWATCH_SIZE,
-            height: r2(stop),
-            corner_radius: None,
-            style: style_fill(fill),
-        });
-    }
-    let beside = [y0, (y0 + y1) / 2.0, y1].into_iter().zip(words);
-    shapes.extend(beside.filter_map(|(y, text)| Some(label(y, text?))));
-    for (k, key) in keys.iter().enumerate() {
-        let y = y1 + KEY_DROP + key_line() * k as f64;
-        shapes.extend((key.swatch)(swatch_x, y));
-        shapes.push(label(y, key.word.to_string()));
-    }
-    shapes
-}
+use crate::wire::ChartRegion;
 
 // ── The looks of a region ────────────────────────────────────────────────────
 
@@ -171,19 +41,11 @@ fn ring_path(rings: &[Ring]) -> Vec<CurveCommand> {
     path
 }
 
-/// The withheld paint with a border of its own.
-fn bordered(width: f64) -> DrawStyle {
-    DrawStyle {
-        fill: Some(static_str("none")),
-        ..style_stroke_ink(AXIS_OPACITY, width)
-    }
-}
-
 /// The look of a region that has no value: an outline in dashes.
 fn bare_style(width: f64) -> DrawStyle {
     DrawStyle {
         stroke_dash: Some(vec![3.0, 2.0]),
-        ..bordered(width)
+        ..withheld_style(width)
     }
 }
 
@@ -201,20 +63,13 @@ fn hatched(width: f64, step: f64, gap: Option<&Rect>, rings: &[Ring]) -> Vec<Sha
     drawn
         .map(|commands| Shape::Curve {
             commands,
-            style: bordered(width),
+            style: withheld_style(width),
         })
         .collect()
 }
 
 fn bare_swatch(x: f64, y: f64) -> Vec<Shape> {
-    vec![Shape::Rectangle {
-        x,
-        y: r2(y - LEGEND_SWATCH_SIZE / 2.0),
-        width: LEGEND_SWATCH_SIZE,
-        height: LEGEND_SWATCH_SIZE,
-        corner_radius: None,
-        style: bare_style(BORDER_MOST),
-    }]
+    vec![square_swatch(bare_style(BORDER_MOST), x, y)]
 }
 
 fn withheld_swatch(x: f64, y: f64) -> Vec<Shape> {
@@ -339,6 +194,7 @@ fn extremes(places: &[Place], words: impl Fn(f64) -> String) -> Vec<String> {
 
 pub(super) fn lower_regions(
     spec: &ChartSpec,
+    style: &ChartLowerStyle,
     places: &[Place],
     unmatched: usize,
 ) -> (DrawingSpec, LayoutMeasures) {
@@ -346,7 +202,7 @@ pub(super) fn lower_regions(
     let format = spec.value_format.as_ref();
     let words = |v: f64| exact_value_text(format, v);
     let values: Vec<f64> = places.iter().filter_map(|place| place.value).collect();
-    let scale = ColourScale::of(spec.scale.as_deref(), &values);
+    let scale = ColourScale::of(&style.ramps, spec.scale.as_deref(), &values);
     let (_, _, step, _) = nice_domain(scale.low, scale.high);
     let withheld = places.iter().filter(|place| place.withheld).count();
     let bare = places.len() - withheld - values.len();
@@ -373,9 +229,7 @@ pub(super) fn lower_regions(
     };
     let beside = ends.iter().flatten().map(String::as_str);
     let beside = beside.chain(keys.iter().map(|key| key.word));
-    let widest = beside.map(|word| text_width(TICK_FONT_SIZE, word));
-    let reserve = LEGEND_COLUMN_GAP + LEGEND_LABEL_OFFSET_X + widest.fold(0.0, f64::max);
-    plain.area.x1 = r2(plain.area.x1 - reserve);
+    plain.area.x1 = r2(plain.area.x1 - ramp_reserve(beside));
     let plot = plain.area;
     let ramp_foot = match keys.len() {
         0 => plot.y1,

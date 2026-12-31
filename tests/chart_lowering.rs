@@ -585,20 +585,11 @@ fn derived_series_read_numeric_columns_only_ordinal_ignoring_empty_cells() {
 // `render-oracle.fsx` there; its header carries the command).
 
 /// The cases this host does not certify, and why: each declares a field this
-/// host's lowering does not yet read (the heatmap grid, withheld rows, the
-/// interval / size / path / sort channels — the subfamilies this suite does not
-/// run either), so its drawing here is drawn without it and the chart offers no
-/// table rather than one that disagrees with its drawing.
-const TABLE_MODEL_NOT_CERTIFIED: &[&str] = &[
-    "heatmap-missing-cells",
-    "heatmap-refusal-cell-cap",
-    "bar-withheld",
-    "pie-withheld",
-    "scatter-withheld",
-    "bar-sort-desc",
-    "bar-interval",
-    "scatter-all-channels",
-];
+/// host's lowering does not yet read (the interval / size / path / sort channels), so its
+/// drawing here is drawn without it and the chart offers no table rather than one that
+/// disagrees with its drawing.
+const TABLE_MODEL_NOT_CERTIFIED: &[&str] =
+    &["bar-sort-desc", "bar-interval", "scatter-all-channels"];
 
 /// A neutral chart-lowering input as the wire `Chart` it describes, and its rows.
 /// The `table-model/` cases: every input, each with its `<name>.table.json`.
@@ -715,7 +706,7 @@ fn every_certified_table_model_case_yields_its_golden_byte_for_byte() {
         );
         certified += 1;
     }
-    assert!(certified >= 16, "only {certified} cases certified");
+    assert!(certified >= 21, "only {certified} cases certified");
     // The two charts that name no series are certified with the rest (Phase 2872).
     for derived in ["derived-mixed-columns", "derived-over-series-cap"] {
         assert!(
@@ -820,6 +811,7 @@ fn disclosure(html: &str) -> Option<&str> {
 const CHART_TABLE_OFFERED: &[&str] = &[
     "bar-single",
     "bar-stacked-currency",
+    "heatmap-withheld",
     "line-limit",
     "line-temporal",
     "pie-percent",
@@ -851,6 +843,8 @@ fn the_disclosure_is_the_reference_server_renderers_byte_for_byte() {
     }
 }
 
+/// The captures of the two charts that withhold a value were taken again in Phase 2808, which
+/// draws the placeholder they had been drawn without.
 #[test]
 fn with_the_table_off_every_chart_renders_its_pre_phase_bytes() {
     let mut checked = 0;
@@ -951,16 +945,9 @@ fn the_a11y_contracts_chart_table_rules_hold() {
 // the diagnostics' canonical JSON, or the refusal's (WIRE_FORMAT §3.6.46).
 
 /// The diagnostics cases declaring something this host does not lower, so it
-/// measures none of them: the heatmap grid (Phase 2655), and the horizontal bar and
-/// facet grid (Phase 2843). The test below asserts each is still refused a
+/// measures none of them: the horizontal bar and the facet grid (Phase 2843). The test below asserts each is still refused a
 /// measurement and that every other case has one, so the list cannot go stale.
-const DIAGNOSTICS_NOT_LOWERED: &[&str] = &[
-    "faceted-bar",
-    "faceted-scatter",
-    "heatmap",
-    "horizontal-bar",
-    "narrow-heatmap",
-];
+const DIAGNOSTICS_NOT_LOWERED: &[&str] = &["faceted-bar", "faceted-scatter", "horizontal-bar"];
 
 fn diagnosed_cases() -> Vec<(String, ChartLowering, String)> {
     let dir = common::corpus_root()
@@ -1051,15 +1038,11 @@ fn a_clean_chart_has_no_finding_and_every_finding_is_raised_by_some_case() {
 
 /// The series cases declaring something this host does not lower, so it draws the chart
 /// without it and measures nothing: the facet grid and the horizontal
-/// bar (Phase 2843), the heatmap grid (Phase 2655), an interval and a declared order
-/// (Phase 2654), and withheld rows (Phase 2809). The test below asserts each still
+/// bar (Phase 2843), and an interval and a declared order (Phase 2654). The test below asserts each still
 /// differs from its drawing's golden and that every other case is all three, so an entry turns
 /// red the moment its reason is gone.
 const SERIES_NOT_LOWERED: &[&str] = &[
-    "bar-normalized-withheld",
     "facets",
-    "fact-heatmap",
-    "fact-scatter",
     "horizontal-stack",
     "interval-by-series",
     "line-forecast",
@@ -1157,14 +1140,8 @@ fn every_series_case_is_its_three_goldens_or_a_listed_absence() {
 /// reasons [`SERIES_NOT_LOWERED`] gives.
 const FORMS_NOT_LOWERED: &[&str] = &[
     "curve-smooth-interval",
-    "curve-smooth-past-a-withheld-value",
-    "donut-nothing-shown-refused",
     "donut-sorted",
-    "donut-withheld",
-    "histogram-withheld",
-    "scale-fit-withheld",
     "scale-log-interval",
-    "scale-log-zero-withheld",
     "time-faceted",
 ];
 
@@ -1179,6 +1156,44 @@ fn every_marks_case_is_its_three_goldens() {
     certify_three_goldens("marks", 86, &[]);
 }
 
+// ── Phase 2808 — missing and withheld values, and the heatmap grid ───────────
+//
+// `chart-lowering/withheld/` and `chart-lowering/heatmap/` hold the input contract of the
+// top level with one drawing golden each (WIRE_FORMAT §3.6.35, §3.6.36).
+
+/// Every case of a subfamily lowers to its drawing's golden, byte for byte.
+fn certify_drawings(family: &str, at_least: usize) {
+    let dir = common::corpus_root().join("chart-lowering").join(family);
+    let names = discover_cases(&dir);
+    assert!(
+        names.len() >= at_least,
+        "{family}/ holds {} cases",
+        names.len()
+    );
+    let drifted: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let read = |half: &str| {
+                std::fs::read_to_string(dir.join(format!("{name}.{half}.json"))).expect(half)
+            };
+            let (spec, rows) = chart_of_input(read("input").trim());
+            let drawing = lower_spec(&spec, &rows, &ChartLowerStyle::default());
+            drawing_json(&format!("chart-{name}"), drawing) != read("expected").trim()
+        })
+        .collect();
+    assert!(drifted.is_empty(), "{family}/ drifted: {drifted:?}");
+}
+
+#[test]
+fn every_withheld_case_lowers_to_its_golden() {
+    certify_drawings("withheld", 13);
+}
+
+#[test]
+fn every_heatmap_case_lowers_to_its_golden() {
+    certify_drawings("heatmap", 9);
+}
+
 // ── Phase 3127 — what the goldens do not reach ───────────────────────────────
 
 fn forms_case(name: &str) -> (String, fuaran_rs::wire::ChartSpec, Vec<JVal>) {
@@ -1186,8 +1201,8 @@ fn forms_case(name: &str) -> (String, fuaran_rs::wire::ChartSpec, Vec<JVal>) {
     series_case(&dir, name)
 }
 
-/// This host does not draw a withheld row's placeholder, and before Phase 3127 it drew the
-/// value itself where the chart named its columns. No text of any case may hold one.
+/// A withheld row's placeholder says that there is a value and nothing about it: no text and
+/// no place in any case may depend on one.
 #[test]
 fn no_drawing_of_a_withheld_row_changes_with_the_value_it_hides() {
     let mut checked = 0;

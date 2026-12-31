@@ -23,17 +23,19 @@
 //!
 //! **Lowered arms:** `Bar` (grouped + stacked), `Line`, `Area` (overlaid +
 //! stacked), `Scatter` (linear numeric x-scale, point marks), `Pie` (polar,
-//! cubic-approximated wedges — the donut variant is deferred with the
-//! reference). `Heatmap` produces an empty drawing (its rule lands with its
-//! own tier). `stacked` on a kind where stacking is meaningless (`Line` /
+//! cubic-approximated wedges), `Donut`, `Histogram`, and `Heatmap` (its grid of
+//! cells, in [`heatmap`]). `stacked` on a kind where stacking is meaningless (`Line` /
 //! `Scatter` / `Pie`) is ignored — the flag only changes `Bar` / `Area`
 //! geometry.
 //!
 //! **Stated series (Phase 3126).** `Bar`, `Line` and `Area` draw the series a chart
 //! states in `series`, each with its own mark, axis, stack, role and label, and
-//! `normalized` draws the left axis's stacks as shares. A stated series reads a missing
-//! value as a gap; a `y_fields` column still reads one as `0`. A series' `interval` is
-//! not drawn.
+//! `normalized` draws the left axis's stacks as shares. A series' `interval` is not drawn.
+//!
+//! **Missing and withheld values (Phase 2808).** Neither is a zero, on any kind. A missing
+//! value is a gap: no mark, no slice and no legend entry. A withheld one, its row's
+//! `withheld_field` being `true`, is a placeholder of one size that names its series and its
+//! category and no number, and the summary counts them.
 //!
 //! **Boxes, spans, tiles and flows (Phase 3130).** `BoxPlot`, `RangeBar`, `Treemap` and
 //! `Sankey` are drawn from what their rows hold rather than a value a category, whole and
@@ -41,7 +43,7 @@
 //! validator too, and `geometry` places tiles, nodes and ribbons.
 //!
 //! **Regions (Phase 3131).** `Choropleth` colours the outlines it states by its rows' values,
-//! on the reference's heatmap scale, in `marks::regions`.
+//! on a heatmap's scale, in `marks::regions`; `ramps` holds the scale, its key and its gate.
 //!
 //! **Legend placement (Phase 880).** ONE legend with four placements
 //! (`legendPosition`: `Top | Right | Bottom | None`), the default `Right` — a
@@ -73,8 +75,12 @@ use crate::wire::{
 };
 
 mod geometry;
+mod heatmap;
 pub(crate) mod mark_rows;
 mod marks;
+mod ramps;
+
+pub use ramps::{ChartRamps, RampFinding};
 
 use mark_rows::{MarkRows, draws_marks, is_promoted_kind};
 
@@ -351,8 +357,11 @@ const HISTOGRAM_BAR_GAP: f64 = 1.0;
 const SERIES_END_LEADER_OPACITY: f64 = 0.6;
 /// Between a bin's start and its end.
 const INTERVAL_DASH: &str = " – ";
-/// What stands in the hole of a `Donut` one of whose slices is withheld.
+/// What is said wherever a value would be, had it not been withheld (D38).
 const WITHHELD_WORD: &str = "withheld";
+/// The side of a withheld value's placeholder (Phase 2809): one size, so that no height reads
+/// as a value.
+const WITHHELD_MARK_SIZE: f64 = 8.0;
 const CHART_FONT: &str = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 // ─── Deterministic numeric helpers ───────────────────────────────────────────
@@ -1814,6 +1823,44 @@ fn with_series_mark(series_field: &str, style: DrawStyle) -> DrawStyle {
     }
 }
 
+/// The paint of a withheld value's placeholder: an outline in the axis's ink and no fill, so
+/// it reads on every surface and never as a series.
+fn withheld_style(width: f64) -> DrawStyle {
+    DrawStyle {
+        fill: Some(static_str("none")),
+        ..style_stroke_ink(AXIS_OPACITY, width)
+    }
+}
+
+/// A name as a summary says it.
+fn said(name: &str) -> String {
+    clamp_text(SUMMARY_MAX_NAME_CHARS, name)
+}
+
+/// "1 box", "2 boxes".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The same, and nothing for none.
+fn some_of(count: usize, one: &str, many: &str) -> Option<String> {
+    (count > 0).then(|| counted(count, one, many))
+}
+
+fn withheld_clause(count: usize) -> Option<String> {
+    some_of(count, "value", "values").map(|words| format!("{words} {WITHHELD_WORD}"))
+}
+
+/// The style of a mark: the parts of its identity (`data-fuaran-mark`), the column first and
+/// then what tells its marks apart; its readout; and its row's fact.
+fn marked(id: &[&str], tip: &[&str], fact: Option<&str>, paint: DrawStyle) -> DrawStyle {
+    let paint = DrawStyle {
+        mark_id: Some(id.join("|")),
+        ..paint
+    };
+    with_fact(fact, with_tip(tip.join(TIP_SEPARATOR), paint))
+}
+
 /// Phase 3126 — stamp the id of the fact a drawn value reads as, where its series
 /// names a fact column and the row has one.
 fn with_fact(fact_id: Option<&str>, style: DrawStyle) -> DrawStyle {
@@ -1886,8 +1933,7 @@ fn text_style_rotated(
 /// NUMERICALLY (the Scatter arm's linear x-scale), and one numeric value per
 /// series (in series order). The caller projects the resolved rows into this
 /// shape. A value slot missing / non-numeric / non-finite is `None`, which draws
-/// nothing, where the chart states its series or draws shares (Phase 3126), and
-/// `0.0` in a `y_fields` column ([`project_row`]).
+/// nothing; such an x is NaN, which has no place on a scatter's axis.
 pub struct LowerRow {
     pub category: String,
     pub x_value: f64,
@@ -1902,10 +1948,6 @@ fn capitalise(sr: &str) -> String {
     }
 }
 
-/// Lower a resolved chart to a canonical [`DrawingSpec`]. Lowered arms: `Bar`
-/// (grouped + stacked), `Line`, `Area` (overlaid + stacked), `Scatter`, `Pie`;
-/// `Heatmap` produces an empty drawing. `stacked` is honoured on `Bar` /
-/// `Area` only.
 /// The styling knobs this lowering exposes (Phase 876). NOT wire values — a
 /// display-unit convention is the host's, made at render time, and must never
 /// rewrite a semantic node. `Default` is what the `chart-lowering/*` goldens
@@ -1919,6 +1961,8 @@ pub struct ChartLowerStyle {
     /// [`ChartTitles::legend_position`] beats it, because WHERE the legend goes
     /// is the author's meaning where the geometry realising it is the host's.
     pub legend_position: ChartLegendPosition,
+    /// Phase 2808 — the ramps a heatmap's cells and a map's regions are coloured on.
+    pub ramps: ChartRamps,
 }
 
 impl Default for ChartLowerStyle {
@@ -1935,6 +1979,7 @@ impl Default for ChartLowerStyle {
             // without limit, so the eight-slot palette legends itself by
             // construction rather than by luck of naming.
             legend_position: ChartLegendPosition::Right,
+            ramps: ChartRamps::default(),
         }
     }
 }
@@ -2297,8 +2342,14 @@ struct ChartForm {
     /// Each of a histogram's bins, from its start to its end, and how a reader is told it.
     bins: Vec<Span>,
     bin_names: Vec<String>,
-    /// Whether a row is withheld, so that no total may be said.
-    withholds: bool,
+    /// Which rows are withheld.
+    withheld: Vec<bool>,
+}
+
+impl ChartForm {
+    fn withheld_at(&self, row: usize) -> bool {
+        self.withheld.get(row).copied().unwrap_or(false)
+    }
 }
 
 /// Whether a chart draws its x column on a continuous run of dates or of instants: a slice
@@ -3284,7 +3335,8 @@ fn category_axis<'a>(input: &ChartInput<'a>, data: &'a SeriesData<'a>) -> Catego
             let bins = input.form.bins.iter();
             bins.flat_map(|(lo, hi)| [*lo, *hi]).collect()
         } else {
-            x_values.clone()
+            // A row with no x has no place, and widens nothing.
+            x_values.iter().copied().filter(|x| !x.is_nan()).collect()
         };
         held.extend(data.reference_lines_x.iter().map(|(v, _)| *v));
         held.extend(reached);
@@ -3334,7 +3386,8 @@ struct Frame {
     y2_title_suffix: &'static str,
     y2_tick_text_budget: f64,
     y2_band: f64,
-    pie_values: Vec<f64>,
+    /// A pie's values, `None` for a category that has none to show, which has no share.
+    pie_values: Vec<Option<f64>>,
     pie_refused: bool,
     pie_fractions: Vec<f64>,
 }
@@ -3505,19 +3558,21 @@ fn frame<'a>(
     // The pie arm's guard + shares are resolved here for the same reason: its
     // legend labels carry them ("name (NN%)"), so they are layout input, not
     // output.
-    let pie_values: Vec<f64> = if is_pie && m == 1 {
-        data.shown[0].iter().map(|v| v.unwrap_or(0.0)).collect()
+    let pie_values: Vec<Option<f64>> = if is_pie && m == 1 {
+        data.shown[0].clone()
     } else {
         vec![]
     };
-    let pie_total: f64 = pie_values.iter().sum();
+    let pie_total: f64 = pie_values.iter().flatten().sum();
     // The Phase-638 bounded-v1 guard, unchanged and merely lifted: exactly one
     // series, no negative value, a positive total. A refused pie draws no
     // geometry AND no legend — a legend for a picture that was refused would be
     // a claim about data the drawing declined to show.
-    let pie_refused = is_pie && (m != 1 || pie_values.iter().any(|&v| v < 0.0) || pie_total <= 0.0);
+    let below_zero = pie_values.iter().flatten().any(|&v| v < 0.0);
+    let pie_refused = is_pie && (m != 1 || below_zero || pie_total <= 0.0);
     let pie_fractions: Vec<f64> = if is_pie && !pie_refused {
-        pie_values.iter().map(|v| v / pie_total).collect()
+        let shares = pie_values.iter().map(|v| v.unwrap_or(0.0) / pie_total);
+        shares.collect()
     } else {
         vec![]
     };
@@ -3591,48 +3646,62 @@ fn legend_layout<'a>(
     // and a single-series bar does not. Before this phase these were two
     // separate emitters with two separate constant sets, and only one of them
     // could have honoured a position.
-    let legend_entries: Vec<(&'static str, String)> = if is_pie {
-        pie_fractions
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
+    //
+    // A pie's MISSING category has no entry: `0%` would be the zero it is not. A WITHHELD
+    // one's swatch is its placeholder, since a pie has no zero line to stand one on.
+    type Swatch = (DrawStyle, bool);
+    let entries: Vec<((&'static str, String), Swatch)> = if is_pie {
+        let shares = pie_fractions.iter().enumerate();
+        shares
+            .filter_map(|(i, f)| {
+                let (colour, name) = (colour_for(i), categories[i]);
+                if input.form.withheld_at(i) {
+                    let pie = &plotted[0];
+                    let id = [pie.field.as_str(), name];
+                    let tip = [pie.words.as_str(), name, WITHHELD_WORD];
+                    let paint = marked(&id, &tip, None, withheld_style(1.0));
+                    return Some((
+                        (colour, format!("{name} ({WITHHELD_WORD})")),
+                        (paint, false),
+                    ));
+                }
+                frm.pie_values[i]?;
                 // Routed through the canonical formatter (Phase 876) — one
                 // rounding + rendering rule for every number this module prints.
                 // A share is a whole percent, so the shipped `NN%` shape is
                 // unchanged.
                 let pct = format_value(None, 1.0, false, 1.0, f * 100.0);
-                (colour_for(i), format!("{} ({pct}%)", categories[i]))
+                Some((
+                    (colour, format!("{name} ({pct}%)")),
+                    (style_fill(colour), false),
+                ))
             })
             .collect()
     } else if plotted.len() > 1 || plotted.iter().any(|s| !s.qualifier.is_empty()) {
         // Phase 3126 — a series is legended when there is another beside it, or when its
-        // name must say a role or an axis.
+        // name must say a role or an axis. Where the chart draws more than one kind of mark,
+        // or a role a line shows by its stroke, a line's swatch is a line.
+        let lines_told = plotted
+            .iter()
+            .any(|s| s.kind != plotted[0].kind || s.role != ChartSeriesRole::Actual);
         plotted
             .iter()
             .enumerate()
-            .map(|(j, s)| (colour_for(j), s.words.clone()))
+            .map(|(j, s)| {
+                let colour = colour_for(j);
+                let swatch = if lines_told && s.kind == ChartSeriesKind::Line {
+                    (s.line_style(colour), true)
+                } else {
+                    (s.fill_style(colour), false)
+                };
+                ((colour, s.words.clone()), swatch)
+            })
             .collect()
     } else {
         vec![]
     };
-    // Where the chart draws more than one kind of mark, or a role a line shows by its
-    // stroke, a line's swatch is a line.
-    let lines_told = plotted
-        .iter()
-        .any(|s| s.kind != plotted[0].kind || s.role != ChartSeriesRole::Actual);
-    let legend_swatches: Vec<(DrawStyle, bool)> = legend_entries
-        .iter()
-        .enumerate()
-        .map(|(j, (colour, _))| {
-            if is_pie {
-                (style_fill(colour), false)
-            } else if lines_told && plotted[j].kind == ChartSeriesKind::Line {
-                (plotted[j].line_style(colour), true)
-            } else {
-                (plotted[j].fill_style(colour), false)
-            }
-        })
-        .collect();
+    let (legend_entries, legend_swatches): (Vec<(&'static str, String)>, Vec<Swatch>) =
+        entries.into_iter().unzip();
     // The placement the author ASKED FOR: their explicit `ChartSpec` value where
     // there is one, else the host style's default. With no entries at all the
     // answer is `None` whatever either of them said — so an explicit position on
@@ -4876,15 +4945,15 @@ fn series_marks(
     let spans = &data.spans;
     // ── Series geometry ──
     if matches!(input.kind, ChartKind::Scatter) {
-        // Fixed-radius point marks per datum (Phase 636). A non-numeric
-        // x/y cell reads 0.0 (`numericOf`'s posture, shared with the
-        // other arms) — grounded validation makes that loud upstream,
-        // not here.
+        // Fixed-radius point marks per datum (Phase 636). A row with no x or no
+        // y draws no point: one at zero would be a value the row does not hold.
         let x_values = &places.x_axis.x_values;
         for (j, s) in plotted.iter().enumerate() {
             let colour = colour_for(j);
             for (i, v) in data.shown[j].iter().enumerate() {
-                let Some(v) = *v else { continue };
+                let Some(v) = v.filter(|_| !x_values[i].is_nan()) else {
+                    continue;
+                };
                 let mark = with_mark(&s.field, &format_num(x_values[i]), style_fill(colour));
                 shapes.push(Shape::Circle {
                     cx: r2(places.x_scale_raw(x_values[i])),
@@ -4904,6 +4973,7 @@ fn series_marks(
                 });
             }
         }
+        shapes.extend(withheld_strips(input, data, v_axis, places, plot));
     }
     if !draws_series(input.kind) && input.kind != ChartKind::Histogram {
         return;
@@ -4963,11 +5033,19 @@ fn series_marks(
     // sums either side of it. In a stack each segment is shortened by `STACK_SEGMENT_GAP`
     // on the side facing the next one, so the boundaries read as gaps rather than colour
     // changes (Phase 875) — and only where another DRAWN segment follows, so the stack's
-    // outer tip keeps its full height and the total stays honest.
+    // outer tip keeps its full height and the total stays honest. A withheld category's slot
+    // is split evenly between the placeholders of its series.
     for (slot, members) in data.slots.iter().enumerate() {
         for (i, category) in categories.iter().enumerate() {
             for (k, &j) in members.iter().enumerate() {
                 let s = &plotted[j];
+                if input.form.withheld_at(i) {
+                    let width = places.slot_w / members.len() as f64;
+                    let x = places.slot_x(i, slot) + k as f64 * width;
+                    let y = plot.baseline_on(v_axis.of(s));
+                    shapes.push(withheld_mark((x, y), width, s, category, data.names[i]));
+                    continue;
+                }
                 let (Some((from, to)), Some(value)) = (spans[j][i], data.shown[j][i]) else {
                     continue;
                 };
@@ -5030,6 +5108,63 @@ fn series_marks(
             });
         }
     }
+    shapes.extend(withheld_strips(input, data, v_axis, places, plot));
+}
+
+/// A withheld value's placeholder (D38), centred on `y` and `width` wide from `x`. It has the
+/// identity its value's mark would have had, and a readout that carries no number.
+fn withheld_mark(
+    (x, y): (f64, f64),
+    width: f64,
+    s: &PlottedSeries,
+    key: &str,
+    name: &str,
+) -> Shape {
+    let tip = [s.words.as_str(), name, WITHHELD_WORD];
+    Shape::Rectangle {
+        x: r2(x),
+        y: r2(y - WITHHELD_MARK_SIZE / 2.0),
+        width: r2(width),
+        height: WITHHELD_MARK_SIZE,
+        corner_radius: None,
+        style: marked(&[&s.field, key], &tip, None, withheld_style(1.0)),
+    }
+}
+
+/// The placeholders of the series drawn at a point, a square each, side by side on the zero
+/// line and centred on the row's x. Beside bars, whose own stand on that line, they stand one
+/// square above it.
+fn withheld_strips(
+    input: &ChartInput<'_>,
+    data: &SeriesData<'_>,
+    v_axis: &ValueAxis,
+    places: &DatumPlaces<'_>,
+    plot: &PlotArea,
+) -> Vec<Shape> {
+    let points = data.plotted.iter();
+    let points: Vec<&PlottedSeries> = points.filter(|s| s.kind != ChartSeriesKind::Bar).collect();
+    let mut y = plot.baseline_on(v_axis);
+    if !data.slots.is_empty() {
+        y -= WITHHELD_MARK_SIZE + STACK_SEGMENT_GAP;
+    }
+    let half = points.len() as f64 * WITHHELD_MARK_SIZE / 2.0;
+    let mut shapes = Vec::new();
+    for i in (0..data.n).filter(|&i| input.form.withheld_at(i)) {
+        let (centre, key) = if matches!(input.kind, ChartKind::Scatter) {
+            let x = places.x_axis.x_values[i];
+            if x.is_nan() {
+                continue;
+            }
+            (r2(places.x_scale_raw(x)), format_num(x))
+        } else {
+            (places.x_centre(i), data.categories[i].to_string())
+        };
+        shapes.extend(points.iter().enumerate().map(|(j, s)| {
+            let x = centre - half + j as f64 * WITHHELD_MARK_SIZE;
+            withheld_mark((x, y), WITHHELD_MARK_SIZE, s, &key, &key)
+        }));
+    }
+    shapes
 }
 
 /// Every bar's cap: its series, its slot and row, and the value it ends at. A stack has
@@ -5512,7 +5647,7 @@ fn data_labels(
                     width,
                     height,
                     ..
-                } => bars.push((*x, *y, x + width, y + height)),
+                } if !data.slots.is_empty() => bars.push((*x, *y, x + width, y + height)),
                 _ => {}
             }
         }
@@ -5938,7 +6073,12 @@ fn legend_and_titles<'a>(
 /// Why a pie's or a donut's slices cannot be drawn (Phase 3127), in words that hold for a
 /// withheld value too: neither its number nor its sign is said.
 fn pie_refusal_words(input: &ChartInput<'_>, data: &SeriesData<'_>, frm: &Frame) -> String {
-    let negatives = frm.pie_values.iter().filter(|v| **v < 0.0).count();
+    let negatives = frm
+        .pie_values
+        .iter()
+        .flatten()
+        .filter(|v| **v < 0.0)
+        .count();
     if data.m != 1 {
         let kind = input.kind.as_str().to_lowercase();
         format!(
@@ -6162,7 +6302,7 @@ fn pie_marks<'a>(
 
         let pie = &data.plotted[0];
         for (i, &f) in pie_fractions.iter().enumerate() {
-            if f > 0.0 {
+            if let Some(value) = pie_values[i].filter(|_| f > 0.0) {
                 // The wedge's own VALUE, not its share. The share is
                 // already stated, once, in the legend entry
                 // (`name (NN%)`); restating it here would leave the
@@ -6172,7 +6312,7 @@ fn pie_marks<'a>(
                 let mark_style = v_axis.datum_tip(
                     &pie.words,
                     categories[i],
-                    pie_values[i],
+                    value,
                     with_fact(input.fact(0, i), mark),
                 );
                 if f >= 1.0 - 1e-9 {
@@ -6207,7 +6347,8 @@ fn pie_marks<'a>(
             }
         }
         if let (Some(inner), Some(label)) = (inner, &input.form.centre_label) {
-            let total = (!input.form.withholds).then(|| pie_values.iter().sum());
+            let told = !input.form.withheld.contains(&true);
+            let total = told.then(|| pie_values.iter().flatten().sum());
             donut_centre(label, input.value_format, total, (cx, cy), inner, shapes);
         }
     }
@@ -6360,6 +6501,9 @@ fn accessible_summary_of<'a>(
         };
         clauses.extend(peak(false, v_axis));
         clauses.extend(v_axis.right.as_ref().and_then(|right| peak(true, right)));
+        // Every series' value of a withheld row, counted.
+        let withheld = (0..n).filter(|&i| input.form.withheld_at(i)).count();
+        clauses.extend(withheld_clause(withheld * m));
 
         // ── The annotation clauses (Phase 1494 — §4i, extended) ──────────────
         //
@@ -6571,6 +6715,11 @@ pub fn lower_chart_with(
     if kind == ChartKind::Histogram {
         let words = "a histogram needs the end of each of its bins, which only a chart's own \
                      declaration names.";
+        return refusal_drawing(title, words);
+    }
+    if kind == ChartKind::Heatmap {
+        let words =
+            "a heatmap's cells are read from a chart's own rows, by the two columns it names.";
         return refusal_drawing(title, words);
     }
     if draws_marks(kind) {
@@ -6814,12 +6963,12 @@ fn text_of(row: &crate::canonical::JVal, field: &str) -> String {
 
 /// Project a resolved data row (`JVal::Obj`) into a [`LowerRow`]: the `x_field`
 /// as a category string, the x value numerically (the Scatter arm), each
-/// `y_fields` slot as a number (missing / non-numeric / non-finite reads
-/// `0.0`, the reference `numericOf` with the Phase 640 non-finite guard).
+/// `y_fields` slot as a number. One missing / non-numeric / non-finite is a gap:
+/// NaN for the x, `None` for a slot ([`LowerRow`]).
 pub fn project_row(row: &crate::canonical::JVal, x_field: &str, y_fields: &[String]) -> LowerRow {
     LowerRow {
         category: text_of(row, x_field),
-        x_value: present_value_of(row, x_field).unwrap_or(0.0),
+        x_value: present_value_of(row, x_field).unwrap_or(f64::NAN),
         values: y_fields
             .iter()
             .map(|yf| present_value_of(row, yf))
@@ -6981,6 +7130,8 @@ pub struct ChartReading {
     /// Phase 3130 — what the rows of a chart drawn from its marks hold; such a chart plots no
     /// series, and is refused where this is `None`.
     marks: Option<MarkRows>,
+    /// Phase 2808 — a heatmap's cells, on the same terms.
+    grid: Option<heatmap::HeatmapGrid>,
 }
 
 /// Whether a row is WITHHELD (D38): its cell in the declared column is `true`. Its values are
@@ -6996,9 +7147,12 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
     if draws_marks(spec.kind) {
         return marks::read(spec, rows);
     }
+    if spec.kind == ChartKind::Heatmap {
+        return heatmap::read(spec, rows);
+    }
     let stated = stated_series(spec);
     let series = stated.unwrap_or_else(|| {
-        let y_fields = if matches!(spec.kind, ChartKind::Heatmap) || is_promoted_kind(spec.kind) {
+        let y_fields = if is_promoted_kind(spec.kind) {
             spec.y_fields.clone()
         } else {
             series_fields_of(spec, rows)
@@ -7025,7 +7179,7 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
         })
         .collect();
     let mut form = chart_form(spec, &plotted, normalized);
-    form.withholds = rows.iter().any(withheld);
+    form.withheld = rows.iter().map(withheld).collect();
     let refusal = if within_cap {
         unordered_bins(spec, &y_fields, rows)
             .or_else(|| unplaced_instants(spec, &read))
@@ -7072,6 +7226,7 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
         refusal,
         facts,
         marks: None,
+        grid: None,
     }
 }
 
@@ -7268,6 +7423,10 @@ fn lower_admitted(
         let (drawing, measures) = marks::lower(spec, &reading.form, read, style);
         return (drawing, measured.then_some(measures));
     }
+    if let Some(grid) = &reading.grid {
+        let (drawing, measures) = heatmap::lower(spec, grid, style);
+        return (drawing, measured.then_some(measures));
+    }
     // The author's axis names, subtitle, legend placement, data labels, x
     // scale and annotations travel with the spec; each label crosses
     // UNRESOLVED, and every fallback is the lowering's.
@@ -7278,7 +7437,10 @@ fn lower_admitted(
     let categories: Vec<&str> = reading.rows.iter().map(|r| r.category.as_str()).collect();
     let handles = drawn_handles(spec, scales, &categories, |column, row| {
         let j = reading.y_fields.iter().position(|field| field == column)?;
-        reading.rows[row].values[j].map(|value| (j, value))
+        let read = &reading.rows[row];
+        // A scatter's point stands at its x, and one with none is not drawn.
+        let placed = spec.kind != ChartKind::Scatter || !read.x_value.is_nan();
+        read.values[j].filter(|_| placed).map(|value| (j, value))
     });
     // Phase 3129 — a handle's own line is an annotation from here on.
     let mut annotations = spec.annotations.clone().unwrap_or_default();
@@ -7320,7 +7482,7 @@ fn lower_admitted(
 // cannot disagree.
 //
 // THEY DESCRIBE THE DRAWING THE CHART DECLARES. This host does not yet lower a
-// heatmap, a horizontal bar or a facet grid, nor read the fields the data table
+// horizontal bar or a facet grid, nor read the fields the data table
 // below declines for the same reason; it draws such a chart without them. The
 // measures of that drawing would be read as the chart's, so none are given: the
 // answer is `NotLowered`.
@@ -7409,7 +7571,7 @@ pub enum ChartLowering {
         refusal: ChartRefusal,
     },
     /// A chart declaring something this host does not lower, drawn without it: a
-    /// heatmap, a horizontal bar, a facet grid, or a field the lowering does not
+    /// horizontal bar, a facet grid, or a field the lowering does not
     /// read. It carries no diagnostics.
     NotLowered {
         /// The drawing.
@@ -7826,12 +7988,10 @@ fn diagnostics_of(m: &LayoutMeasures) -> ChartLayoutDiagnostics {
 //
 // THE TABLE IS THE DRAWING'S VALUES, so this host offers one only for a chart
 // whose every plotted field this lowering reads. It does not yet read the
-// reference's withheld rows (Phase 2809), the interval, size, path and sort
-// channels (Phase 2654) or the heatmap grid (Phase 2655). A chart declaring one
-// of those where it applies is drawn
-// here without it, and a table built by the reference's rule would then state
-// values, or an order, that this host's drawing does not; one built from this
-// drawing would show what the author withheld. Such a chart offers no table.
+// interval, size, path and sort channels (Phase 2654). A chart declaring one of
+// those where it applies is drawn here without it, and a table built by the
+// reference's rule would then state values, or an order, that this host's drawing
+// does not. Such a chart offers no table.
 
 /// The most rows a chart's data table holds: the bound grid's limit.
 pub const TABLE_ROW_LIMIT: usize = 1000;
@@ -7861,9 +8021,7 @@ fn declares_an_unread_field(spec: &crate::wire::ChartSpec, reading: &ChartReadin
         ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Pie | ChartKind::Donut
     );
     let scatter = matches!(spec.kind, ChartKind::Scatter);
-    matches!(spec.kind, ChartKind::Heatmap)
-        || is_promoted_kind(spec.kind)
-        || (spec.withheld_field.is_some() && !draws_marks(spec.kind))
+    is_promoted_kind(spec.kind)
         || (reading.refusal.is_none() && reading.plotted.iter().any(|s| s.interval.is_some()))
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
         || (spec.sort_by.is_some() && sortable_kind && !is_time_scale(spec.x_scale))
@@ -7891,8 +8049,7 @@ pub fn table_model(
 }
 
 /// The data table of a chart read once ([`read_chart`]) over the same `rows`:
-/// [`table_model`]'s value. A heatmap's fields are read as written, not derived,
-/// which changes nothing here: a heatmap offers no table on this host.
+/// [`table_model`]'s value.
 pub fn table_of_read(
     spec: &crate::wire::ChartSpec,
     rows: &[crate::canonical::JVal],
@@ -7911,6 +8068,9 @@ pub fn table_of_read(
     });
     if draws_marks(spec.kind) {
         return Some(marks::table(spec, rows, caption));
+    }
+    if let Some(grid) = &reading.grid {
+        return Some(heatmap::table(spec, grid, caption));
     }
     let bin_end = bin_end_of(spec);
     let mut columns = Vec::with_capacity(plotted.len() + 2);
@@ -7941,7 +8101,11 @@ pub fn table_of_read(
             let mut cells = Vec::with_capacity(columns.len());
             cells.push(read.category.clone());
             cells.extend(bin_end.map(|end| text_of(row, end)));
+            let withheld = withheld_row(spec, row);
             cells.extend(values.iter().map(|&(column, format)| {
+                if withheld {
+                    return WITHHELD_WORD.to_string();
+                }
                 present_value_of(row, column)
                     .map_or_else(String::new, |v| exact_value_text(format, v))
             }));

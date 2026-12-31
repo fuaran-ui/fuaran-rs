@@ -254,6 +254,10 @@ fn chart_schema_grounding_family_fuaran086_089() {
     // an instant axis wants dates.
     let found = codes(&chart("Donut", "true", "dept", "\"amount\",\"amount\""));
     assert_eq!(found, vec!["FUARAN088", "FUARAN089"], "{found:?}");
+    let with_fields = |kind: &str, fields: &str, member: &str| {
+        let plain = chart(kind, "false", "dept", fields);
+        codes(&plain.replacen(r#""source""#, &format!(r#"{member},"source""#), 1))
+    };
     let with = |kind: &str, x: &str, member: &str| {
         let plain = chart(kind, "false", x, "\"amount\"");
         codes(&plain.replacen(r#""source""#, &format!(r#"{member},"source""#), 1))
@@ -267,6 +271,48 @@ fn chart_schema_grounding_family_fuaran086_089() {
     assert_eq!(found, vec!["FUARAN086"], "{found:?}");
     let found = with("Line", "dept", r#""xScale":"Instant""#);
     assert_eq!(found, vec!["FUARAN097"], "{found:?}");
+
+    // Phase 2808 — a colour scale is read by a heatmap and a map alone; a heatmap names two
+    // fields; and what withholds a row is a boolean column of the source.
+    let scale = r#""scale":{"$type":"Sequential"}"#;
+    assert!(with_fields("Heatmap", "\"dept\",\"amount\"", scale).is_empty());
+    let found = with_fields("Bar", "\"amount\"", scale);
+    assert_eq!(found, vec!["FUARAN169"], "{found:?}");
+    let refused = validate(
+        &decode_node(&chart("Pie", "false", "dept", "\"amount\"").replacen(
+            r#""source""#,
+            &format!(r#"{scale},"source""#),
+            1,
+        ))
+        .expect("decodes"),
+    );
+    assert!(refused[0].message.contains("a colour scale on kind Pie"));
+    for (fields, count) in [("\"amount\"", 1), ("\"dept\",\"amount\",\"amount\"", 3)] {
+        let found = codes(&chart("Heatmap", "false", "dept", fields));
+        assert_eq!(
+            found.iter().filter(|c| *c == "FUARAN170").count(),
+            1,
+            "{count} fields: {found:?}"
+        );
+    }
+    let found = with("Bar", "dept", r#""withheldField":"dept""#);
+    assert_eq!(found, vec!["FUARAN171"], "{found:?}");
+    let found = with("Bar", "dept", r#""withheldField":"ghost""#);
+    assert_eq!(found, vec!["FUARAN086"], "{found:?}");
+    let flagged = chart("Bar", "false", "dept", "\"amount\"")
+        .replacen(r#""source""#, r#""withheldField":"hidden","source""#, 1)
+        .replacen(
+            r#""dept":{"validity""#,
+            r#""hidden":{"validity":[true],"values":[true]},"dept":{"validity""#,
+            1,
+        )
+        .replacen(
+            r#"{"name":"dept","type":"string"}"#,
+            r#"{"name":"dept","type":"string"},{"name":"hidden","type":"bool"}"#,
+            1,
+        );
+    assert!(flagged.contains(r#""type":"bool""#));
+    assert!(codes(&flagged).is_empty(), "{:?}", codes(&flagged));
 
     // An unknowable source (a Query) deliberately passes ungrounded.
     let query = r#"{"id":"c","kind":{"$type":"Chart","kind":"Bar","source":{"$type":"Query","name":"rows"},"stacked":false,"xField":"ghost","yFields":["also-ghost"]}}"#;
