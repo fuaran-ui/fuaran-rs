@@ -360,3 +360,75 @@ fn client_leaves_the_order_alone_on_a_malformed_descriptor() {
         );
     }
 }
+
+// ─── Phase 3060: multi-widget live `$state` table sharing & invalidation ─────
+
+#[test]
+fn multi_widget_live_state_dashboard_shares_prepared_table_and_invalidates_on_mutation() {
+    let tree = r#"{"id":"board","kind":{"$type":"Box","children":[
+        {"id":"sum-m","kind":{"$type":"Metric","label":"Units","value":{"$type":"Transform","params":[{"from":{"$type":"Filter","name":"region"},"name":"reg"}],"pipeline":[{"$type":"filter","pred":{"$type":"binary","left":{"$type":"col","name":"region"},"op":"eq","right":{"$type":"param","name":"reg"}}},{"$type":"groupBy","aggs":[{"fn":"sum","name":"total","of":"units"}],"keys":[]}],"source":{"$type":"State","key":"orders"}}}},
+        {"id":"grid","kind":{"$type":"DataGrid","columns":[{"field":"region","kind":{"$type":"Text"},"label":"Region"},{"field":"units","kind":{"$type":"Text"},"label":"Units"}],"rowKeyField":"region","source":{"$type":"Transform","params":[{"from":{"$type":"Filter","name":"region"},"name":"reg"}],"pipeline":[{"$type":"filter","pred":{"$type":"binary","left":{"$type":"col","name":"region"},"op":"eq","right":{"$type":"param","name":"reg"}}}],"source":{"$type":"State","key":"orders"}}}}
+    ],"layout":{"$type":"Flex","direction":"Vertical"}}}"#;
+
+    let mut s = ClientSession::new(tree).expect("tree decodes");
+    s.set_state(
+        "orders",
+        r#"[{"units":12,"region":"North"},{"region":"South","units":30},{"region":"North","units":18}]"#,
+    )
+    .expect("set_state");
+    s.set_filter("region", "\"North\"").expect("set_filter");
+
+    let html1 = s.render();
+    assert!(html1.contains(">30<"));
+    match s.resolved_rows("grid") {
+        RowsOutcome::Rows(rows) => assert_eq!(rows.len(), 2),
+        other => panic!("expected 2 North rows, got {other:?}"),
+    }
+
+    // Filter change reuses cached orders table and produces updated South view
+    s.set_filter("region", "\"South\"").expect("set_filter");
+    assert!(s.project_resolved().contains("30"));
+    match s.resolved_rows("grid") {
+        RowsOutcome::Rows(rows) => assert_eq!(rows.len(), 1),
+        other => panic!("expected 1 South row, got {other:?}"),
+    }
+
+    // Mutating `$state.orders` invalidates the cached table immediately
+    s.set_state("orders", r#"[{"region":"South","units":95}]"#)
+        .expect("set_state update");
+    assert!(s.render().contains(">95<"));
+}
+
+#[test]
+fn seeded_state_table_invalidates_when_apply_op_replaces_seed_declaration() {
+    let tree = r#"{"id":"board","kind":{"$type":"Box","children":[
+        {"id":"seed-grid","kind":{"$type":"DataGrid","columns":[{"field":"n","kind":{"$type":"Text"},"label":"N"}],"rowKeyField":"n","source":{"$type":"State","defaultValue":[{"n":10},{"n":20}],"key":"items"}}},
+        {"id":"total","kind":{"$type":"Metric","label":"Total","value":{"$type":"Transform","pipeline":[{"$type":"groupBy","aggs":[{"fn":"sum","name":"s","of":"n"}],"keys":[]}],"source":{"$type":"State","key":"items"}}}}
+    ],"layout":{"$type":"Flex","direction":"Vertical"}}}"#;
+
+    let mut s = ClientSession::new(tree).expect("decodes");
+    assert!(s.render().contains(">30<"));
+
+    // EditNode changes the seed defaultValue without calling set_state; cached seed must invalidate
+    s.apply_op(
+        r#"{"$type":"EditNode","target":"seed-grid","newKind":{"$type":"DataGrid","columns":[{"field":"n","kind":{"$type":"Text"},"label":"N"}],"rowKeyField":"n","source":{"$type":"State","defaultValue":[{"n":40},{"n":50}],"key":"items"}}}"#,
+    )
+    .expect("op applies");
+    assert!(s.render().contains(">90<"));
+}
+
+#[test]
+fn transpose_row_major_rejects_ragged_rows_and_ignores_extra_later_keys() {
+    let tree = r#"{"id":"m","kind":{"$type":"Metric","label":"Sum","value":{"$type":"Transform","pipeline":[{"$type":"groupBy","aggs":[{"fn":"sum","name":"s","of":"a"}],"keys":[]}],"source":{"$type":"State","key":"rows"}}}}"#;
+    let mut s = ClientSession::new(tree).expect("decodes");
+
+    // Extra keys on later rows are ignored (first-row key set defines schema)
+    s.set_state("rows", r#"[{"b":"x","a":7},{"a":8,"b":"y","extra":999}]"#)
+        .expect("set_state");
+    assert!(s.render().contains(">15<"));
+
+    // Ragged row missing 'b' fills null and surfaces mixed-type refusal (NotResolved -> placeholder)
+    s.set_state("rows", r#"[{"a":7,"b":"x"},{"a":8}]"#)
+        .expect("set_state");
+    assert!(!s.render().contains(">15<"));
+}

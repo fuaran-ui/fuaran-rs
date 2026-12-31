@@ -25,7 +25,9 @@
 //! declared default through [`resolve`] below.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use crate::canonical::{JVal, format_number as canonical_number};
 use crate::transform::{self, Table};
@@ -37,6 +39,138 @@ use crate::wire::{
 
 /// The em-dash placeholder an unresolved value renders as.
 pub const EM_DASH: &str = "—";
+
+/// Phase 3060 — per-slot cache of prepared live tabular sources owned by a
+/// [`ClientSession`](crate::client::ClientSession) and scoped onto the active
+/// render / projection / row-resolution pass without altering [`BindingSources`]'s
+/// public struct-literal surface.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum LiveSourceSlot {
+    State(String),
+    Query(String),
+    Filter(String),
+    Selection(String),
+}
+
+#[derive(Default)]
+struct PreparedCacheState {
+    entries: HashMap<LiveSourceSlot, Result<Arc<DataSource>, String>>,
+    hits: usize,
+    misses: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct PreparedSourcesCache {
+    inner: Mutex<PreparedCacheState>,
+}
+
+impl PreparedSourcesCache {
+    pub(crate) fn invalidate_state(&self, key: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard
+                .entries
+                .remove(&LiveSourceSlot::State(key.to_string()));
+        }
+    }
+
+    pub(crate) fn invalidate_query(&self, name: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard
+                .entries
+                .remove(&LiveSourceSlot::Query(name.to_string()));
+        }
+    }
+
+    pub(crate) fn invalidate_filter(&self, name: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard
+                .entries
+                .remove(&LiveSourceSlot::Filter(name.to_string()));
+        }
+    }
+
+    /// Drop cached `State` entries that came from tree seeds rather than
+    /// explicit `ClientSession::set_state` writes whenever the held tree moves.
+    pub(crate) fn retain_host_state(&self, host_state: &HashMap<String, JVal>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.entries.retain(|slot, _| match slot {
+                LiveSourceSlot::State(k) => host_state.contains_key(k),
+                _ => true,
+            });
+        }
+    }
+
+    fn get_or_prepare(&self, slot: LiveSourceSlot, raw: &JVal) -> Result<Arc<DataSource>, String> {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(existing) = guard.entries.get(&slot).cloned()
+        {
+            guard.hits += 1;
+            return existing;
+        }
+        let prepared = crate::wire::live_data_source(raw).map(Arc::new);
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.misses += 1;
+            guard.entries.insert(slot, prepared.clone());
+        }
+        prepared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> (usize, usize) {
+        let guard = self.inner.lock().expect("cache lock");
+        (guard.hits, guard.misses)
+    }
+}
+
+thread_local! {
+    static ACTIVE_PREPARED_SOURCES: RefCell<Option<Arc<PreparedSourcesCache>>> =
+        const { RefCell::new(None) };
+}
+
+struct PreparedCacheGuard {
+    prev: Option<Arc<PreparedSourcesCache>>,
+}
+
+impl Drop for PreparedCacheGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        ACTIVE_PREPARED_SOURCES.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(crate) fn with_prepared_sources_cache<R>(
+    cache: &Arc<PreparedSourcesCache>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let prev = ACTIVE_PREPARED_SOURCES.with(|cell| cell.borrow_mut().replace(Arc::clone(cache)));
+    let _guard = PreparedCacheGuard { prev };
+    f()
+}
+
+fn live_source_slot(mut binding: &Binding, mut remaining_depth: usize) -> Option<LiveSourceSlot> {
+    loop {
+        if remaining_depth == 0 {
+            return None;
+        }
+        match binding {
+            Binding::State { key, .. } => return Some(LiveSourceSlot::State(key.clone())),
+            Binding::Query { name, .. } => return Some(LiveSourceSlot::Query(name.clone())),
+            Binding::Filter { name, .. } => return Some(LiveSourceSlot::Filter(name.clone())),
+            Binding::Selection {
+                node_id,
+                field: None,
+                ..
+            } => return Some(LiveSourceSlot::Selection(node_id.clone())),
+            Binding::Local { initial_from, .. } => {
+                binding = initial_from;
+                remaining_depth -= 1;
+            }
+            _ => return None,
+        }
+    }
+}
 
 /// Data sources the renderer consults when it encounters a binding. Values are
 /// wire-shaped [`JVal`]s — the same JSON the host would feed a hydrating
@@ -510,30 +644,54 @@ fn eval_transform_frame_depth(
     // unwritten store falls back to the decode-time `initial`, which is what
     // keeps SSR byte-identical to the snapshot era. Non-tabular live values
     // error loudly, never silently.
-    let live_input: Option<std::borrow::Cow<'_, DataSource>> = match source {
+    enum ResolvedLiveSource<'a> {
+        Borrowed(&'a DataSource),
+        Shared(Arc<DataSource>),
+        Owned(DataSource),
+    }
+
+    let live_input: Option<ResolvedLiveSource<'_>> = match source {
         TransformSource::Data(_) => None,
         TransformSource::Live { binding, initial } => {
             match resolve_depth(sources, binding, depth + 1) {
-                Resolution::Resolved(v) => {
-                    let j: JVal = match v {
-                        Value::Json(j) => j.clone(),
-                        Value::Static(StaticValue::Rows(rows)) => {
-                            JVal::Arr(rows.iter().map(|r| JVal::Obj(r.clone())).collect())
+                Resolution::Resolved(v) => match v {
+                    Value::Json(j) => {
+                        let remaining = crate::limits::MAX_NODE_DEPTH.saturating_sub(depth);
+                        let active_cache =
+                            ACTIVE_PREPARED_SOURCES.with(|cell| cell.borrow().clone());
+                        if let (Some(cache), Some(slot)) =
+                            (active_cache, live_source_slot(binding, remaining))
+                        {
+                            match cache.get_or_prepare(slot, j) {
+                                Ok(ds) => Some(ResolvedLiveSource::Shared(ds)),
+                                Err(e) => return Err(format!("Transform live source: {e}")),
+                            }
+                        } else {
+                            match crate::wire::live_data_source(j) {
+                                Ok(ds) => Some(ResolvedLiveSource::Owned(ds)),
+                                Err(e) => return Err(format!("Transform live source: {e}")),
+                            }
                         }
-                        Value::Static(StaticValue::Ast(j)) => j.clone(),
-                        _ => {
-                            return Err(
+                    }
+                    Value::Static(StaticValue::Ast(j)) => match crate::wire::live_data_source(j) {
+                        Ok(ds) => Some(ResolvedLiveSource::Owned(ds)),
+                        Err(e) => return Err(format!("Transform live source: {e}")),
+                    },
+                    Value::Static(StaticValue::Rows(rows)) => {
+                        let j = JVal::Arr(rows.iter().map(|r| JVal::Obj(r.clone())).collect());
+                        match crate::wire::live_data_source(&j) {
+                            Ok(ds) => Some(ResolvedLiveSource::Owned(ds)),
+                            Err(e) => return Err(format!("Transform live source: {e}")),
+                        }
+                    }
+                    _ => {
+                        return Err(
                             "Transform live source resolved to a value that cannot be read as data — expected rows (an array of row objects) or canonical columnar data"
                                 .to_string(),
                         );
-                        }
-                    };
-                    match crate::wire::live_data_source(&j) {
-                        Ok(ds) => Some(std::borrow::Cow::Owned(ds)),
-                        Err(e) => return Err(format!("Transform live source: {e}")),
                     }
-                }
-                Resolution::NotResolved => Some(std::borrow::Cow::Borrowed(initial)),
+                },
+                Resolution::NotResolved => Some(ResolvedLiveSource::Borrowed(initial)),
                 Resolution::I18nUnresolved(key) => {
                     return Err(format!(
                         "Transform live source is an unresolved i18n key '{key}'"
@@ -551,7 +709,9 @@ fn eval_transform_frame_depth(
         }
     };
     let data_source: &DataSource = match (&live_input, source) {
-        (Some(ds), _) => ds,
+        (Some(ResolvedLiveSource::Borrowed(ds)), _) => ds,
+        (Some(ResolvedLiveSource::Shared(ds)), _) => ds.as_ref(),
+        (Some(ResolvedLiveSource::Owned(ds)), _) => ds,
         (None, TransformSource::Data(ds)) => ds,
         (None, TransformSource::Live { initial, .. }) => initial,
     };

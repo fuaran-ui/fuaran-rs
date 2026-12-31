@@ -18,7 +18,7 @@
 //! its generated tag enum), and the policy hooks `dialect.rs` declares:
 //! leniency, aliases, refusals and checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::canonical::{JVal, parse};
 
@@ -1956,10 +1956,11 @@ pub(super) fn normalise_transform_source(j: &JVal) -> JVal {
     transpose_row_major(unwrapped)
 }
 
-/// Phase 815/818 — the row-major half of the source normalisation, shared with
-/// the LIVE-source snapshot derivation: an array of row objects transposes to
-/// the canonical columnar `{"columns": …}` shape (FIRST-row key set, sorted
-/// ordinal; absent cells null). Anything else passes through untouched.
+/// Phase 815/818 / Phase 3060 — the row-major half of the source normalisation,
+/// shared with the LIVE-source snapshot derivation: an array of row objects
+/// transposes in O(R·C) to the canonical columnar `{"columns": …}` shape
+/// (FIRST-row key set, sorted ordinal; absent cells null; duplicate row keys
+/// take first occurrence). Anything else passes through untouched.
 pub(crate) fn transpose_row_major(unwrapped: &JVal) -> JVal {
     match unwrapped {
         JVal::Arr(rows) => match rows.first() {
@@ -1967,18 +1968,31 @@ pub(crate) fn transpose_row_major(unwrapped: &JVal) -> JVal {
                 let mut keys: Vec<&String> = first.iter().map(|(k, _)| k).collect();
                 keys.sort();
                 keys.dedup();
+                let num_cols = keys.len();
+                let num_rows = rows.len();
+                let mut col_index: HashMap<&str, usize> = HashMap::with_capacity(num_cols);
+                for (idx, k) in keys.iter().enumerate() {
+                    col_index.insert(k.as_str(), idx);
+                }
+                let mut col_cells: Vec<Vec<JVal>> =
+                    (0..num_cols).map(|_| vec![JVal::Null; num_rows]).collect();
+                let mut seen_row: Vec<usize> = vec![usize::MAX; num_cols];
+                for (r_idx, row) in rows.iter().enumerate() {
+                    if let JVal::Obj(rf) = row {
+                        for (rk, rv) in rf {
+                            if let Some(&c_idx) = col_index.get(rk.as_str())
+                                && seen_row[c_idx] != r_idx
+                            {
+                                seen_row[c_idx] = r_idx;
+                                col_cells[c_idx][r_idx] = rv.clone();
+                            }
+                        }
+                    }
+                }
                 let cols: Vec<(String, JVal)> = keys
-                    .iter()
-                    .map(|k| {
-                        let cells: Vec<JVal> = rows
-                            .iter()
-                            .map(|row| match row {
-                                JVal::Obj(rf) => get(rf, k.as_str()).cloned().unwrap_or(JVal::Null),
-                                _ => JVal::Null,
-                            })
-                            .collect();
-                        ((*k).clone(), JVal::Arr(cells))
-                    })
+                    .into_iter()
+                    .zip(col_cells)
+                    .map(|(k, cells)| (k.clone(), JVal::Arr(cells)))
                     .collect();
                 JVal::Obj(vec![("columns".to_string(), JVal::Obj(cols))])
             }
