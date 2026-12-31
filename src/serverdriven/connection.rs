@@ -6,8 +6,10 @@
 //! re-pushes frames newer than the client's last-applied `seq` across a transport
 //! drop ([`Connection::resync`]).
 
+use std::collections::VecDeque;
+
 use super::channel::{Channel, ChannelError};
-use super::driver::{Reject, Session};
+use super::driver::{Reject, RejectReason, Session};
 use super::frame::{Event, Frame};
 
 /// Bounds the per-connection reconnect-replay buffer, in frames. At capacity the
@@ -39,9 +41,10 @@ pub struct Connection<C: Channel> {
     session: Session,
     channel: C,
     seq: u64,
-    buffer: Vec<Frame>,
+    buffer: VecDeque<Frame>,
     buffer_cap: usize,
     rejects: Vec<Reject>,
+    reject_head: usize,
     reject_cap: usize,
     /// Rejects evicted from the trail. The count is kept because a trail that
     /// silently forgets is worse than a short one: an operator reading 1 024
@@ -58,9 +61,10 @@ impl<C: Channel> Connection<C> {
             session,
             channel,
             seq: 0,
-            buffer: Vec::new(),
+            buffer: VecDeque::new(),
             buffer_cap: DEFAULT_REPLAY_BUFFER_CAPACITY,
             rejects: Vec::new(),
+            reject_head: 0,
             reject_cap: DEFAULT_REJECT_TRAIL_CAPACITY,
             rejects_dropped: 0,
         }
@@ -113,7 +117,7 @@ impl<C: Channel> Connection<C> {
     /// The RETAINED rejected steps, oldest first — the bounded audit trail.
     /// Check [`Connection::rejects_dropped`] before reading this as complete.
     pub fn rejects(&self) -> &[Reject] {
-        &self.rejects
+        &self.rejects[self.reject_head..]
     }
 
     /// Step the connection with one inbound event: drive the session, advance the
@@ -139,20 +143,34 @@ impl<C: Channel> Connection<C> {
         }
     }
 
-    /// Append to the reject trail, evicting the oldest at capacity.
+    /// Append to the reject trail, evicting the oldest at capacity in amortized
+    /// O(1) while keeping [`Connection::rejects`] an O(1) contiguous slice.
     fn record_reject(&mut self, reject: Reject) {
-        if self.rejects.len() >= self.reject_cap && !self.rejects.is_empty() {
-            self.rejects.remove(0);
+        while self.rejects.len() - self.reject_head >= self.reject_cap
+            && self.rejects.len() > self.reject_head
+        {
+            // Release owned heap allocations on the evicted slot immediately.
+            self.rejects[self.reject_head] = Reject {
+                reason: RejectReason::UnknownNode,
+                node_id: String::new(),
+                message: String::new(),
+                missing_capabilities: Vec::new(),
+            };
+            self.reject_head += 1;
             self.rejects_dropped += 1;
+            if self.reject_head >= self.reject_cap {
+                self.rejects.drain(..self.reject_head);
+                self.reject_head = 0;
+            }
         }
         self.rejects.push(reject);
     }
 
     fn buffer_frame(&mut self, frame: Frame) {
-        if self.buffer.len() >= self.buffer_cap && !self.buffer.is_empty() {
-            self.buffer.remove(0);
+        while self.buffer.len() >= self.buffer_cap && !self.buffer.is_empty() {
+            self.buffer.pop_front();
         }
-        self.buffer.push(frame);
+        self.buffer.push_back(frame);
     }
 
     /// Re-push every RETAINED buffered frame newer than `last_seq` — the
@@ -174,5 +192,87 @@ impl<C: Channel> Connection<C> {
             replayed += 1;
         }
         Ok(replayed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serverdriven::channel::InMemoryChannel;
+    use crate::wire::{decode_node, decode_op};
+
+    const TREE_JSON: &str = r#"{"id":"root","kind":{"$type":"Box","children":[{"id":"btn","kind":{"$type":"Button","label":{"$type":"Literal","text":"Go"},"onClick":{"$type":"Chain","ops":[]}}}],"layout":{"$type":"Auto"},"role":"Group"}}"#;
+
+    fn test_session() -> Session {
+        let tree = decode_node(TREE_JSON).expect("tree decodes");
+        Session::new(
+            tree,
+            Box::new(|_tree, _ev| {
+                let op =
+                    decode_op(r#"{"$type":"PatchStyle","style":{"tone":"Brand"},"target":"btn"}"#)
+                        .expect("op decodes");
+                Ok(vec![op])
+            }),
+        )
+    }
+
+    fn event_for(node_id: &str) -> Event {
+        Event {
+            conn_id: "c1".into(),
+            node_id: node_id.into(),
+            event: "click".into(),
+            payload: String::new(),
+            last_seq: 0,
+        }
+    }
+
+    #[test]
+    fn vecdeque_replay_buffer_evicts_oldest_and_resyncs_in_order_past_capacity() {
+        let mut conn = Connection::new("c1", test_session(), InMemoryChannel::new())
+            .with_replay_buffer_capacity(3);
+
+        for _ in 0..10 {
+            conn.handle(&event_for("btn")).expect("handle succeeds");
+        }
+        assert_eq!(conn.sequence(), 10);
+
+        // Retained window is [8, 9, 10].
+        let before = conn.channel().pushed().len();
+        let replayed_all = conn.resync(0).expect("resync from 0");
+        assert_eq!(replayed_all, 3);
+        let tail = &conn.channel().pushed()[before..];
+        let seqs: Vec<u64> = tail.iter().map(|f| f.seq).collect();
+        assert_eq!(seqs, vec![8, 9, 10]);
+
+        // Partial resync from seq 8 replays [9, 10].
+        let before_partial = conn.channel().pushed().len();
+        let replayed_partial = conn.resync(8).expect("resync from 8");
+        assert_eq!(replayed_partial, 2);
+        let partial_seqs: Vec<u64> = conn.channel().pushed()[before_partial..]
+            .iter()
+            .map(|f| f.seq)
+            .collect();
+        assert_eq!(partial_seqs, vec![9, 10]);
+
+        // Up-to-date resync replays nothing.
+        assert_eq!(conn.resync(10).expect("resync from 10"), 0);
+    }
+
+    #[test]
+    fn sliding_reject_trail_compacts_across_multiple_windows_preserving_fifo_order() {
+        let mut conn = Connection::new("c1", test_session(), InMemoryChannel::new())
+            .with_reject_trail_capacity(4);
+
+        for i in 0..15 {
+            conn.handle(&event_for(&format!("missing-{i}")))
+                .expect("reject recorded");
+        }
+
+        assert_eq!(conn.rejects_dropped(), 11);
+        let retained_ids: Vec<&str> = conn.rejects().iter().map(|r| r.node_id.as_str()).collect();
+        assert_eq!(
+            retained_ids,
+            vec!["missing-11", "missing-12", "missing-13", "missing-14"]
+        );
     }
 }
