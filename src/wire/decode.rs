@@ -4893,6 +4893,15 @@ pub(super) fn check_default_sort(path: &str, _fields: &Fields, ds: &DefaultSort)
 /// `StaticRows` — a citation list is absent or non-empty, each coordinate names a cell that
 /// exists, read against the rows, and a cell is cited once (WIRE_FORMAT 3.6.33).
 pub(super) fn check_static_rows(path: &str, fields: &Fields, spec: &StaticRows) -> DResult<()> {
+    // Phase 2549 (D105) — when `rowAction` is present, it carries one entry per row.
+    if let Some(ref actions) = spec.row_action {
+        if actions.len() != spec.rows.len() {
+            return Err(wrong_type(
+                &format!("{path}.rowAction"),
+                "one rowAction entry per row in staticRows.rows",
+            ));
+        }
+    }
     if spec.citations.is_empty() {
         if fields.iter().any(|(k, _)| k == "citations") {
             return Err(wrong_type(

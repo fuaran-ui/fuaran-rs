@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "d6970a51b1427a48bcbba73e84775fd3eda4fa0ffb572999aec5252a4fc7fcdd";
+pub const IDL_SHA256: &str = "5718a64d2c92547b580f045697a5c8ef8cc8cc7d721535e144300c1c1b2c5961";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -1518,6 +1518,12 @@ pub struct RangePair {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RowAction {
+    pub action: Action,
+    pub label: TextSource,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SelectOption {
     pub label: TextSource,
     pub value: String,
@@ -1575,6 +1581,7 @@ pub struct StaticRows {
     /// transform pipeline's data `sort`.
     pub default_sort: Option<DefaultSort>,
     pub headers: Vec<TextSource>,
+    pub row_action: Option<Vec<RowAction>>,
     pub rows: Vec<Vec<TextSource>>,
     /// Phase 801 — the table INVITES interactive column sorting. Intent, not a
     /// behaviour guarantee: a host with no sorting affordance renders the
@@ -4092,6 +4099,11 @@ pub(super) mod gen_encode {
         obj(vec![field("max", num(*m_max)), field("min", num(*m_min))])
     }
 
+    pub(in super::super) fn row_action(v: &RowAction) -> String {
+        let RowAction { action: m_action, label: m_label } = v;
+        obj(vec![field("action", action(m_action)), field("label", text_source(m_label))])
+    }
+
     pub(in super::super) fn select_option(v: &SelectOption) -> String {
         let SelectOption { label: m_label, value: m_value } = v;
         obj(vec![field("label", text_source(m_label)), field("value", s(m_value))])
@@ -4153,7 +4165,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn static_rows(v: &StaticRows) -> String {
-        let StaticRows { citations: m_citations, default_sort: m_default_sort, headers: m_headers, rows: m_rows, sortable: m_sortable } = v;
+        let StaticRows { citations: m_citations, default_sort: m_default_sort, headers: m_headers, row_action: m_row_action, rows: m_rows, sortable: m_sortable } = v;
         let mut f: Vec<Field> = vec![];
         if !m_citations.is_empty() {
             f.push(field("citations", enc_list(m_citations, table_citation)));
@@ -4162,6 +4174,9 @@ pub(super) mod gen_encode {
             f.push(field("defaultSort", default_sort(x)));
         }
         f.push(field("headers", enc_list(m_headers, text_source)));
+        if let Some(x) = m_row_action {
+            f.push(field("rowAction", enc_list(x, row_action)));
+        }
         f.push(field("rows", enc_list(m_rows, |v| enc_list(v, text_source))));
         if let Some(x) = m_sortable {
             f.push(field("sortable", boolean(*x)));
@@ -6124,6 +6139,13 @@ pub(super) mod gen_decode {
         Ok(RangePair { max: m_max, min: m_min })
     }
 
+    pub(in super::super) fn decode_row_action(path: &str, j: &JVal) -> DResult<RowAction> {
+        let fields = as_obj(path, j)?;
+        let m_action = field_req(path, fields, "action", &[], "RowAction.action: Action", decode_action)?;
+        let m_label = field_req(path, fields, "label", &[], "RowAction.label: TextSource", decode_text_source)?;
+        Ok(RowAction { action: m_action, label: m_label })
+    }
+
     pub(in super::super) fn decode_select_option(path: &str, j: &JVal) -> DResult<SelectOption> {
         if let Some(r) = select_option_shorthand(path, j) {
             return r;
@@ -6174,9 +6196,10 @@ pub(super) mod gen_decode {
         let m_citations = field_or(path, fields, "citations", &[], Vec::new(), |p, j| dec_list(p, j, decode_table_citation))?;
         let m_default_sort = field_opt(path, fields, "defaultSort", &[], decode_default_sort)?;
         let m_headers = field_req(path, fields, "headers", &[], "StaticRows.headers: list of TextSource", |p, j| dec_list(p, j, decode_text_source))?;
+        let m_row_action = field_opt(path, fields, "rowAction", &[], |p, j| dec_list(p, j, decode_row_action))?;
         let m_rows = field_req(path, fields, "rows", &[], "StaticRows.rows: list of list of TextSource", |p, j| dec_list(p, j, |p, j| dec_list(p, j, decode_text_source)))?;
         let m_sortable = field_opt(path, fields, "sortable", &[], as_bool)?;
-        let v = StaticRows { citations: m_citations, default_sort: m_default_sort, headers: m_headers, rows: m_rows, sortable: m_sortable };
+        let v = StaticRows { citations: m_citations, default_sort: m_default_sort, headers: m_headers, row_action: m_row_action, rows: m_rows, sortable: m_sortable };
         check_static_rows(path, fields, &v)?;
         Ok(v)
     }
@@ -8506,6 +8529,8 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "MetricComparison.value",
     "RangePair.max",
     "RangePair.min",
+    "RowAction.action",
+    "RowAction.label",
     "Scalar.Bool",
     "Scalar.Bool.value",
     "Scalar.Float",
@@ -8575,6 +8600,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "StaticRows.citations",
     "StaticRows.defaultSort",
     "StaticRows.headers",
+    "StaticRows.rowAction",
     "StaticRows.rows",
     "StaticRows.sortable",
     "StyleDelta.appearance",

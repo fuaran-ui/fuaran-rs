@@ -40,9 +40,9 @@ use crate::wire::{
     ChartSpec, DisclosureSpec, DividerSpec, DrawingHandle, DrawingSpec, ErrorBoundarySpec,
     FactSpec, FilterSpec, FormField, FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec,
     GridSpec, HeadingSpec, LabelValueRowSpec, LinkSpec, ListSpec, MarkdownSpec, MetricComparison,
-    MetricSpec, ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, ScrollAreaSpec, SelectSpec,
-    Shape, SplitPanelSpec, StaticRows, StaticValue, StepperSpec, SummaryListSpec, SwitchSpec,
-    TabHeader, TableCitation, TabsSpec, TextSource, ToastSpec,
+    MetricSpec, ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, RowAction, ScrollAreaSpec,
+    SelectSpec, Shape, SplitPanelSpec, StaticRows, StaticValue, StepperSpec, SummaryListSpec,
+    SwitchSpec, TabHeader, TableCitation, TabsSpec, TextSource, ToastSpec,
 };
 
 /// Project a resolved copy of `tree` against the live `sources` — the entry
@@ -554,6 +554,16 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                         ..c.clone()
                     })
                     .collect(),
+                // Phase 2549 (D105) — a row action's label is text; its action is not.
+                row_action: sr.row_action.as_ref().map(|actions| {
+                    actions
+                        .iter()
+                        .map(|ra| RowAction {
+                            action: ra.action.clone(),
+                            label: map_text(sources, &ra.label),
+                        })
+                        .collect()
+                }),
             }),
             keep_rows_together: spec.keep_rows_together,
             repeat_header: spec.repeat_header,

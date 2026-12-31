@@ -4895,7 +4895,7 @@ fn static_cell(columns: &[ColumnErased], texts: &[String], j: usize, text: &str)
 }
 
 fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> String {
-    let header_cells: String = spec
+    let mut header_cells: String = spec
         .headers
         .iter()
         .map(|h| {
@@ -4906,6 +4906,9 @@ fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> Str
             )
         })
         .collect();
+    if spec.row_action.is_some() {
+        header_cells.push_str(&text_el("th", &[("class", s("fuaran-table-header"))], ""));
+    }
     let head = el("thead", &[], &el("tr", &[], &header_cells));
     let body_rows: String = spec
         .rows
@@ -4916,7 +4919,7 @@ fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> Str
                 .iter()
                 .map(|cell| render_text(ctx.sources, cell))
                 .collect();
-            let cells: String = texts
+            let mut cells: String = texts
                 .iter()
                 .enumerate()
                 .map(|(j, text)| {
@@ -4954,6 +4957,18 @@ fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> Str
                     }
                 })
                 .collect();
+            // Phase 2549 (D105) — optional trailing action button cell.
+            if let Some(ra) = spec.row_action.as_ref().and_then(|actions| actions.get(i)) {
+                let mut btn_attrs = vec![
+                    ("class", s("fuaran-grid-cell-button")),
+                    ("type", s("button")),
+                ];
+                if let Action::CommitLocal { node_id } = &ra.action {
+                    btn_attrs.push(("data-fuaran-commit", s(node_id.clone())));
+                }
+                let btn = text_el("button", &btn_attrs, &render_text(ctx.sources, &ra.label));
+                cells.push_str(&el("td", &[("class", s("fuaran-table-cell"))], &btn));
+            }
             el("tr", &[("class", s("fuaran-table-row"))], &cells)
         })
         .collect();
