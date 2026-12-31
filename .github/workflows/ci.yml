@@ -134,6 +134,7 @@ jobs:
             echo
             echo "No driver scenario corpus — neither \`FUARAN_PROGRAM_SPEC\` nor a checkout beside this repo:"
             echo "  - \`the_loop_reproduces_every_scenario_the_corpus_enumerates\` (tests/driver_semantics.rs)"
+            echo "  - \`the_c_abi_reproduces_every_scenario_the_corpus_enumerates\` (tests/driver_semantics.rs)"
             echo "  - \`a_mutated_trace_makes_this_harness_go_red\` (tests/driver_semantics.rs)"
             echo "  - \`every_round_trip_vector_re_renders_to_its_committed_bytes\` (tests/program_wire_canonical.rs)"
             echo "    Operator-invoked (\`run.ps1 -DriverSemantics\`). A corpus that is CLAIMED and"

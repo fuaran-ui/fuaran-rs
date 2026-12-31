@@ -268,6 +268,14 @@ it names both halves.
 > host ships: natively, and on `wasm32` by executing the same comparison inside
 > the module.
 
+The same scenarios are driven a second time through the **C-ABI** a native binding
+calls: `fuaran_session_dispatch` runs one event over a live session and returns the
+effects reached, each with this host's own denial where it has one, and the ops
+that take the resolved tree to where the step left it. The comparison reads nothing
+but returned documents, and it rebuilds each step's tree from those ops alone, so
+a delta that omitted a change would fail it. A session that has declared no
+policy (`fuaran_session_set_dispatch_policy`) refuses every action.
+
 The claim covers the **client** placement. Running host-registered handlers is a
 separate obligation this host does not declare, so a call action resolves to the
 documented no-op it has always been where nothing is registered.
@@ -949,9 +957,9 @@ fuaran-rs/
 │   ├── validator/       # pre-emit structural validator (FUARAN### codes)
 │   ├── theme/           # theme manifest codec + contrast audit + §21.1 ResolvedTheme lookup
 │   ├── render/          # server-HTML renderer + islands + markdown + sanitise floor
-│   ├── ffi/             # target-neutral C-ABI surface (session, placement, theme lookup)
+│   ├── ffi/             # target-neutral C-ABI surface (session, dispatch, placement, theme lookup)
 │   ├── bounded/         # the bounded program loop — interpreter, budget, effects, re-resolve
-│   ├── client/          # wasm32 client — ClientSession (mod.rs) + C-ABI shim (wasm.rs)
+│   ├── client/          # wasm32 client — ClientSession (mod.rs, dispatch.rs) + C-ABI shim (wasm.rs)
 │   ├── serverdriven/    # server-driven driver + emitter/ (the no_std constrained emitter
 │   │                    #   and, under std, its desktop tree compiler)
 │   ├── teleport/        # §17 bundle codec + stored.rs (the no_std stored-block encoder)
@@ -974,6 +982,7 @@ fuaran-rs/
 │   ├── edge.rs          # the durability protocol — fencing, kill points, rehydration
 │   ├── placement.rs     # the placement algebra against the real apply engine
 │   ├── placement_abi.rs # the native leg of the placement C-ABI (shared fixture)
+│   ├── dispatch_abi.rs  # local dispatch over the C-ABI: policy, refusals, the session around a step
 │   └── driver_semantics.rs # bounded-loop conformance against the scenario corpus
 ├── run.ps1              # cargo fmt --check -> clippy -> build -> test -> wasm build
 ├── LICENSE              # Apache-2.0

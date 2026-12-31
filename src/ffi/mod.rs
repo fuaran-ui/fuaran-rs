@@ -58,6 +58,9 @@ use crate::client::{ClientError, ClientSession, RowsOutcome};
 /// `include/fuaran.h` declares. See the module header for why it exists.
 #[cfg(feature = "driver-semantics-abi")]
 pub mod bounded;
+/// Dispatching an event through the bounded loop, over a session. Part of the
+/// default export surface `include/fuaran.h` declares, on every target.
+pub mod dispatch;
 /// The session-level placement verbs — place / move / nudge / duplicate / paste
 /// over [`crate::ops::placement`]. Part of the default export surface
 /// `include/fuaran.h` declares, on every target.
@@ -65,9 +68,11 @@ pub mod placement;
 pub mod rosetta;
 pub mod theme;
 
-// The placement verbs are `extern "C"` symbols like every other entry point on
-// this surface, so they are reachable at `ffi::…` from Rust too — one import
+// These are `extern "C"` symbols like every other entry point on this surface, so they are reachable at `ffi::…` from Rust too — one import
 // path for the whole ABI, whichever file the body happens to live in.
+pub use dispatch::{
+    fuaran_session_dispatch, fuaran_session_resolved_tree_json, fuaran_session_set_dispatch_policy,
+};
 pub use placement::{
     fuaran_session_duplicate, fuaran_session_move, fuaran_session_nudge, fuaran_session_paste,
     fuaran_session_place,
@@ -520,13 +525,26 @@ pub unsafe extern "C" fn fuaran_session_resolved_rows(
 /// The lookup-failure envelope, shaped like the decode/apply ones the other
 /// entry points return so a consumer parses one error shape, not three.
 fn no_row_source_envelope(node_id: &str) -> String {
-    let message = render_canonical(&JVal::Str(format!(
-        "no node '{node_id}', or its kind carries no row source \
-         (DataGrid | Chart | Map | Sparkline)"
-    )));
-    format!(
-        "{{\"error\":{{\"class\":\"lookup\",\"code\":\"NO_ROW_SOURCE\",\"message\":{message}}}}}"
+    error_envelope(
+        "lookup",
+        "NO_ROW_SOURCE",
+        &format!(
+            "no node '{node_id}', or its kind carries no row source \
+             (DataGrid | Chart | Map | Sparkline)"
+        ),
     )
+}
+
+/// The refusal of a request document that could not be read as one.
+pub(crate) fn request_error(message: impl AsRef<str>) -> String {
+    error_envelope("request", "INVALID_REQUEST", message.as_ref())
+}
+
+/// The refusal envelope every entry point on this surface returns, for a class
+/// that carries no path.
+pub(crate) fn error_envelope(class: &str, code: &str, message: &str) -> String {
+    let message = render_canonical(&JVal::Str(message.to_string()));
+    format!("{{\"error\":{{\"class\":\"{class}\",\"code\":\"{code}\",\"message\":{message}}}}}")
 }
 
 /// The success result JSON both mutating entry points return on `Ok`.

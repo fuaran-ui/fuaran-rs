@@ -64,7 +64,10 @@ use crate::ops::placement::{
 };
 use crate::wire::{Node, TreeOp, decode_node, encode_op};
 
-use super::{FuaranBuf, borrow_failure_detail, borrow_str, guard_buf, pack_string};
+use super::{
+    FuaranBuf, borrow_failure_detail, borrow_str, error_envelope, guard_buf, pack_string,
+    request_error,
+};
 
 /// A failure of one placement call, in the order a caller meets them.
 enum VerbError {
@@ -80,17 +83,12 @@ enum VerbError {
     Apply(crate::ops::ApplyError),
 }
 
-fn envelope(class: &str, code: &str, message: &str) -> String {
-    let message = render_canonical(&JVal::Str(message.to_string()));
-    format!("{{\"error\":{{\"class\":\"{class}\",\"code\":\"{code}\",\"message\":{message}}}}}")
-}
-
 impl VerbError {
     fn to_json(&self) -> String {
         match self {
-            VerbError::Request(m) => envelope("request", "INVALID_REQUEST", m),
-            VerbError::Place(e) => envelope("placement", e.code(), &e.to_string()),
-            VerbError::Apply(e) => envelope("apply", e.code.as_str(), &e.message),
+            VerbError::Request(m) => request_error(m),
+            VerbError::Place(e) => error_envelope("placement", e.code(), &e.to_string()),
+            VerbError::Apply(e) => error_envelope("apply", e.code.as_str(), &e.message),
         }
     }
 }
@@ -285,7 +283,7 @@ unsafe fn dispatch(
         // SAFETY: caller contract — a live handle under single-owner confinement.
         let session = unsafe { &mut *session };
         let Some(request) = (unsafe { borrow_str(ptr, len) }) else {
-            return pack_string(envelope(
+            return pack_string(error_envelope(
                 "request",
                 "INVALID_REQUEST",
                 borrow_failure_detail(ptr),

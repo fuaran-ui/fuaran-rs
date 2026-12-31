@@ -17,15 +17,8 @@ use crate::wire::{Appearance, BoxRole, SurfaceRole, ToneVariant, document_bytes_
 
 use super::{
     FuaranBuf, abi_guard, borrow_failure_detail, borrow_str, clear_last_error, decode_envelope,
-    guard_buf, input_envelope, pack_string, set_last_error,
+    guard_buf, input_envelope, pack_string, request_error, set_last_error,
 };
-
-fn request_error(message: impl Into<String>) -> String {
-    let msg = render_canonical(&JVal::Str(message.into()));
-    format!(
-        "{{\"error\":{{\"class\":\"request\",\"code\":\"INVALID_REQUEST\",\"message\":{msg}}}}}"
-    )
-}
 
 fn obj_get<'a>(fields: &'a [(String, JVal)], key: &str) -> Option<&'a JVal> {
     fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)

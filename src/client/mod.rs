@@ -27,8 +27,11 @@
 //! [`set_filter`]: ClientSession::set_filter
 //! [`apply_op`]: ClientSession::apply_op
 
+mod dispatch;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+
+pub use dispatch::{ACTION_NAMES, Admitted, DispatchPolicy, DispatchStep, ReachedEffect};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -69,6 +72,13 @@ pub struct ClientSession {
     /// surface declares nothing, so every FFI-driven session (the browser
     /// module included) renders under the deny default.
     egress: EgressPolicy,
+    /// What a dispatched event may do. Declares nothing until the host does.
+    dispatch_policy: DispatchPolicy,
+    /// The confirm questions a dispatched event asked and nobody has answered.
+    /// Withdrawn whenever the held tree moves: a token addresses a position in
+    /// the tree it was asked from, and an answer must never run what a later
+    /// tree put there.
+    pending_confirms: Vec<String>,
 }
 
 impl ClientSession {
@@ -84,6 +94,8 @@ impl ClientSession {
             state_seeds: OnceLock::new(),
             prepared_sources: Arc::new(PreparedSourcesCache::default()),
             egress: deny_non_local_egress(),
+            dispatch_policy: DispatchPolicy::default(),
+            pending_confirms: Vec::new(),
         })
     }
 
@@ -226,9 +238,7 @@ impl ClientSession {
     /// decode. Same total apply engine, same all-or-nothing guarantee.
     pub(crate) fn apply_decoded(&mut self, op: &crate::wire::TreeOp) -> Result<(), ApplyError> {
         let outcome = apply(&self.tree, op)?;
-        self.tree = outcome.new_tree;
-        self.state_seeds = OnceLock::new();
-        self.prepared_sources.retain_host_state(&self.sources.state);
+        self.adopt_tree(outcome.new_tree);
         Ok(())
     }
 
@@ -248,6 +258,7 @@ impl ClientSession {
     /// would let a host substitute a tree that never came from an op.
     pub(crate) fn adopt_tree(&mut self, tree: Node) {
         self.tree = tree;
+        self.pending_confirms.clear();
         self.state_seeds = OnceLock::new();
         self.prepared_sources.retain_host_state(&self.sources.state);
     }

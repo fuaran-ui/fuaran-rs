@@ -61,10 +61,12 @@ use std::path::{Path, PathBuf};
 use fuaran_rs::dag::reconcile_fold;
 use fuaran_rs::ffi::{
     FuaranBuf, abi_guard, fuaran_abi_panic_probe, fuaran_alloc, fuaran_dealloc, fuaran_last_error,
-    fuaran_session_apply_op, fuaran_session_free, fuaran_session_new, fuaran_session_place,
-    fuaran_session_project_resolved, fuaran_session_render, fuaran_session_resolved_rows,
-    fuaran_session_set_filter, fuaran_session_set_query, fuaran_session_set_state,
-    fuaran_session_tree_json, fuaran_theme_free, fuaran_theme_new, fuaran_theme_resolve_style,
+    fuaran_session_apply_op, fuaran_session_dispatch, fuaran_session_free, fuaran_session_new,
+    fuaran_session_place, fuaran_session_project_resolved, fuaran_session_render,
+    fuaran_session_resolved_rows, fuaran_session_resolved_tree_json,
+    fuaran_session_set_dispatch_policy, fuaran_session_set_filter, fuaran_session_set_query,
+    fuaran_session_set_state, fuaran_session_tree_json, fuaran_theme_free, fuaran_theme_new,
+    fuaran_theme_resolve_style,
 };
 use fuaran_rs::teleport;
 use fuaran_rs::wire::{KeptMembers, TreeOp, decode_node, decode_op};
@@ -258,6 +260,8 @@ fn a_null_pointer_with_a_non_zero_length_is_refused_not_read() {
         take_buf(unsafe { fuaran_session_apply_op(live, std::ptr::null(), 3) }),
         take_buf(unsafe { fuaran_session_resolved_rows(live, std::ptr::null(), 3) }),
         take_buf(unsafe { fuaran_session_place(live, std::ptr::null(), 3) }),
+        take_buf(unsafe { fuaran_session_dispatch(live, std::ptr::null(), 3) }),
+        take_buf(unsafe { fuaran_session_set_dispatch_policy(live, std::ptr::null(), 3) }),
     ] {
         assert!(
             envelope.contains("NULL"),
@@ -465,6 +469,13 @@ fn accepts(tree: &str) -> bool {
     true
 }
 
+/// The ids of a canonical tree's buttons, read off its text so a tree the drive
+/// has mutated still names them.
+fn button_ids(tree: &str) -> impl Iterator<Item = &str> {
+    tree.match_indices(r#"","kind":{"$type":"Button""#)
+        .filter_map(|(end, _)| tree[..end].rsplit_once(r#""id":""#).map(|(_, id)| id))
+}
+
 /// Drive one (tree, payload) pair through the C-ABI — a session seeded from
 /// `tree`, then `payload` as an op, a placement, a row query and a value on all
 /// three store channels, then every read-back — and through merge + teleport,
@@ -501,7 +512,28 @@ fn drive(tree: &str, payload: &str, seed_must_decode: bool) -> Result<(), String
         check("fuaran_session_resolved_rows", unsafe {
             fuaran_session_resolved_rows(session, op, ol)
         })?;
+        check("fuaran_session_set_dispatch_policy", unsafe {
+            fuaran_session_set_dispatch_policy(session, op, ol)
+        })?;
+        check("fuaran_session_dispatch", unsafe {
+            fuaran_session_dispatch(session, op, ol)
+        })?;
         unsafe { fuaran_dealloc(op, ol) };
+
+        // Then a click on the tree's own buttons under a policy that admits it,
+        // which is how a hostile ACTION reaches the interpreter.
+        let (p, pl) = input(r#"{"actions":"all"}"#);
+        check("fuaran_session_set_dispatch_policy", unsafe {
+            fuaran_session_set_dispatch_policy(session, p, pl)
+        })?;
+        unsafe { fuaran_dealloc(p, pl) };
+        for id in button_ids(tree).take(4) {
+            let (e, el) = input(&format!(r#"{{"nodeId":"{id}","event":"click"}}"#));
+            check("fuaran_session_dispatch", unsafe {
+                fuaran_session_dispatch(session, e, el)
+            })?;
+            unsafe { fuaran_dealloc(e, el) };
+        }
 
         // The mutated payload also reaches the three store channels, which is
         // how a hostile value gets into a binding a render then resolves.
@@ -529,6 +561,9 @@ fn drive(tree: &str, payload: &str, seed_must_decode: bool) -> Result<(), String
         })?;
         check("fuaran_session_project_resolved", unsafe {
             fuaran_session_project_resolved(session)
+        })?;
+        check("fuaran_session_resolved_tree_json", unsafe {
+            fuaran_session_resolved_tree_json(session)
         })?;
         unsafe { fuaran_session_free(session) };
         Ok(())

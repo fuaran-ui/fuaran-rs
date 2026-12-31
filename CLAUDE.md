@@ -632,7 +632,8 @@ than working around it.
 
 The C-ABI export surface — `fuaran_alloc` / `fuaran_dealloc`, `fuaran_session_new` /
 `_free` / `_render` / `_tree_json` / `_apply_op` / `_place` / `_nudge` / `_duplicate` /
-`_paste` / `_set_state` / `_set_filter` / `_set_query`, and `fuaran_last_error` — lives
+`_paste` / `_dispatch` / `_set_dispatch_policy` / `_resolved_tree_json` / `_set_state` /
+`_set_filter` / `_set_query`, and `fuaran_last_error` — lives
 in **`src/ffi/`** and is **target-neutral**: it compiles into the `wasm32` browser module *and* the native `staticlib`
 / `cdylib` (`crate-type = ["lib", "cdylib", "staticlib"]`). Nothing in it is
 `wasm32`-specific; `src/client/wasm.rs` is now just the browser build's re-export of
@@ -692,6 +693,20 @@ failure the held tree is untouched and the envelope carries either the `placemen
 class (the `PlaceError` code, which pre-states the apply refusal) or the `request`
 class (a malformed request document) — same shape as the rest of the surface, so a
 binding parses one error form.
+
+**Local dispatch (Phase 2131) is the same argument for behaviour.** `_dispatch` runs one
+event through `crate::bounded` over the session's own tree and store, so a binding needs
+no interpreter and must not grow one. Four things to keep. The policy is deny-all until
+`_set_dispatch_policy` declares otherwise, because a `ClientSession`'s tree came over a
+wire; the gate asks a composite about everything it would run in the same step. An effect
+crosses as a **string** of its as-emitted bytes, since that envelope's key order is pinned
+and a JSON object would lose it, and it travels in one entry with its denial, so a binding
+cannot perform one without seeing the answer. The delta is measured between two reads of
+`resolved_tree`, never off `StepOutput::resolved`, which is resolved without the seeds the
+loop's first resolution lays (§24.4). And pending confirm questions are dropped whenever
+the held tree moves: a token is a position, not a continuation. The driver-semantics
+family is certified through these entry points in `tests/driver_semantics.rs`; what the
+corpus cannot ask is in `tests/dispatch_abi.rs`.
 
 **Cross-target build legs + packaging.** `run.ps1 -CrossTargets` builds the six mobile
 release legs (`aarch64-apple-ios{,-sim}`, `aarch64-apple-darwin`,

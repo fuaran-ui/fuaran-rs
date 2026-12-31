@@ -253,6 +253,93 @@ FuaranBuf fuaran_session_duplicate(FuaranSession *session, const uint8_t *ptr,
 FuaranBuf fuaran_session_paste(FuaranSession *session, const uint8_t *ptr,
                                size_t len);
 
+/* ------------------------------------------------------------------------- *
+ * Local dispatch (Phase 2131) - run a control's own action, with no server
+ *
+ * A session holds behaviour as well as structure: a Button carries its click's
+ * action and a Form its submit's. These entry points run one event through the
+ * core's bounded program loop - validate, price, interpret, re-resolve - against
+ * this session's tree and store, so a purely local action (a state toggle, a
+ * focus move, a confirm) needs no round trip, and a binding needs no interpreter.
+ * A binding MUST NOT match on an action itself: perform the effects you are
+ * handed, and nothing else.
+ * ------------------------------------------------------------------------- */
+
+/*
+ * Declare what a dispatched event may do, as one JSON object:
+ *
+ *   {"actions":"all"|["SetState",...],
+ *    "effects":"all"|["Focus",...],
+ *    "egress":"local"|"any"}
+ *
+ * DEFAULT-DENY. A session that has declared nothing refuses every action; an
+ * absent member admits nothing (and "local" egress). The declaration REPLACES the
+ * previous one whole.
+ *   actions  the action kinds that may run. A Chain or Choose runs only when every
+ *            action inside it is admitted too. A Confirm's continuations are each
+ *            asked about when the answer arrives, not when the question does.
+ *   effects  the client effects THIS HOST PERFORMS: Navigate, PushState,
+ *            WriteToClipboard, Focus, Download, ReadFileBody, Print, Confirm.
+ *   egress   "local" declines an effect whose destination leaves this origin.
+ *
+ * Returns {"ok":true}, or a "request" error envelope - an unknown member, action
+ * or effect name is refused, and the previous declaration stands. NULL session ->
+ * empty buffer.
+ */
+FuaranBuf fuaran_session_set_dispatch_policy(FuaranSession *session,
+                                             const uint8_t *ptr, size_t len);
+
+/*
+ * Run ONE event through the bounded loop. The request names the node, the event
+ * and its payload; "payload" may be omitted, and carries strings, numbers and
+ * booleans only (anything else reads as absent):
+ *
+ *   {"nodeId":"save","event":"click","payload":{...}?}
+ *
+ * An ADMITTED event returns
+ *
+ *   {"delta":[ ...TreeOp... ],
+ *    "diagnostics":[{"action":"...","kind":"Unsupported"|"Refused","nodeId":"...",
+ *                    "reason":"..."?}],
+ *    "effects":[{"denial":{...}?, "effect":"<the effect document, as a string>"}],
+ *    "ok":true}
+ *
+ *   effects  what the step reached, in order. PERFORM an entry with no "denial",
+ *            and never one that carries it: that is this host's own policy
+ *            declining. "effect" is a STRING of the effect's exact bytes, e.g.
+ *            "{\"kind\":\"Focus\",\"nodeId\":\"name\"}"; parse it to read it.
+ *   delta    the ops taking fuaran_session_resolved_tree_json as it stood before
+ *            this call to what it returns after it. Empty: nothing visible moved.
+ *            They describe the RESOLVED tree - never pass them to
+ *            fuaran_session_apply_op on THIS session, whose own tree still holds
+ *            its bindings.
+ *   diagnostics  actions that did nothing, and why. An action refused inside an
+ *            admitted event shows here, not as an error.
+ *
+ * An event the loop REFUSES returns the usual error envelope with class
+ * "dispatch" and code "UnknownNode" | "IllegitimateEvent" | "PayloadOutOfBounds" |
+ * "DispatchDenied" | "BudgetExceeded"; a document that is not an event, class
+ * "request". Either way the session is unchanged.
+ *
+ * CONFIRM. A step that reaches a confirm hands back
+ * {"kind":"Confirm","prompt":"...","token":"..."}. Ask the reader, then dispatch
+ * the SAME event again with "confirmToken" (that token) and "confirmAccepted" (a
+ * boolean) added to its payload. Any other admitted event withdraws the question,
+ * and so does applying an op to the session; an answer to a question that is not
+ * pending is refused. NULL session -> empty buffer.
+ */
+FuaranBuf fuaran_session_dispatch(FuaranSession *session, const uint8_t *ptr,
+                                  size_t len);
+
+/*
+ * The session's current tree with every binding the bounded loop resolves folded
+ * in, as canonical wire JSON: the tree a dispatch's "delta" is measured against,
+ * and the one to render after a dispatch. fuaran_session_project_resolved folds
+ * only Transforms and leaves a State binding for its reader, so a surface that
+ * keeps no store of its own would not see the write. NULL session -> empty buffer.
+ */
+FuaranBuf fuaran_session_resolved_tree_json(FuaranSession *session);
+
 /*
  * Write a reactive `$state.<key>` slot from a JSON value (the write-back an
  * omitted-handler control performs). Re-render to observe the change. Returns
@@ -413,6 +500,9 @@ FuaranBuf fuaran_rosetta_encode(const uint8_t *ptr, size_t len);
  *   authoring a placed insert itself — is a second implementation of an algebra
  *   this core is the reference for. They are STATEFUL, and so are not candidates
  *   for the reserved stateless list below.
+ *
+ *   The Phase 2131 dispatch entry points extend it for the same reason: the
+ *   alternative is a binding interpreting an action itself. STATEFUL likewise.
  *
  *   RESERVED (not in v0; names held for a future stateless surface if demand
  *   appears — do not bind yet):

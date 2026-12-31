@@ -196,7 +196,8 @@ switch for it, and that is not an oversight.
 
 `include/fuaran.h` declares the target-neutral session surface: `fuaran_alloc` /
 `fuaran_dealloc`, `fuaran_session_new` / `_free`, `_render`, `_tree_json`,
-`_project_resolved`, `_resolved_rows`, `_apply_op`, `_set_state` / `_set_filter` /
+`_project_resolved`, `_resolved_rows`, `_apply_op`, `_dispatch` /
+`_set_dispatch_policy` / `_resolved_tree_json`, `_set_state` / `_set_filter` /
 `_set_query`, and `fuaran_last_error`. The same symbols are emitted into the
 `wasm32` module and into the native `staticlib` the Swift and Kotlin surfaces
 link.

@@ -53,10 +53,16 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use fuaran_rs::bounded::{
-    StepObservation, first_divergence, normalise_expectation, parse_events, parse_expectation,
-    run_scenario,
+    Denial, StepObservation, first_divergence, normalise_expectation, parse_events,
+    parse_expectation, run_scenario,
 };
 use fuaran_rs::canonical::{JVal, parse};
+use fuaran_rs::client::{ACTION_NAMES, ClientSession};
+use fuaran_rs::ffi::{
+    FuaranBuf, fuaran_dealloc, fuaran_session_apply_op, fuaran_session_dispatch,
+    fuaran_session_free, fuaran_session_new, fuaran_session_resolved_tree_json,
+    fuaran_session_set_dispatch_policy, fuaran_session_tree_json,
+};
 
 /// The obligation every scenario in this family presumes. A scenario presuming
 /// something else — a replay mode, an idempotency store — is a scenario this
@@ -489,6 +495,157 @@ fn a_host_that_performs_the_denied_effect_fails_exactly_the_scenario_that_record
     );
 }
 
+// ─── The same family, through the C-ABI a native binding calls ───────────────
+
+/// A live session driven as a binding drives one: bytes in, bytes out.
+struct AbiSession(*mut ClientSession);
+
+impl AbiSession {
+    fn open(tree_json: &str) -> AbiSession {
+        // SAFETY: a live UTF-8 buffer for the call's duration.
+        let session = unsafe { fuaran_session_new(tree_json.as_ptr(), tree_json.len()) };
+        assert!(!session.is_null(), "the tree does not decode: {tree_json}");
+        AbiSession(session)
+    }
+
+    fn call(
+        &self,
+        entry: unsafe extern "C" fn(*mut ClientSession, *const u8, usize) -> FuaranBuf,
+        request: &str,
+    ) -> String {
+        // SAFETY: a live handle and a live buffer.
+        take_buf(unsafe { entry(self.0, request.as_ptr(), request.len()) })
+    }
+
+    fn read(&self, entry: unsafe extern "C" fn(*mut ClientSession) -> FuaranBuf) -> String {
+        // SAFETY: a live handle.
+        take_buf(unsafe { entry(self.0) })
+    }
+}
+
+impl Drop for AbiSession {
+    fn drop(&mut self) {
+        // SAFETY: the handle `open` returned, freed once.
+        unsafe { fuaran_session_free(self.0) };
+    }
+}
+
+fn take_buf(buf: FuaranBuf) -> String {
+    // SAFETY: the surface's contract — `len` bytes at `ptr`, freed exactly once.
+    let text = unsafe { std::slice::from_raw_parts(buf.ptr, buf.len) }.to_vec();
+    unsafe { fuaran_dealloc(buf.ptr, buf.len) };
+    String::from_utf8(text).expect("output is UTF-8")
+}
+
+/// The declaration a scenario's host-policy name denotes on this surface.
+fn abi_policy(name: Option<&str>) -> &'static str {
+    match name {
+        None => r#"{"actions":"all","effects":"all","egress":"any"}"#,
+        Some("local-egress-only") => r#"{"actions":"all","effects":"all","egress":"local"}"#,
+        Some(other) => panic!("no declaration denotes the host policy '{other}'"),
+    }
+}
+
+/// Observe a scenario from outside the crate's Rust API: every value here was
+/// read out of a returned document. `tree_json` is a SECOND session that starts
+/// at the first resolved tree and only ever applies the deltas, so an incomplete
+/// delta diverges rather than being papered over by a re-read.
+fn observe_through_the_abi(entry: &ScenarioEntry, fixtures: &Path) -> Vec<StepObservation> {
+    let session = AbiSession::open(&read(fixtures, &entry.tree));
+    assert_eq!(
+        session.call(
+            fuaran_session_set_dispatch_policy,
+            abi_policy(entry.host_policy.as_deref())
+        ),
+        r#"{"ok":true}"#
+    );
+    let first = session.read(fuaran_session_resolved_tree_json);
+    let mirror = AbiSession::open(&first);
+    let observed_denials = |denials| entry.host_policy.as_ref().map(|_| denials);
+    let mut observations = vec![StepObservation {
+        tree_json: first,
+        effects: Vec::new(),
+        refused: false,
+        denials: observed_denials(Vec::new()),
+    }];
+
+    let JVal::Arr(events) = parse(&read(fixtures, &entry.events)).expect("the event script parses")
+    else {
+        panic!("{}: the event script is not an array", entry.name)
+    };
+    for event in &events {
+        let response = session.call(fuaran_session_dispatch, &render_canonical(event));
+        let step = parse(&response).expect("the response is JSON");
+        let refused = match step.field("error") {
+            None => false,
+            Some(error) => {
+                assert_eq!(string_at(error, "class"), "dispatch", "{response}");
+                true
+            }
+        };
+        let (mut effects, mut denials) = (Vec::new(), Vec::new());
+        if let Some(JVal::Arr(reached)) = step.field("effects") {
+            for entry in reached {
+                effects.push(string_at(entry, "effect"));
+                if let Some(denial) = entry.field("denial") {
+                    denials.push(
+                        Denial::from_wire(
+                            &string_at(denial, "$type"),
+                            &string_at(denial, "capability"),
+                            denial.field("origin").map(|_| string_at(denial, "origin")),
+                        )
+                        .expect("the denial is in the vocabulary"),
+                    );
+                }
+            }
+        }
+        if let Some(JVal::Arr(ops)) = step.field("delta") {
+            for op in ops {
+                assert_eq!(
+                    mirror.call(fuaran_session_apply_op, &render_canonical(op)),
+                    r#"{"ok":true}"#,
+                    "{}: a delta op did not apply",
+                    entry.name
+                );
+            }
+        }
+        let tree_json = mirror.read(fuaran_session_tree_json);
+        assert_eq!(
+            tree_json,
+            session.read(fuaran_session_resolved_tree_json),
+            "{}: the delta does not reach the tree the session now resolves",
+            entry.name
+        );
+        observations.push(StepObservation {
+            tree_json,
+            effects,
+            refused,
+            denials: observed_denials(denials),
+        });
+    }
+    observations
+}
+
+#[test]
+fn the_c_abi_reproduces_every_scenario_the_corpus_enumerates() {
+    let Some(fixtures) = fixtures_root() else {
+        return;
+    };
+    let entries = enumerated(&fixtures);
+    assert!(!entries.is_empty(), "the corpus enumerates no scenario");
+    let divergences: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            let scenario = load(&fixtures, entry);
+            let expected = normalise_expectation(&scenario.name, &scenario.recorded)
+                .expect("the trace normalises");
+            let observed = observe_through_the_abi(entry, &fixtures);
+            first_divergence(&scenario.name, &expected, &observed).map(|d| d.describe())
+        })
+        .collect();
+    assert!(divergences.is_empty(), "{}", divergences.join("\n\n"));
+}
+
 // ─── The `lowers-to/` family: the action arms on the bounded core ────────────
 //
 // WIRE_FORMAT.md §30 (the TREE wire specification, not the program one) states,
@@ -558,6 +715,13 @@ const ARMS: [&str; 16] = [
     "Choose",
     "Require",
 ];
+
+#[test]
+fn a_dispatch_policy_can_name_every_action_and_nothing_else() {
+    let mut arms = ARMS.to_vec();
+    arms.sort_unstable();
+    assert_eq!(ACTION_NAMES, arms);
+}
 
 struct LowersToVector {
     name: String,

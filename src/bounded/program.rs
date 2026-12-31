@@ -163,6 +163,18 @@ impl BoundedProgram {
         self
     }
 
+    /// Carry in the questions a previous step left pending, for a caller that
+    /// rebuilds the program per step around a tree and store it owns itself.
+    pub(crate) fn with_pending(mut self, pending: Vec<String>) -> Self {
+        self.pending = pending;
+        self
+    }
+
+    /// What outlives a step: the store and the questions still pending.
+    pub(crate) fn into_store_and_pending(self) -> (BindingSources, Vec<String>) {
+        (self.store, self.pending)
+    }
+
     fn reprice(&mut self) {
         self.node_cost = tree_cost(self.budget.max_nodes, &self.base_tree);
         self.resolved = if self.node_cost > self.budget.max_nodes {
