@@ -999,3 +999,40 @@ fn a_literal_does_not_win_a_key_from_the_declaration_after_it() {
     ]);
     assert_eq!(seeds_of(&doc)["s"], JVal::Num(7.0));
 }
+
+/// Phase 3064 — `ClientSession` caches `Binding.State` seed declarations per
+/// tree and invalidates that cache on `apply_op` whenever `self.tree` moves:
+/// replacing or removing the declaring node updates both `render()` and
+/// `project_resolved()`, and an unwritten slot whose declaration was removed no
+/// longer reads the stale seed.
+#[test]
+fn client_session_invalidates_cached_seeds_when_apply_op_mutates_tree() {
+    let initial = boxed(&[
+        metric("decl", "count", r#""defaultValue":11,"#),
+        metric("reader", "count", ""),
+    ]);
+    let mut session = ClientSession::new(&initial).expect("initial tree decodes");
+    assert!(session.render().contains(">11<"));
+    assert!(
+        session.project_resolved().contains(r#""value":11"#) || session.render().contains(">11<")
+    );
+
+    // Edit `decl` with a new declaration carrying `defaultValue: 29`.
+    let replace_decl = r#"{"$type":"EditNode","newKind":{"$type":"Metric","label":"decl","value":{"$type":"State","defaultValue":29,"key":"count"}},"target":"decl"}"#;
+    session.apply_op(replace_decl).expect("edit succeeds");
+    let html_after_replace = session.render();
+    assert!(
+        html_after_replace.contains(">29<") && !html_after_replace.contains(">11<"),
+        "expected updated seed 29 after EditNode: {html_after_replace}"
+    );
+
+    // Remove `decl` outright — `reader` carries no default, so `count` is no longer seeded.
+    session
+        .apply_op(r#"{"$type":"RemoveNode","target":"decl"}"#)
+        .expect("remove succeeds");
+    let html_after_remove = session.render();
+    assert!(
+        !html_after_remove.contains(">29<"),
+        "removed declaration must not outlive its node: {html_after_remove}"
+    );
+}

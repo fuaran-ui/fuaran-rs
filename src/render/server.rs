@@ -30,6 +30,7 @@
 //! reference CSS); this renderer emits the body fragment.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 
 use crate::canonical::JVal;
 use crate::core::{text_case, transform::compare_text};
@@ -60,7 +61,10 @@ use super::egress::{
     EgressClass, EgressPolicy, deny_non_local_egress, sanitize_embed_src_for_egress,
     sanitize_url_for_egress,
 };
-use super::html::{Attr, AttrVal, el, entity_encode, escape_attr, escape_text, text_el, void_el};
+use super::html::{
+    Attr, AttrVal, el, entity_encode, escape_text, push_close_tag, push_escaped_attr,
+    push_escaped_five, push_escaped_text, push_open_tag, push_text_el, text_el, void_el,
+};
 use super::markdown::{Citation, to_html_cited as markdown_to_html_cited};
 use super::sanitize::{
     CSS_REFUSAL_ATTRIBUTE, is_safe_css_value, sanitize_embed_src_doc, sanitize_link_anchor,
@@ -188,8 +192,10 @@ fn resolved_value_text(resolution: &NumberResolution, format: &CellFormat) -> St
 
 // ─── The node wrapper + kind dispatch ────────────────────────────────────────
 
-fn render_children(ctx: &Ctx<'_>, nodes: &[Node]) -> String {
-    nodes.iter().map(|n| render_node(ctx, n)).collect()
+fn render_children_into(ctx: &Ctx<'_>, nodes: &[Node], out: &mut String) {
+    for n in nodes {
+        render_node_into(ctx, n, out);
+    }
 }
 
 struct RenderDepthGuard<'a, 'b> {
@@ -203,11 +209,12 @@ impl Drop for RenderDepthGuard<'_, '_> {
     }
 }
 
-fn render_node(ctx: &Ctx<'_>, node: &Node) -> String {
+fn render_node_into(ctx: &Ctx<'_>, node: &Node, out: &mut String) {
     let prev_depth = ctx.depth.get();
     let depth = prev_depth + 1;
     if depth > crate::limits::MAX_NODE_DEPTH {
-        return text_el(
+        push_text_el(
+            out,
             "div",
             &[
                 ("id", s(node.id.clone())),
@@ -224,12 +231,14 @@ fn render_node(ctx: &Ctx<'_>, node: &Node) -> String {
                 crate::limits::MAX_NODE_DEPTH
             ),
         );
+        return;
     }
     if !ctx.expanding.borrow().is_empty() {
         let count = ctx.expanded_nodes.get() + 1;
         ctx.expanded_nodes.set(count);
         if count > crate::limits::MAX_NODES {
-            return text_el(
+            push_text_el(
+                out,
                 "div",
                 &[
                     ("id", s(node.id.clone())),
@@ -243,6 +252,7 @@ fn render_node(ctx: &Ctx<'_>, node: &Node) -> String {
                     crate::limits::MAX_NODES
                 ),
             );
+            return;
         }
     }
     ctx.depth.set(depth);
@@ -269,15 +279,19 @@ fn render_node(ctx: &Ctx<'_>, node: &Node) -> String {
     if let Some(predicate) = &node.visible
         && try_scalar_bool(ctx.sources, predicate) == Some(false)
     {
-        return String::new();
+        return;
     }
-    let inner = render_node_plain(ctx, node);
-    if ctx.islands.contains(&node.id) {
+    let is_island = ctx.islands.contains(&node.id);
+    if is_island {
         // The island boundary wrapper: its children are exactly the node's
         // plain static render, so the client hydrates mismatch-free.
-        el("div", &[("data-fuaran-island", s(node.id.clone()))], &inner)
-    } else {
-        inner
+        out.push_str("<div data-fuaran-island=\"");
+        push_escaped_attr(out, &node.id);
+        out.push_str("\">");
+    }
+    render_node_plain_into(ctx, node, out);
+    if is_island {
+        out.push_str("</div>");
     }
 }
 
@@ -347,7 +361,7 @@ fn tooltip_hint_id(node_id: &str) -> String {
     format!("{node_id}-tooltip")
 }
 
-fn render_node_plain(ctx: &Ctx<'_>, node: &Node) -> String {
+fn render_node_plain_into(ctx: &Ctx<'_>, node: &Node, out: &mut String) {
     // Phase 1112 - the hint is resolved FIRST, because obligation 5 makes
     // emptiness decide the whole emission: a hint resolving to empty or
     // whitespace emits no hint element, no `aria-describedby`, no focus stop and
@@ -396,8 +410,8 @@ fn render_node_plain(ctx: &Ctx<'_>, node: &Node) -> String {
     // already declared an `accessibility.describedBy`, the ids are MERGED
     // (declaration first, space-joined) rather than replaced - `aria-describedby`
     // is an id list and the document has declared two descriptions.
-    let mut hint = String::new();
-    if let Some(text) = &tooltip_text {
+    let mut hint_id_opt: Option<String> = None;
+    if tooltip_text.is_some() {
         let hint_id = tooltip_hint_id(&node.id);
         let target = if tooltip_rides_semantic_element(&node.kind) {
             &mut semantic_attrs
@@ -420,10 +434,17 @@ fn render_node_plain(ctx: &Ctx<'_>, node: &Node) -> String {
             // `<div>` is not a focus stop until it is given one.
             attrs.push(("tabindex", s("0")));
         }
+        hint_id_opt = Some(hint_id);
+    }
+
+    push_open_tag(out, "div", &attrs);
+    render_kind_into(ctx, node, &semantic_attrs, out);
+    if let (Some(text), Some(hint_id)) = (&tooltip_text, hint_id_opt) {
         // Obligation 3 - emitted as a DESCENDANT of the hover target, which
         // satisfies hoverable and persistent structurally: the pointer moving
         // onto the hint has not left the wrapper.
-        hint = text_el(
+        push_text_el(
+            out,
             "span",
             &[
                 ("id", s(hint_id)),
@@ -433,96 +454,154 @@ fn render_node_plain(ctx: &Ctx<'_>, node: &Node) -> String {
             text,
         );
     }
-
-    let body = render_kind(ctx, node, &semantic_attrs);
-    el("div", &attrs, &format!("{body}{hint}"))
+    push_close_tag(out, "div");
 }
 
-/// `semantic_attrs` carries the node's a11y projection for the kinds that emit
-/// it on their own semantic element (`Link` / `Button` / `Image`); it is empty
-/// for every other kind.
-fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
+fn render_kind_into(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr], out: &mut String) {
     match &node.kind {
-        // Layout
-        NodeKind::Box(spec) => render_box(ctx, spec),
+        // Layout — stream containers directly into `out` without subtree copies
+        NodeKind::Box(spec) => render_box_into(ctx, spec, out),
         NodeKind::SplitPanel(spec) => {
             let weight_left = spec.weight.clamp(0.0, 1.0);
             let weight_right = 1.0 - weight_left;
-            let rendered: Vec<String> = spec.children.iter().map(|c| render_node(ctx, c)).collect();
-            let left = el(
+            push_open_tag(out, "div", &[("class", s("fuaran-layout-split-panel"))]);
+            push_open_tag(
+                out,
                 "div",
                 &[
                     ("class", s("fuaran-split-pane fuaran-split-pane-left")),
                     ("style", s(format!("flex:{weight_left:.6} 1 0"))),
                 ],
-                rendered.first().map(String::as_str).unwrap_or(""),
             );
-            let right = el(
+            if let Some(first) = spec.children.first() {
+                render_node_into(ctx, first, out);
+            }
+            push_close_tag(out, "div");
+            push_open_tag(
+                out,
                 "div",
                 &[
                     ("class", s("fuaran-split-pane fuaran-split-pane-right")),
                     ("style", s(format!("flex:{weight_right:.6} 1 0"))),
                 ],
-                &rendered.get(1..).unwrap_or(&[]).join(""),
             );
-            el(
-                "div",
-                &[("class", s("fuaran-layout-split-panel"))],
-                &format!("{left}{right}"),
-            )
+            if let Some(rest) = spec.children.get(1..) {
+                render_children_into(ctx, rest, out);
+            }
+            push_close_tag(out, "div");
+            push_close_tag(out, "div");
         }
-        NodeKind::Tabs(spec) => render_tabs(ctx, &node.id, spec),
+        NodeKind::Tabs(spec) => render_tabs_into(ctx, &node.id, spec, out),
         NodeKind::Stepper(spec) => {
             let active_index = try_number(ctx.sources, &spec.active_step).unwrap_or(0.0) as usize;
-            let steps: String = (0..spec.children.len())
-                .map(|i| {
-                    let class = if i == active_index {
-                        "fuaran-stepper-step fuaran-stepper-step-active"
-                    } else {
-                        "fuaran-stepper-step"
-                    };
-                    text_el("li", &[("class", s(class))], &(i + 1).to_string())
-                })
-                .collect();
-            let numbers = el("ol", &[("class", s("fuaran-stepper-numbers"))], &steps);
-            let body_inner = spec
-                .children
-                .get(active_index)
-                .map(|child| render_node(ctx, child))
-                .unwrap_or_default();
-            let body = el("div", &[("class", s("fuaran-stepper-body"))], &body_inner);
-            el(
-                "div",
-                &[("class", s("fuaran-layout-stepper"))],
-                &format!("{numbers}{body}"),
-            )
+            push_open_tag(out, "div", &[("class", s("fuaran-layout-stepper"))]);
+            push_open_tag(out, "ol", &[("class", s("fuaran-stepper-numbers"))]);
+            for i in 0..spec.children.len() {
+                let class = if i == active_index {
+                    "fuaran-stepper-step fuaran-stepper-step-active"
+                } else {
+                    "fuaran-stepper-step"
+                };
+                out.push_str("<li class=\"");
+                out.push_str(class);
+                out.push_str("\">");
+                let _ = write!(out, "{}", i + 1);
+                out.push_str("</li>");
+            }
+            push_close_tag(out, "ol");
+            push_open_tag(out, "div", &[("class", s("fuaran-stepper-body"))]);
+            if let Some(child) = spec.children.get(active_index) {
+                render_node_into(ctx, child, out);
+            }
+            push_close_tag(out, "div");
+            push_close_tag(out, "div");
         }
         NodeKind::SummaryList(spec) => {
-            let header = spec
-                .heading
-                .as_ref()
-                .map(|h| {
-                    text_el(
-                        "header",
-                        &[("class", s("fuaran-summary-list-heading"))],
-                        &render_text(ctx.sources, h),
-                    )
-                })
-                .unwrap_or_default();
-            let body = el(
-                "div",
-                &[("class", s("fuaran-summary-list-body"))],
-                &render_children(ctx, &spec.children),
-            );
-            el(
+            push_open_tag(
+                out,
                 "section",
                 &[("class", s("fuaran-layout-summary-list"))],
-                &format!("{header}{body}"),
-            )
+            );
+            if let Some(h) = &spec.heading {
+                push_text_el(
+                    out,
+                    "header",
+                    &[("class", s("fuaran-summary-list-heading"))],
+                    &render_text(ctx.sources, h),
+                );
+            }
+            push_open_tag(out, "div", &[("class", s("fuaran-summary-list-body"))]);
+            render_children_into(ctx, &spec.children, out);
+            push_close_tag(out, "div");
+            push_close_tag(out, "section");
         }
-        NodeKind::Disclosure(spec) => render_disclosure(ctx, spec),
-        NodeKind::Modal(spec) => render_modal(ctx, spec),
-        NodeKind::ScrollArea(spec) => render_scroll_area(ctx, spec),
+        NodeKind::Disclosure(spec) => render_disclosure_into(ctx, spec, out),
+        NodeKind::Modal(spec) => render_modal_into(ctx, spec, out),
+        NodeKind::ScrollArea(spec) => render_scroll_area_into(ctx, spec, out),
+        NodeKind::Sparkline(spec) => render_sparkline_into(ctx, spec, out),
+        NodeKind::Drawing(spec) => render_drawing_into(ctx, spec, out),
+        NodeKind::DataGrid(spec) => match &spec.static_rows {
+            Some(rows) => render_static_table_into(ctx, rows, spec, out),
+            None => render_grid_into(ctx, &node.state, spec, out),
+        },
+        NodeKind::Chart(spec) => render_chart_into(ctx, &node.id, &node.state, spec, out),
+        NodeKind::ErrorBoundary(spec) => render_node_into(ctx, &spec.child, out),
+        NodeKind::Switch(spec) => {
+            let value_str = match &spec.on {
+                Binding::State {
+                    key, default_value, ..
+                } => match ctx.sources.state.get(key) {
+                    None => static_display_string(default_value).unwrap_or_default(),
+                    Some(JVal::Null) => String::new(),
+                    Some(JVal::Str(v)) => v.clone(),
+                    Some(JVal::Num(n)) => display_number(*n),
+                    Some(JVal::Bool(b)) => if *b { "true" } else { "false" }.to_string(),
+                    Some(other) => crate::canonical::render_canonical(other),
+                },
+                on => try_string(ctx.sources, on).unwrap_or_default(),
+            };
+            let matched = spec.cases.iter().find(|c| match &c.condition {
+                SwitchCondition::Match(value) => *value == value_str,
+                SwitchCondition::When(b) => try_scalar_bool(ctx.sources, b) == Some(true),
+            });
+            match matched {
+                Some(case) => render_node_into(ctx, &case.child, out),
+                None => render_node_into(ctx, &spec.default, out),
+            }
+        }
+        NodeKind::FragmentDecl(_) => {}
+        NodeKind::FragmentRef(spec) => render_fragment_ref_into(ctx, &node.id, &spec.name, out),
+        _ => out.push_str(&render_kind_leaf(ctx, node, semantic_attrs)),
+    }
+}
+
+fn render_node_to_string(ctx: &Ctx<'_>, node: &Node) -> String {
+    let mut s = String::new();
+    render_node_into(ctx, node, &mut s);
+    s
+}
+
+/// `semantic_attrs` carries the node's a11y projection for the kinds that emit
+/// it on their own semantic element (`Link` / `Button` / `Image`); it is empty
+/// for every other kind.
+fn render_kind_leaf(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
+    match &node.kind {
+        NodeKind::Box(_)
+        | NodeKind::SplitPanel(_)
+        | NodeKind::Tabs(_)
+        | NodeKind::Stepper(_)
+        | NodeKind::SummaryList(_)
+        | NodeKind::Disclosure(_)
+        | NodeKind::Modal(_)
+        | NodeKind::ScrollArea(_)
+        | NodeKind::Sparkline(_)
+        | NodeKind::Drawing(_)
+        | NodeKind::DataGrid(_)
+        | NodeKind::Chart(_)
+        | NodeKind::ErrorBoundary(_)
+        | NodeKind::Switch(_)
+        | NodeKind::FragmentDecl(_)
+        | NodeKind::FragmentRef(_) => unreachable!("streamed directly in render_kind_into"),
         // Display
         NodeKind::Heading(spec) => {
             let variant_suffix = heading_variant_suffix(&node.style);
@@ -566,7 +645,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             if matches!(resolution, NumberResolution::NotResolved)
                 && let Some(loading) = &node.state.on_loading
             {
-                return render_node(ctx, loading);
+                return render_node_to_string(ctx, loading);
             }
             let mut parts = vec![
                 text_el(
@@ -785,7 +864,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             if matches!(resolution, NumberResolution::NotResolved)
                 && let Some(loading) = &node.state.on_loading
             {
-                return render_node(ctx, loading);
+                return render_node_to_string(ctx, loading);
             }
             let fraction = match resolution {
                 NumberResolution::Resolved(v) => v,
@@ -898,8 +977,6 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 ),
             )
         }
-        NodeKind::Sparkline(spec) => render_sparkline(ctx, spec),
-        NodeKind::Drawing(spec) => render_drawing(ctx, spec),
         NodeKind::LabelValueRow(spec) => {
             // Phase 632/649 — a scalar slot: a `Binding.Transform` resolves to
             // its 1×1 result cell, ambiguity stays loud.
@@ -907,7 +984,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             if matches!(resolution, NumberResolution::NotResolved)
                 && let Some(loading) = &node.state.on_loading
             {
-                return render_node(ctx, loading);
+                return render_node_to_string(ctx, loading);
             }
             let emphasis_suffix = if node.style.emphasis == crate::wire::Emphasis::Loud {
                 " fuaran-label-value-row-emphasis"
@@ -1721,12 +1798,7 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
                 &format!("{input}{label}"),
             )
         }
-        // Visualisation
-        NodeKind::DataGrid(spec) => match &spec.static_rows {
-            Some(rows) => render_static_table(ctx, rows, spec),
-            None => render_grid(ctx, &node.state, spec),
-        },
-        NodeKind::Chart(spec) => render_chart(ctx, &node.id, &node.state, spec),
+        // Visualisation (DataGrid & Chart stream directly in `render_kind_into`)
         NodeKind::Map(spec) => render_map(ctx, &node.state, spec),
         // Structural
         // The identity-only placeholder (WIRE_FORMAT 25.7, Phase 2917): this
@@ -1751,52 +1823,6 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             ],
             &format!("[fuaran:custom {}.{}]", spec.module_id, spec.component_id),
         ),
-        // No error server-side — render the child inert.
-        NodeKind::ErrorBoundary(spec) => render_node(ctx, &spec.child),
-        NodeKind::Switch(spec) => {
-            // SSR resolves the selector and renders the matching case, else
-            // the default — the client's first render reads the same initial
-            // state (hydration parity). Phase 768 — the selector is any
-            // Binding: `State` keeps the direct state-bag read (with the
-            // 768-form defaultValue seeding on an unwritten key); other
-            // bindings resolve through the resolver, so an SSR switch on a
-            // pre-seeded Selection renders the branch the client will.
-            let value_str = match &spec.on {
-                Binding::State {
-                    key, default_value, ..
-                } => match ctx.sources.state.get(key) {
-                    None => static_display_string(default_value).unwrap_or_default(),
-                    Some(JVal::Null) => String::new(),
-                    Some(JVal::Str(v)) => v.clone(),
-                    Some(JVal::Num(n)) => display_number(*n),
-                    Some(JVal::Bool(b)) => if *b { "true" } else { "false" }.to_string(),
-                    Some(other) => crate::canonical::render_canonical(other),
-                },
-                on => try_string(ctx.sources, on).unwrap_or_default(),
-            };
-            // Phase 1535 — first-match-wins runs over the array in AUTHORED
-            // order, and case *n* is evaluated FULLY before case *n+1* is
-            // considered: the two condition forms interleave freely, so
-            // batching all the matches ahead of all the predicates would take
-            // a different case from the same document.
-            //
-            // A `when` case is taken on a RESOLVED `true` only. A resolved
-            // `false`, an unresolved binding and an errored one all fall
-            // through — and there is no truthiness rule, so `0`, `""` and
-            // `"false"` are refused by `try_bool`'s coercion rather than read
-            // as `false`.
-            let matched = spec.cases.iter().find(|c| match &c.condition {
-                SwitchCondition::Match(value) => *value == value_str,
-                SwitchCondition::When(b) => try_scalar_bool(ctx.sources, b) == Some(true),
-            });
-            match matched {
-                Some(case) => render_node(ctx, &case.child),
-                None => render_node(ctx, &spec.default),
-            }
-        }
-        // Zero-paint — the decl is a template, not visible output.
-        NodeKind::FragmentDecl(_) => String::new(),
-        NodeKind::FragmentRef(spec) => render_fragment_ref(ctx, &node.id, &spec.name),
         NodeKind::Mount(spec) => text_el(
             "div",
             &[
@@ -1858,7 +1884,7 @@ fn render_divider(ctx: &Ctx<'_>, spec: &DividerSpec) -> String {
     )
 }
 
-fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
+fn render_box_into(ctx: &Ctx<'_>, spec: &BoxSpec, out: &mut String) {
     // Phase 1473 - appended to whichever element this box becomes, on every
     // branch: the declaration is about THIS container, and a branch that
     // dropped it would honour the document on some layouts and not others.
@@ -1936,20 +1962,7 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
             .collect::<Vec<_>>()
             .join(",")
     });
-    let children_html = render_children(ctx, &spec.children);
     if let Some(heading) = &spec.heading {
-        let header = text_el(
-            "header",
-            &[("class", s("fuaran-card-heading"))],
-            &render_text(ctx.sources, heading),
-        );
-        let mut body_attrs: Vec<Attr> =
-            vec![("class", s(format!("fuaran-card-body {layout_class}")))];
-        if let Some(style) = inline_style {
-            body_attrs.push(("style", s(style)));
-        }
-        body_attrs.extend(extra_attrs);
-        let body = el("div", &body_attrs, &children_html);
         let mut outer_attrs: Vec<Attr> = vec![("class", s(format!("{role_class}{brk}")))];
         if !theme_style.is_empty() {
             outer_attrs.push(("style", s(theme_style)));
@@ -1961,7 +1974,24 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
             outer_attrs.push(("tabindex", s("0")));
             outer_attrs.push(("data-fuaran-key-bindings", s(keys)));
         }
-        return el(role_tag, &outer_attrs, &format!("{header}{body}"));
+        push_open_tag(out, role_tag, &outer_attrs);
+        push_text_el(
+            out,
+            "header",
+            &[("class", s("fuaran-card-heading"))],
+            &render_text(ctx.sources, heading),
+        );
+        let mut body_attrs: Vec<Attr> =
+            vec![("class", s(format!("fuaran-card-body {layout_class}")))];
+        if let Some(style) = inline_style {
+            body_attrs.push(("style", s(style)));
+        }
+        body_attrs.extend(extra_attrs);
+        push_open_tag(out, "div", &body_attrs);
+        render_children_into(ctx, &spec.children, out);
+        push_close_tag(out, "div");
+        push_close_tag(out, role_tag);
+        return;
     }
     let combined_style = match (theme_style.is_empty(), inline_style) {
         (false, Some(inline)) => Some(format!("{theme_style};{inline}")),
@@ -1981,32 +2011,34 @@ fn render_box(ctx: &Ctx<'_>, spec: &BoxSpec) -> String {
         attrs.push(("tabindex", s("0")));
         attrs.push(("data-fuaran-key-bindings", s(keys)));
     }
-    el(role_tag, &attrs, &children_html)
+    push_open_tag(out, role_tag, &attrs);
+    render_children_into(ctx, &spec.children, out);
+    push_close_tag(out, role_tag);
 }
 
-fn render_disclosure(ctx: &Ctx<'_>, spec: &DisclosureSpec) -> String {
+fn render_disclosure_into(ctx: &Ctx<'_>, spec: &DisclosureSpec, out: &mut String) {
     let resolved_open = try_bool(ctx.sources, &spec.open).unwrap_or(spec.default_open);
-    let summary = text_el(
-        "summary",
-        &[("class", s("fuaran-disclosure-summary"))],
-        &render_text(ctx.sources, &spec.heading),
-    );
-    let body = el(
-        "div",
-        &[("class", s("fuaran-disclosure-body"))],
-        &render_children(ctx, &spec.children),
-    );
-    el(
+    push_open_tag(
+        out,
         "details",
         &[
             ("class", s("fuaran-layout-disclosure")),
             ("open", AttrVal::Flag(resolved_open)),
         ],
-        &format!("{summary}{body}"),
-    )
+    );
+    push_text_el(
+        out,
+        "summary",
+        &[("class", s("fuaran-disclosure-summary"))],
+        &render_text(ctx.sources, &spec.heading),
+    );
+    push_open_tag(out, "div", &[("class", s("fuaran-disclosure-body"))]);
+    render_children_into(ctx, &spec.children, out);
+    push_close_tag(out, "div");
+    push_close_tag(out, "details");
 }
 
-fn render_modal(ctx: &Ctx<'_>, spec: &ModalSpec) -> String {
+fn render_modal_into(ctx: &Ctx<'_>, spec: &ModalSpec, out: &mut String) {
     // Overlay render-fidelity contract: ALWAYS in the DOM; closed = `hidden`;
     // positioned by CSS. Inert server-side.
     let is_open = try_bool(ctx.sources, &spec.open) == Some(true);
@@ -2031,45 +2063,6 @@ fn render_modal(ctx: &Ctx<'_>, spec: &ModalSpec) -> String {
             "fuaran-modal-dialog",
         )
     };
-    let heading = spec
-        .heading
-        .as_ref()
-        .map(|h| {
-            text_el(
-                "h2",
-                &[("class", s(heading_class))],
-                &render_text(ctx.sources, h),
-            )
-        })
-        .unwrap_or_default();
-    let dismiss = if spec.dismissable {
-        text_el(
-            "button",
-            &[
-                ("class", s(dismiss_class)),
-                ("type", s("button")),
-                ("aria-label", s("Close")),
-            ],
-            "×",
-        )
-    } else {
-        String::new()
-    };
-    let body = el(
-        "div",
-        &[("class", s(body_class))],
-        &render_children(ctx, &spec.children),
-    );
-    // The `aria-modal-only-when-blocking` obligation: the inertness claim is
-    // emitted for the BLOCKING modality alone. A popover does not make the rest
-    // of the page inert, so claiming it would tell assistive technology to
-    // ignore content the reader can still reach. Never emitted as `"false"` -
-    // the attribute's absence IS the other statement.
-    let mut surface_attrs: Vec<Attr> = vec![("class", s(surface_class)), ("role", s("dialog"))];
-    if !popover {
-        surface_attrs.push(("aria-modal", s("true")));
-    }
-    let surface = el("div", &surface_attrs, &format!("{heading}{dismiss}{body}"));
     let mut outer_attrs: Vec<Attr> = vec![("class", s(outer_class))];
     if !is_open {
         outer_attrs.push(("hidden", AttrVal::Flag(true)));
@@ -2079,10 +2072,40 @@ fn render_modal(ctx: &Ctx<'_>, spec: &ModalSpec) -> String {
     {
         outer_attrs.push(("data-fuaran-popover-anchor", s(anchor.clone())));
     }
-    el("div", &outer_attrs, &surface)
+    let mut surface_attrs: Vec<Attr> = vec![("class", s(surface_class)), ("role", s("dialog"))];
+    if !popover {
+        surface_attrs.push(("aria-modal", s("true")));
+    }
+    push_open_tag(out, "div", &outer_attrs);
+    push_open_tag(out, "div", &surface_attrs);
+    if let Some(h) = &spec.heading {
+        push_text_el(
+            out,
+            "h2",
+            &[("class", s(heading_class))],
+            &render_text(ctx.sources, h),
+        );
+    }
+    if spec.dismissable {
+        push_text_el(
+            out,
+            "button",
+            &[
+                ("class", s(dismiss_class)),
+                ("type", s("button")),
+                ("aria-label", s("Close")),
+            ],
+            "×",
+        );
+    }
+    push_open_tag(out, "div", &[("class", s(body_class))]);
+    render_children_into(ctx, &spec.children, out);
+    push_close_tag(out, "div");
+    push_close_tag(out, "div");
+    push_close_tag(out, "div");
 }
 
-fn render_scroll_area(ctx: &Ctx<'_>, spec: &ScrollAreaSpec) -> String {
+fn render_scroll_area_into(ctx: &Ctx<'_>, spec: &ScrollAreaSpec, out: &mut String) {
     let axis_class = match spec.orientation {
         ScrollOrientation::Horizontal => "fuaran-scrollarea fuaran-scrollarea-horizontal",
         ScrollOrientation::Both => "fuaran-scrollarea fuaran-scrollarea-both",
@@ -2102,12 +2125,14 @@ fn render_scroll_area(ctx: &Ctx<'_>, spec: &ScrollAreaSpec) -> String {
     if !style_parts.is_empty() {
         attrs.push(("style", s(style_parts.join(";"))));
     }
-    el("div", &attrs, &render_children(ctx, &spec.children))
+    push_open_tag(out, "div", &attrs);
+    render_children_into(ctx, &spec.children, out);
+    push_close_tag(out, "div");
 }
 
 // ─── Tabs ────────────────────────────────────────────────────────────────────
 
-fn render_tabs(ctx: &Ctx<'_>, parent_node_id: &str, spec: &TabsSpec) -> String {
+fn render_tabs_into(ctx: &Ctx<'_>, parent_node_id: &str, spec: &TabsSpec, out: &mut String) {
     struct PerTab {
         label: String,
         icon: Option<String>,
@@ -2172,44 +2197,16 @@ fn render_tabs(ctx: &Ctx<'_>, parent_node_id: &str, spec: &TabsSpec) -> String {
     let tab_id = |i: usize| format!("{parent_node_id}-tab-{i}");
     let panel_id = |i: usize| format!("{parent_node_id}-panel-{i}");
 
-    let tabs: String = per_tab
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let is_active = i == active_index;
-            let mut classes = vec!["fuaran-tab"];
-            if is_active {
-                classes.push("fuaran-tab-active");
-            }
-            if t.disabled {
-                classes.push("fuaran-tab-disabled");
-            }
-            let inner = format!(
-                "{}{}",
-                t.icon
-                    .as_ref()
-                    .map(|icon| text_el("span", &[("class", s("fuaran-tab-icon"))], icon))
-                    .unwrap_or_default(),
-                text_el("span", &[("class", s("fuaran-tab-label"))], &t.label)
-            );
-            let mut attrs: Vec<Attr> = vec![
-                ("id", s(tab_id(i))),
-                ("class", s(classes.join(" "))),
-                ("role", s("tab")),
-                ("aria-selected", s(if is_active { "true" } else { "false" })),
-                ("aria-controls", s(panel_id(i))),
-                ("tabindex", s(if is_active { "0" } else { "-1" })),
-                ("data-tab-index", s(i.to_string())),
-            ];
-            if t.disabled {
-                attrs.push(("aria-disabled", s("true")));
-                attrs.push(("disabled", AttrVal::Flag(true)));
-            }
-            el("button", &attrs, &inner)
-        })
-        .collect();
-
-    let bar = el(
+    push_open_tag(
+        out,
+        "div",
+        &[(
+            "class",
+            s(format!("fuaran-layout-tabs {orientation_class}")),
+        )],
+    );
+    push_open_tag(
+        out,
         "div",
         &[
             ("class", s("fuaran-tabs-bar")),
@@ -2223,64 +2220,69 @@ fn render_tabs(ctx: &Ctx<'_>, parent_node_id: &str, spec: &TabsSpec) -> String {
                 }),
             ),
         ],
-        &tabs,
     );
+    for (i, t) in per_tab.iter().enumerate() {
+        let is_active = i == active_index;
+        let classes = match (is_active, t.disabled) {
+            (false, false) => "fuaran-tab",
+            (true, false) => "fuaran-tab fuaran-tab-active",
+            (false, true) => "fuaran-tab fuaran-tab-disabled",
+            (true, true) => "fuaran-tab fuaran-tab-active fuaran-tab-disabled",
+        };
+        let mut attrs: Vec<Attr> = vec![
+            ("id", s(tab_id(i))),
+            ("class", s(classes)),
+            ("role", s("tab")),
+            ("aria-selected", s(if is_active { "true" } else { "false" })),
+            ("aria-controls", s(panel_id(i))),
+            ("tabindex", s(if is_active { "0" } else { "-1" })),
+            ("data-tab-index", s(i.to_string())),
+        ];
+        if t.disabled {
+            attrs.push(("aria-disabled", s("true")));
+            attrs.push(("disabled", AttrVal::Flag(true)));
+        }
+        push_open_tag(out, "button", &attrs);
+        if let Some(icon) = &t.icon {
+            push_text_el(out, "span", &[("class", s("fuaran-tab-icon"))], icon);
+        }
+        push_text_el(out, "span", &[("class", s("fuaran-tab-label"))], &t.label);
+        push_close_tag(out, "button");
+    }
+    push_close_tag(out, "div");
 
-    let panel = active_child
-        .map(|child| {
-            el(
-                "div",
-                &[
-                    ("id", s(panel_id(active_index))),
-                    ("role", s("tabpanel")),
-                    ("aria-labelledby", s(tab_id(active_index))),
-                    ("tabindex", s("0")),
-                    ("class", s("fuaran-tabs-panel")),
-                ],
-                &render_node(ctx, child),
-            )
-        })
-        .unwrap_or_default();
-    let panels = el("div", &[("class", s("fuaran-tabs-panels"))], &panel);
-    el(
-        "div",
-        &[(
-            "class",
-            s(format!("fuaran-layout-tabs {orientation_class}")),
-        )],
-        &format!("{bar}{panels}"),
-    )
+    push_open_tag(out, "div", &[("class", s("fuaran-tabs-panels"))]);
+    if let Some(child) = active_child {
+        push_open_tag(
+            out,
+            "div",
+            &[
+                ("id", s(panel_id(active_index))),
+                ("role", s("tabpanel")),
+                ("aria-labelledby", s(tab_id(active_index))),
+                ("tabindex", s("0")),
+                ("class", s("fuaran-tabs-panel")),
+            ],
+        );
+        render_node_into(ctx, child, out);
+        push_close_tag(out, "div");
+    }
+    push_close_tag(out, "div");
+    push_close_tag(out, "div");
 }
 
 // ─── Sparkline ───────────────────────────────────────────────────────────────
 
-fn render_sparkline(ctx: &Ctx<'_>, spec: &crate::wire::SparklineSpec) -> String {
-    // Phase 1099 — the bespoke `<polyline>` builder is retired in favour of the
-    // shared `Sparkline -> Drawing` lowering, painted through the SAME drawing
-    // builder the `Drawing` and lowered-`Chart` arms already use. So this host's
-    // sparkline agrees with every other host's by construction rather than by a
-    // hand-written copy kept in step, and `sparkline-lowering/*` is what says so.
-    //
-    // The `fuaran-sparkline` class is a CONTAINER now, not the drawn element:
-    // that is where the 100x30 sizing and the inherited `color` the lowering's
-    // `currentColor` stroke reads have always lived, and it is the shape the
-    // byte-copied reference stylesheet has been styling since Phase 1098
-    // (`.fuaran-sparkline > .fuaran-drawing`, a DIRECT-child selector — which is
-    // why this arm splices the bare svg rather than calling `render_drawing`,
-    // whose own `<div>` wrapper would break it).
-    //
-    // An unresolved or empty series keeps the em-dash element, unchanged. This
-    // host resolves both to the empty series, and both mean the same thing to a
-    // reader, so the collapse the reference states as two arms is behaviour-
-    // identical here.
+fn render_sparkline_into(ctx: &Ctx<'_>, spec: &crate::wire::SparklineSpec, out: &mut String) {
     let series = resolve_float_seq(ctx.sources, &spec.source);
     match super::sparkline_lowering::try_lower_sparkline(&series) {
-        Some(drawing) => el(
-            "div",
-            &[("class", s("fuaran-sparkline"))],
-            &drawing_svg(ctx, &drawing),
-        ),
-        None => text_el(
+        Some(drawing) => {
+            out.push_str("<div class=\"fuaran-sparkline\">");
+            drawing_svg_into(ctx, &drawing, None, out);
+            out.push_str("</div>");
+        }
+        None => push_text_el(
+            out,
             "div",
             &[("class", s("fuaran-sparkline fuaran-sparkline-empty"))],
             EM_DASH,
@@ -2297,22 +2299,21 @@ fn render_sparkline(ctx: &Ctx<'_>, spec: &crate::wire::SparklineSpec) -> String 
 // and the parity-locked `fuaran-drawing*` class vocabulary. Only `DrawStyle`
 // carries `Binding`s (resolved Static; the headless baseline omits the rest).
 
-fn draw_num(n: f64) -> String {
+fn push_draw_num(out: &mut String, n: f64) {
     if !n.is_finite() {
-        return "0".to_string();
-    }
-    if n == n.floor() && n.abs() < 1e15 {
-        (n as i64).to_string()
+        out.push('0');
+    } else if n == n.floor() && n.abs() < 1e15 {
+        let _ = write!(out, "{}", n as i64);
     } else {
-        format!("{n}")
+        let _ = write!(out, "{n}");
     }
 }
 
-fn draw_static_string(b: &crate::wire::Binding) -> Option<String> {
+fn draw_static_str(b: &crate::wire::Binding) -> Option<&str> {
     match b {
         crate::wire::Binding::Static {
             value: crate::wire::StaticValue::Ast(crate::canonical::JVal::Str(v)),
-        } => Some(v.clone()),
+        } => Some(v.as_str()),
         _ => None,
     }
 }
@@ -2326,24 +2327,22 @@ fn draw_static_number(b: &crate::wire::Binding) -> Option<f64> {
     }
 }
 
-fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> String {
-    let mut out = String::new();
+fn push_draw_style_attrs(
+    style: &crate::wire::DrawStyle,
+    default_fill_none: bool,
+    out: &mut String,
+) {
     match &style.fill {
         Some(b) => {
-            if let Some(v) = draw_static_string(b) {
+            if let Some(v) = draw_static_str(b) {
                 // A paint is a CLOSED colour grammar, not a free string.
                 // `escape_attr` makes a value safe as MARKUP and says nothing
                 // about what it MEANS, and `url(https://collector/x)` in an SVG
                 // `fill` names a paint server the user agent FETCHES — on
-                // render, with no user act, outside the egress policy. It also
-                // contains no character the generic CSS rule forbids, which is
-                // why these two slots need a positive grammar. A refused paint
-                // emits `none`: an empty `fill` INHERITS the enclosing group's
-                // paint instead of clearing it.
-                out.push_str(&format!(
-                    " fill=\"{}\"",
-                    escape_attr(&sanitize_paint_value(&v))
-                ));
+                // render, with no user act, outside the egress policy.
+                out.push_str(" fill=\"");
+                push_escaped_attr(out, &sanitize_paint_value(v));
+                out.push('"');
             }
         }
         None => {
@@ -2353,24 +2352,33 @@ fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> 
         }
     }
     if let Some(v) = style.opacity.as_ref().and_then(draw_static_number) {
-        out.push_str(&format!(" opacity=\"{}\"", draw_num(v)));
+        out.push_str(" opacity=\"");
+        push_draw_num(out, v);
+        out.push('"');
     }
-    if let Some(v) = style.stroke.as_ref().and_then(draw_static_string) {
-        out.push_str(&format!(
-            " stroke=\"{}\"",
-            escape_attr(&sanitize_paint_value(&v))
-        ));
+    if let Some(v) = style.stroke.as_ref().and_then(draw_static_str) {
+        out.push_str(" stroke=\"");
+        push_escaped_attr(out, &sanitize_paint_value(v));
+        out.push('"');
     }
     if let Some(v) = style.stroke_width.as_ref().and_then(draw_static_number) {
-        out.push_str(&format!(" stroke-width=\"{}\"", draw_num(v)));
+        out.push_str(" stroke-width=\"");
+        push_draw_num(out, v);
+        out.push('"');
     }
     // Phase 3126 — lengths of ink and of gap: one to eight finite numbers above zero.
     // Anything else is not a dash and the stroke is whole.
     if let Some(dash) = style.stroke_dash.as_ref().filter(|dash| {
         (1..=8).contains(&dash.len()) && dash.iter().all(|n| n.is_finite() && *n > 0.0)
     }) {
-        let lengths: Vec<String> = dash.iter().map(|n| draw_num(*n)).collect();
-        out.push_str(&format!(" stroke-dasharray=\"{}\"", lengths.join(" ")));
+        out.push_str(" stroke-dasharray=\"");
+        for (i, n) in dash.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            push_draw_num(out, *n);
+        }
+        out.push('"');
     }
     if let Some(ta) = &style.text_anchor {
         let anchor = match ta {
@@ -2378,13 +2386,19 @@ fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> 
             crate::wire::TextAnchor::Middle => "middle",
             crate::wire::TextAnchor::End => "end",
         };
-        out.push_str(&format!(" text-anchor=\"{anchor}\""));
+        out.push_str(" text-anchor=\"");
+        out.push_str(anchor);
+        out.push('"');
     }
     if let Some(ff) = &style.font_family {
-        out.push_str(&format!(" font-family=\"{}\"", escape_attr(ff)));
+        out.push_str(" font-family=\"");
+        push_escaped_attr(out, ff);
+        out.push('"');
     }
     if let Some(fs) = style.font_size {
-        out.push_str(&format!(" font-size=\"{}px\"", draw_num(fs)));
+        out.push_str(" font-size=\"");
+        push_draw_num(out, fs);
+        out.push_str("px\"");
     }
     if let Some(em) = &style.emphasis {
         let weight = match em {
@@ -2392,147 +2406,130 @@ fn draw_style_attrs(style: &crate::wire::DrawStyle, default_fill_none: bool) -> 
             crate::wire::Emphasis::Normal => "400",
             crate::wire::Emphasis::Loud => "700",
         };
-        out.push_str(&format!(" font-weight=\"{weight}\""));
+        out.push_str(" font-weight=\"");
+        out.push_str(weight);
+        out.push('"');
     }
-    // Phase 642 — keyed mark identity: a data-bearing shape's derivation-based
-    // id rides into the emitted SVG so marks are addressable (object
-    // constancy) — last in the fixed attribute order, matching the reference
-    // renderer.
     if let Some(m) = &style.mark_id {
-        out.push_str(&format!(" data-fuaran-mark=\"{}\"", escape_attr(m)));
+        out.push_str(" data-fuaran-mark=\"");
+        push_escaped_attr(out, m);
+        out.push('"');
     }
-    // Phase 3126 — the fact a drawn value reads as: an identifier for the page's own
-    // use, never a link or a selector, so it is escaped like the mark beside it.
     if let Some(fact) = &style.fact_id {
-        out.push_str(&format!(" data-fuaran-fact=\"{}\"", escape_attr(fact)));
+        out.push_str(" data-fuaran-fact=\"");
+        push_escaped_attr(out, fact);
+        out.push('"');
     }
-    out
 }
 
 /// Phase 875 — round line joins + caps on a STROKED path shape (`Polyline` /
-/// `Polygon` / `Curve`). A RENDERER default, not a wire field: `DrawStyle`
-/// gains nothing, no fixture changes shape, and every host emits the same two
-/// attributes from its own builder. SVG's initial `stroke-linejoin` is
-/// `miter`, which spikes at the acute vertices a data polyline routinely has
-/// — a visible artefact that carries no data.
-///
-/// Emitted only when the shape actually strokes, so a fill-only polygon (an
-/// area band) keeps its minimal attribute set. `Line` is deliberately
-/// excluded: a round cap on the axis and gridline rules would overhang each
-/// end by half the stroke width, lengthening chrome that is positioned
-/// exactly.
+/// `Polygon` / `Curve`).
 fn stroke_join_attrs(style: &crate::wire::DrawStyle) -> &'static str {
-    match style.stroke.as_ref().and_then(draw_static_string) {
+    match style.stroke.as_ref().and_then(draw_static_str) {
         Some(_) => " stroke-linejoin=\"round\" stroke-linecap=\"round\"",
         None => "",
     }
 }
 
-fn draw_points(points: &[crate::wire::DrawPoint]) -> String {
-    points
-        .iter()
-        .map(|p| format!("{},{}", draw_num(p.x), draw_num(p.y)))
-        .collect::<Vec<_>>()
-        .join(" ")
+fn push_draw_points(points: &[crate::wire::DrawPoint], out: &mut String) {
+    for (i, p) in points.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        push_draw_num(out, p.x);
+        out.push(',');
+        push_draw_num(out, p.y);
+    }
 }
 
-fn draw_path_d(commands: &[crate::wire::CurveCommand]) -> String {
+fn push_draw_pt(p: &crate::wire::DrawPoint, out: &mut String) {
+    push_draw_num(out, p.x);
+    out.push(' ');
+    push_draw_num(out, p.y);
+}
+
+fn push_draw_path_d(commands: &[crate::wire::CurveCommand], out: &mut String) {
     use crate::wire::CurveCommand as C;
-    let pt = |p: &crate::wire::DrawPoint| format!("{} {}", draw_num(p.x), draw_num(p.y));
-    commands
-        .iter()
-        .map(|c| match c {
-            C::MoveTo(to) => format!("M{}", pt(to)),
-            C::LineTo(to) => format!("L{}", pt(to)),
+    for (i, c) in commands.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        match c {
+            C::MoveTo(to) => {
+                out.push('M');
+                push_draw_pt(to, out);
+            }
+            C::LineTo(to) => {
+                out.push('L');
+                push_draw_pt(to, out);
+            }
             C::CubicTo {
                 control1,
                 control2,
                 to,
-            } => format!("C{} {} {}", pt(control1), pt(control2), pt(to)),
-            C::QuadraticTo { control, to } => format!("Q{} {}", pt(control), pt(to)),
-            C::Close => "Z".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Phase 883 — the mark's hover readout as an SVG `<title>` CHILD of its own
-/// element: the native browser tooltip and the element's accessible name, with
-/// no script, so a statically-served page carries it. `<title>` must be the
-/// FIRST child to be the accessible name, which is why every arm below emits it
-/// ahead of any other content.
-///
-/// A tip is the one `DrawStyle` field honoured on EVERY shape rather than only
-/// on `Label` — the marks a reader hovers are bars, wedges and points, and a
-/// `<title>` is inert geometry-wise on all of them (unlike `rotation`, whose
-/// off-`Label` emission would MOVE GEOMETRY).
-///
-/// The Drawing builder's XML escape — all five escapable characters
-/// (`& < > " '`), matching the reference builder byte-for-byte.
-///
-/// It is deliberately NOT the general [`escape_text`], which leaves quotes
-/// alone because HTML text content does not need them escaped: this builder's
-/// strings land in ATTRIBUTE values as well as element content (Phase 921's
-/// root `aria-label`), where an unescaped `"` terminates the attribute. One
-/// escape for the whole builder is also what keeps its bytes identical to the
-/// other conformant hosts', which each apply the same five-character rule at
-/// every seam of their own Drawing emitter.
-fn draw_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-/// The text is XML-escaped through [`draw_escape`], as every other string this
-/// builder writes is: it emits raw markup, so the escape is the whole defence,
-/// and the chart lowering feeds it UNTRUSTED series/category strings straight
-/// off the data feed.
-fn draw_tip_child(ctx: &Ctx<'_>, style: &crate::wire::DrawStyle) -> String {
-    style
-        .tip
-        .as_ref()
-        .map(|t| {
-            format!(
-                "<title>{}</title>",
-                draw_escape(&render_text(ctx.sources, t))
-            )
-        })
-        .unwrap_or_default()
-}
-
-/// The tail of a shape element carrying no child content of its own:
-/// self-closing when untipped (byte-unchanged from every pre-883 drawing), an
-/// open/close pair wrapping the `<title>` when tipped.
-fn draw_close(ctx: &Ctx<'_>, style: &crate::wire::DrawStyle, element: &str) -> String {
-    match &style.tip {
-        None => "/>".to_string(),
-        Some(_) => format!(">{}</{element}>", draw_tip_child(ctx, style)),
+            } => {
+                out.push('C');
+                push_draw_pt(control1, out);
+                out.push(' ');
+                push_draw_pt(control2, out);
+                out.push(' ');
+                push_draw_pt(to, out);
+            }
+            C::QuadraticTo { control, to } => {
+                out.push('Q');
+                push_draw_pt(control, out);
+                out.push(' ');
+                push_draw_pt(to, out);
+            }
+            C::Close => out.push('Z'),
+        }
     }
 }
 
-fn render_shape(ctx: &Ctx<'_>, sh: &crate::wire::Shape) -> String {
-    render_shape_depth(ctx, sh, 1)
+/// The Drawing builder's XML escape — all five escapable characters
+/// (`& < > " '`), with `'` encoded as `&#39;`, matching the reference builder
+/// byte-for-byte.
+fn push_draw_escape(out: &mut String, value: &str) {
+    push_escaped_five(out, value, "&#39;");
 }
 
-fn render_shape_depth(ctx: &Ctx<'_>, sh: &crate::wire::Shape, depth: usize) -> String {
+fn push_draw_tip_child(ctx: &Ctx<'_>, style: &crate::wire::DrawStyle, out: &mut String) {
+    if let Some(t) = &style.tip {
+        out.push_str("<title>");
+        push_draw_escape(out, &render_text(ctx.sources, t));
+        out.push_str("</title>");
+    }
+}
+
+fn push_draw_close(ctx: &Ctx<'_>, style: &crate::wire::DrawStyle, element: &str, out: &mut String) {
+    match &style.tip {
+        None => out.push_str("/>"),
+        Some(_) => {
+            out.push('>');
+            push_draw_tip_child(ctx, style, out);
+            out.push_str("</");
+            out.push_str(element);
+            out.push('>');
+        }
+    }
+}
+
+fn render_shape_depth_into(ctx: &Ctx<'_>, sh: &crate::wire::Shape, depth: usize, out: &mut String) {
     if depth > crate::limits::MAX_NODE_DEPTH {
-        return "<g class=\"fuaran-drawing-group fuaran-depth-exceeded\" data-fuaran-drawing-depth=\"exceeded\"/>".to_string();
+        out.push_str("<g class=\"fuaran-drawing-group fuaran-depth-exceeded\" data-fuaran-drawing-depth=\"exceeded\"/>");
+        return;
     }
     use crate::wire::Shape as S;
     match sh {
         S::Group { children, style } => {
-            let inner: String = children
-                .iter()
-                .map(|c| render_shape_depth(ctx, c, depth + 1))
-                .collect();
-            format!(
-                "<g class=\"fuaran-drawing-group\"{}>{}{inner}</g>",
-                draw_style_attrs(style, false),
-                draw_tip_child(ctx, style)
-            )
+            out.push_str("<g class=\"fuaran-drawing-group\"");
+            push_draw_style_attrs(style, false, out);
+            out.push('>');
+            push_draw_tip_child(ctx, style, out);
+            for c in children {
+                render_shape_depth_into(ctx, c, depth + 1, out);
+            }
+            out.push_str("</g>");
         }
         S::Rectangle {
             x,
@@ -2542,18 +2539,22 @@ fn render_shape_depth(ctx: &Ctx<'_>, sh: &crate::wire::Shape, depth: usize) -> S
             corner_radius,
             style,
         } => {
-            let rx = corner_radius
-                .map(|cr| format!(" rx=\"{}\"", draw_num(cr)))
-                .unwrap_or_default();
-            format!(
-                "<rect class=\"fuaran-drawing-rect\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{rx}{}{}",
-                draw_num(*x),
-                draw_num(*y),
-                draw_num(*width),
-                draw_num(*height),
-                draw_style_attrs(style, false),
-                draw_close(ctx, style, "rect")
-            )
+            out.push_str("<rect class=\"fuaran-drawing-rect\" x=\"");
+            push_draw_num(out, *x);
+            out.push_str("\" y=\"");
+            push_draw_num(out, *y);
+            out.push_str("\" width=\"");
+            push_draw_num(out, *width);
+            out.push_str("\" height=\"");
+            push_draw_num(out, *height);
+            out.push('"');
+            if let Some(cr) = corner_radius {
+                out.push_str(" rx=\"");
+                push_draw_num(out, *cr);
+                out.push('"');
+            }
+            push_draw_style_attrs(style, false, out);
+            push_draw_close(ctx, style, "rect", out);
         }
         S::Line {
             x1,
@@ -2561,84 +2562,94 @@ fn render_shape_depth(ctx: &Ctx<'_>, sh: &crate::wire::Shape, depth: usize) -> S
             x2,
             y2,
             style,
-        } => format!(
-            "<line class=\"fuaran-drawing-line\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{}{}",
-            draw_num(*x1),
-            draw_num(*y1),
-            draw_num(*x2),
-            draw_num(*y2),
-            draw_style_attrs(style, false),
-            draw_close(ctx, style, "line")
-        ),
-        S::Polyline { points, style } => format!(
-            "<polyline class=\"fuaran-drawing-polyline\" points=\"{}\"{}{}{}",
-            draw_points(points),
-            draw_style_attrs(style, true),
-            stroke_join_attrs(style),
-            draw_close(ctx, style, "polyline")
-        ),
-        S::Polygon { points, style } => format!(
-            "<polygon class=\"fuaran-drawing-polygon\" points=\"{}\"{}{}{}",
-            draw_points(points),
-            draw_style_attrs(style, false),
-            stroke_join_attrs(style),
-            draw_close(ctx, style, "polygon")
-        ),
-        S::Curve { commands, style } => format!(
-            "<path class=\"fuaran-drawing-curve\" d=\"{}\"{}{}{}",
-            draw_path_d(commands),
-            draw_style_attrs(style, true),
-            stroke_join_attrs(style),
-            draw_close(ctx, style, "path")
-        ),
-        S::Circle { cx, cy, r, style } => format!(
-            "<circle class=\"fuaran-drawing-circle\" cx=\"{}\" cy=\"{}\" r=\"{}\"{}{}",
-            draw_num(*cx),
-            draw_num(*cy),
-            draw_num(*r),
-            draw_style_attrs(style, false),
-            draw_close(ctx, style, "circle")
-        ),
+        } => {
+            out.push_str("<line class=\"fuaran-drawing-line\" x1=\"");
+            push_draw_num(out, *x1);
+            out.push_str("\" y1=\"");
+            push_draw_num(out, *y1);
+            out.push_str("\" x2=\"");
+            push_draw_num(out, *x2);
+            out.push_str("\" y2=\"");
+            push_draw_num(out, *y2);
+            out.push('"');
+            push_draw_style_attrs(style, false, out);
+            push_draw_close(ctx, style, "line", out);
+        }
+        S::Polyline { points, style } => {
+            out.push_str("<polyline class=\"fuaran-drawing-polyline\" points=\"");
+            push_draw_points(points, out);
+            out.push('"');
+            push_draw_style_attrs(style, true, out);
+            out.push_str(stroke_join_attrs(style));
+            push_draw_close(ctx, style, "polyline", out);
+        }
+        S::Polygon { points, style } => {
+            out.push_str("<polygon class=\"fuaran-drawing-polygon\" points=\"");
+            push_draw_points(points, out);
+            out.push('"');
+            push_draw_style_attrs(style, false, out);
+            out.push_str(stroke_join_attrs(style));
+            push_draw_close(ctx, style, "polygon", out);
+        }
+        S::Curve { commands, style } => {
+            out.push_str("<path class=\"fuaran-drawing-curve\" d=\"");
+            push_draw_path_d(commands, out);
+            out.push('"');
+            push_draw_style_attrs(style, true, out);
+            out.push_str(stroke_join_attrs(style));
+            push_draw_close(ctx, style, "path", out);
+        }
+        S::Circle { cx, cy, r, style } => {
+            out.push_str("<circle class=\"fuaran-drawing-circle\" cx=\"");
+            push_draw_num(out, *cx);
+            out.push_str("\" cy=\"");
+            push_draw_num(out, *cy);
+            out.push_str("\" r=\"");
+            push_draw_num(out, *r);
+            out.push('"');
+            push_draw_style_attrs(style, false, out);
+            push_draw_close(ctx, style, "circle", out);
+        }
         S::Ellipse {
             cx,
             cy,
             rx,
             ry,
             style,
-        } => format!(
-            "<ellipse class=\"fuaran-drawing-ellipse\" cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"{}{}",
-            draw_num(*cx),
-            draw_num(*cy),
-            draw_num(*rx),
-            draw_num(*ry),
-            draw_style_attrs(style, false),
-            draw_close(ctx, style, "ellipse")
-        ),
-        // Phase 877 — the rotation transform is built HERE rather than in
-        // `draw_style_attrs` because the pivot is the label's own anchor point,
-        // which the style record does not carry; `draw_style_attrs` is shared by
-        // every shape and stays position-free. Anchoring at (x, y) is what makes
-        // the rotation compose with `text_anchor` — the text turns about the
-        // point it is aligned to. Degrees, clockwise (SVG's own convention).
-        S::Label { x, y, text, style } => format!(
-            "<text class=\"fuaran-drawing-label\" x=\"{}\" y=\"{}\"{}{}>{}{}</text>",
-            draw_num(*x),
-            draw_num(*y),
-            style
-                .rotation
-                .map(|deg| format!(
-                    " transform=\"rotate({} {} {})\"",
-                    draw_num(deg),
-                    draw_num(*x),
-                    draw_num(*y)
-                ))
-                .unwrap_or_default(),
-            draw_style_attrs(style, false),
-            // The tip precedes the visible run — `<title>` is the accessible
-            // name only as the FIRST child.
-            draw_tip_child(ctx, style),
-            draw_escape(&render_text(ctx.sources, text))
-        ),
+        } => {
+            out.push_str("<ellipse class=\"fuaran-drawing-ellipse\" cx=\"");
+            push_draw_num(out, *cx);
+            out.push_str("\" cy=\"");
+            push_draw_num(out, *cy);
+            out.push_str("\" rx=\"");
+            push_draw_num(out, *rx);
+            out.push_str("\" ry=\"");
+            push_draw_num(out, *ry);
+            out.push('"');
+            push_draw_style_attrs(style, false, out);
+            push_draw_close(ctx, style, "ellipse", out);
+        }
+        S::Label { x, y, text, style } => {
+            out.push_str("<text class=\"fuaran-drawing-label\" x=\"");
+            push_draw_num(out, *x);
+            out.push_str("\" y=\"");
+            push_draw_num(out, *y);
+            out.push('"');
+            if let Some(deg) = style.rotation {
+                out.push_str(" transform=\"rotate(");
+                push_draw_num(out, deg);
+                out.push(' ');
+                push_draw_num(out, *x);
+                out.push(' ');
+                push_draw_num(out, *y);
+                out.push_str(")\"");
+            }
+            push_draw_style_attrs(style, false, out);
+            out.push('>');
+            push_draw_tip_child(ctx, style, out);
+            push_draw_escape(out, &render_text(ctx.sources, text));
+            out.push_str("</text>");
+        }
     }
 }
 
@@ -2652,26 +2663,9 @@ fn terminate_title(t: &str) -> String {
     }
 }
 
-/// Phase 921 — the drawing root's ANNOUNCED accessible name, or `""` when the
-/// root emits no `aria-label`.
-///
-/// `role="img"` (Phase 532's R3) presents the drawing as ONE graphic and does not
-/// traverse into it, and `<desc>` is not uniformly mapped to the accessible
-/// description (Chromium has never exposed it) — so the value the markup has
-/// carried since Phase 525 is one a reader cannot reach. `aria-label` is the
-/// accessible NAME, which every assistive technology announces unconditionally
-/// for a `role="img"` element.
-///
-/// NOT `aria-labelledby` / `aria-describedby`: both reference elements BY ID, and
-/// this builder has no id to give — its whole input is a `DrawingSpec`, several
-/// drawings routinely share one document, and any minted id would have to be both
-/// unique per page and byte-identical across five hosts.
-///
-/// Emitted ONLY when a description is present, so every pre-921 title-only or
-/// bare drawing is byte-identical.
-fn root_aria_label(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
+fn push_root_aria_label(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec, out: &mut String) {
     let Some(d) = spec.description.as_ref() else {
-        return String::new();
+        return;
     };
     let desc_text = render_text(ctx.sources, d);
     let title_text = spec
@@ -2679,61 +2673,63 @@ fn root_aria_label(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
         .as_ref()
         .map(|t| terminate_title(&render_text(ctx.sources, t)))
         .unwrap_or_default();
-    let composed = if title_text.is_empty() {
-        desc_text
-    } else {
-        format!("{title_text} {desc_text}")
-    };
-    format!(" aria-label=\"{}\"", draw_escape(&composed))
+    out.push_str(" aria-label=\"");
+    if !title_text.is_empty() {
+        push_draw_escape(out, &title_text);
+        out.push(' ');
+    }
+    push_draw_escape(out, &desc_text);
+    out.push('"');
 }
 
-/// The bare `<svg class="fuaran-drawing">` element — the shared builder's own
-/// output, with no host wrapper around it.
-///
-/// Split out at Phase 1099 because the sparkline arm splices this INTO its own
-/// `fuaran-sparkline` container, whose stylesheet rule is a direct-child
-/// selector. `render_drawing` below is this plus the `Drawing` node's wrapper.
-fn drawing_svg(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
+/// Stream the bare `<svg class="fuaran-drawing">` element directly into `out`,
+/// inserting optional `aria-details="<escaped_id>"` right after `role="img"`
+/// when called from `chart_table_host_into`.
+fn drawing_svg_into(
+    ctx: &Ctx<'_>,
+    spec: &crate::wire::DrawingSpec,
+    aria_details_escaped_id: Option<&str>,
+    out: &mut String,
+) {
     let vb = &spec.view_box;
-    let view_box = format!(
-        "{} {} {} {}",
-        draw_num(vb.min_x),
-        draw_num(vb.min_y),
-        draw_num(vb.width),
-        draw_num(vb.height)
-    );
-    let title = spec
-        .title
-        .as_ref()
-        .map(|t| {
-            format!(
-                "<title>{}</title>",
-                draw_escape(&render_text(ctx.sources, t))
-            )
-        })
-        .unwrap_or_default();
-    let desc = spec
-        .description
-        .as_ref()
-        .map(|d| format!("<desc>{}</desc>", draw_escape(&render_text(ctx.sources, d))))
-        .unwrap_or_default();
-    let body: String = spec.shapes.iter().map(|s| render_shape(ctx, s)).collect();
-    let root_style = draw_style_attrs(&spec.style, false);
-    let aria = root_aria_label(ctx, spec);
-    format!(
-        "<svg class=\"fuaran-drawing\" role=\"img\" viewBox=\"{view_box}\"{aria}{root_style}>{title}{desc}{body}</svg>"
-    )
+    out.push_str(DRAWING_ROOT_OPEN);
+    if let Some(id) = aria_details_escaped_id {
+        out.push_str(" aria-details=\"");
+        out.push_str(id);
+        out.push('"');
+    }
+    out.push_str(" viewBox=\"");
+    push_draw_num(out, vb.min_x);
+    out.push(' ');
+    push_draw_num(out, vb.min_y);
+    out.push(' ');
+    push_draw_num(out, vb.width);
+    out.push(' ');
+    push_draw_num(out, vb.height);
+    out.push('"');
+    push_root_aria_label(ctx, spec, out);
+    push_draw_style_attrs(&spec.style, false, out);
+    out.push('>');
+    if let Some(t) = &spec.title {
+        out.push_str("<title>");
+        push_draw_escape(out, &render_text(ctx.sources, t));
+        out.push_str("</title>");
+    }
+    if let Some(d) = &spec.description {
+        out.push_str("<desc>");
+        push_draw_escape(out, &render_text(ctx.sources, d));
+        out.push_str("</desc>");
+    }
+    for s in &spec.shapes {
+        render_shape_depth_into(ctx, s, 1, out);
+    }
+    out.push_str("</svg>");
 }
 
-/// Static/SSR rendering of a `Drawing` node.
-///
-/// Phase 3076 / Phase 3077 inert degradation contract: neither
-/// `spec.manipulation` nor `spec.handles` is emitted into static HTML/SVG —
-/// the emitted markup is byte-identical to a non-interactive `Drawing`, with
-/// zero `tabindex`, zero `role="slider"`, zero interactive handle overlay,
-/// and zero `data-*` state-key disclosure.
-fn render_drawing(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec) -> String {
-    format!("<div>{}</div>", drawing_svg(ctx, spec))
+fn render_drawing_into(ctx: &Ctx<'_>, spec: &crate::wire::DrawingSpec, out: &mut String) {
+    out.push_str("<div>");
+    drawing_svg_into(ctx, spec, None, out);
+    out.push_str("</div>");
 }
 
 // ─── Inputs (inert) ──────────────────────────────────────────────────────────
@@ -4198,14 +4194,14 @@ fn end_text(end: Option<f64>) -> String {
 /// projection contract): the closure wins when present — on a decoded tree it
 /// is an inert placeholder producing the empty cell; else the declarative
 /// `field` projects the row property; else the cell is empty.
-enum CellVal {
+enum CellVal<'a> {
     Num(f64),
-    Str(String),
+    Str(&'a str),
     Bool(bool),
     Empty,
 }
 
-fn project_cell(col: &ColumnErased, row: &JVal) -> CellVal {
+fn project_cell<'a>(col: &ColumnErased, row: &'a JVal) -> CellVal<'a> {
     if col.value.is_some() {
         return CellVal::Empty;
     }
@@ -4213,7 +4209,7 @@ fn project_cell(col: &ColumnErased, row: &JVal) -> CellVal {
         return CellVal::Empty;
     };
     match row.field(field) {
-        Some(JVal::Str(v)) => CellVal::Str(v.clone()),
+        Some(JVal::Str(v)) => CellVal::Str(v.as_str()),
         Some(JVal::Bool(v)) => CellVal::Bool(*v),
         Some(JVal::Num(v)) => CellVal::Num(*v),
         _ => CellVal::Empty,
@@ -4223,150 +4219,105 @@ fn project_cell(col: &ColumnErased, row: &JVal) -> CellVal {
 /// Phase 750 — lower a `CellKindErased::TonedPill` for one row: the named field's
 /// text IS the pill's label, and its tone is the map's entry for that text, or
 /// `default_tone` for a value the map does not mention.
-///
-/// The whole of the declarative pill's semantics, in one function, because the same
-/// lookup-with-fallback is what every host renders — and a per-surface copy of it is
-/// exactly how two hosts come to disagree about an *unmapped* value, which is the
-/// case a parity test misses most easily.
-///
-/// Keyed on the row-field projection's canonical text (`CellFormat::None`), not the
-/// column's own display format: the map's keys are the author's raw data values, so
-/// running them through a currency or percent format would key on a rendering rather
-/// than on the datum. Parity-locked with the reference hosts' `tonedPillOf`.
-fn toned_pill_of(
-    row: &JVal,
+fn toned_pill_of<'a>(
+    row: &'a JVal,
     field: &str,
     map: &BTreeMap<String, ToneVariant>,
     default_tone: ToneVariant,
-) -> (String, ToneVariant) {
-    let label = cell_value_text(
-        &CellFormat::None,
-        &match row.field(field) {
-            Some(JVal::Str(v)) => CellVal::Str(v.clone()),
-            Some(JVal::Bool(v)) => CellVal::Bool(*v),
-            Some(JVal::Num(v)) => CellVal::Num(*v),
-            _ => CellVal::Empty,
-        },
-    );
-    let tone = map.get(&label).copied().unwrap_or(default_tone);
+) -> (std::borrow::Cow<'a, str>, ToneVariant) {
+    let label: std::borrow::Cow<'a, str> = match row.field(field) {
+        Some(JVal::Str(v)) => std::borrow::Cow::Borrowed(v.as_str()),
+        Some(JVal::Bool(v)) => std::borrow::Cow::Borrowed(if *v { "true" } else { "false" }),
+        Some(JVal::Num(v)) => std::borrow::Cow::Owned(format_number(&CellFormat::None, *v)),
+        _ => std::borrow::Cow::Borrowed(""),
+    };
+    let tone = map.get(label.as_ref()).copied().unwrap_or(default_tone);
     (label, tone)
 }
 
-fn cell_value_text(format: &CellFormat, value: &CellVal) -> String {
+fn push_cell_value_span(format: &CellFormat, value: &CellVal<'_>, out: &mut String) {
+    out.push_str("<span>");
     match value {
-        CellVal::Num(v) => format_number(format, *v),
-        CellVal::Str(v) => v.clone(),
-        CellVal::Bool(v) => if *v { "true" } else { "false" }.to_string(),
-        CellVal::Empty => String::new(),
+        CellVal::Num(v) => push_escaped_text(out, &format_number(format, *v)),
+        CellVal::Str(v) => push_escaped_text(out, v),
+        CellVal::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+        CellVal::Empty => {}
     }
+    out.push_str("</span>");
 }
 
-fn render_grid_cell(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal) -> String {
+fn render_grid_cell_into(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal, out: &mut String) {
     let value = project_cell(col, row);
     match &col.kind {
         CellKindErased::Text | CellKindErased::Numeric | CellKindErased::Date => {
-            text_el("span", &[], &cell_value_text(&col.format, &value))
+            push_cell_value_span(&col.format, &value, out);
         }
         CellKindErased::Editable => match &value {
-            CellVal::Num(v) => void_el(
-                "input",
-                &[
-                    ("class", s("fuaran-grid-cell-editable")),
-                    ("type", s("number")),
-                    ("value", s(display_number(*v))),
-                ],
-            ),
-            CellVal::Str(v) => void_el(
-                "input",
-                &[
-                    ("class", s("fuaran-grid-cell-editable")),
-                    ("type", s("text")),
-                    ("value", s(v.clone())),
-                ],
-            ),
+            CellVal::Num(v) => {
+                out.push_str("<input class=\"fuaran-grid-cell-editable\" type=\"number\" value=\"");
+                push_escaped_attr(out, &display_number(*v));
+                out.push_str("\" />");
+            }
+            CellVal::Str(v) => {
+                out.push_str("<input class=\"fuaran-grid-cell-editable\" type=\"text\" value=\"");
+                push_escaped_attr(out, v);
+                out.push_str("\" />");
+            }
             CellVal::Bool(_) | CellVal::Empty => {
-                text_el("span", &[], &cell_value_text(&col.format, &value))
+                push_cell_value_span(&col.format, &value, out);
             }
         },
         // A decoded Checkbox's `get` placeholder reads false.
-        CellKindErased::Checkbox => void_el(
-            "input",
-            &[("type", s("checkbox")), ("checked", AttrVal::Flag(false))],
-        ),
-        CellKindErased::Button { label } => text_el(
+        CellKindErased::Checkbox => {
+            out.push_str("<input type=\"checkbox\" />");
+        }
+        CellKindErased::Button { label } => push_text_el(
+            out,
             "button",
             &[("class", s("fuaran-grid-cell-button"))],
             &render_text(ctx.sources, label),
         ),
-        CellKindErased::ButtonGroup { labels } => el(
-            "span",
-            &[("class", s("fuaran-grid-cell-button-group"))],
-            &labels
-                .iter()
-                .map(|label| {
-                    text_el(
-                        "button",
-                        &[("class", s("fuaran-grid-cell-button"))],
-                        &render_text(ctx.sources, label),
-                    )
-                })
-                .collect::<String>(),
-        ),
-        // Decoded Link/Pill placeholders produce the "<closure>" sentinel —
-        // rendered faithfully (the decoded-tree parity behaviour).
-        // The ambient destination policy, same as the `Link` node. Not an
-        // afterthought: a grid href comes from a row accessor over bound data,
-        // so a single decoded tree emits one per row, and a grid pointed at
-        // attacker-influenced rows is the highest-volume egress surface a
-        // renderer has. On a DECODED tree the accessor is the `"<closure>"`
-        // sentinel, which is schemeless and therefore same-origin — allowed
-        // under the deny default, refused under a policy that denies local.
+        CellKindErased::ButtonGroup { labels } => {
+            out.push_str("<span class=\"fuaran-grid-cell-button-group\">");
+            for label in labels {
+                push_text_el(
+                    out,
+                    "button",
+                    &[("class", s("fuaran-grid-cell-button"))],
+                    &render_text(ctx.sources, label),
+                );
+            }
+            out.push_str("</span>");
+        }
         CellKindErased::Link => {
             let (href, egress_attrs) =
                 sanitize_url_for_egress(ctx.policy, EgressClass::Hyperlink, "<closure>");
             let mut attrs: Vec<Attr> =
                 vec![("class", s("fuaran-grid-cell-link")), ("href", s(href))];
             push_egress_attrs(&mut attrs, egress_attrs);
-            text_el("a", &attrs, "<closure>")
+            push_text_el(out, "a", &attrs, "<closure>");
         }
-        CellKindErased::Pill => text_el(
-            "span",
-            &[("class", s("fuaran-grid-cell-pill fuaran-pill-default"))],
-            "<closure>",
-        ),
-        // Phase 750 — the declarative twin, and the only cell kind this host renders
-        // with real per-row content on a decoded tree. Deliberately the SAME element
-        // and class vocabulary as the closure `Pill` arm above: the wire variant
-        // exists to make the tone rule *expressible*, not to render differently.
+        CellKindErased::Pill => {
+            out.push_str(
+                "<span class=\"fuaran-grid-cell-pill fuaran-pill-default\">&lt;closure&gt;</span>",
+            );
+        }
         CellKindErased::TonedPill {
             field,
             map,
             default_tone,
         } => {
             let (label, tone) = toned_pill_of(row, field, map, *default_tone);
-            text_el(
-                "span",
-                &[(
-                    "class",
-                    s(format!(
-                        "fuaran-grid-cell-pill fuaran-pill-{}",
-                        tone_var(tone)
-                    )),
-                )],
-                &label,
-            )
+            out.push_str("<span class=\"fuaran-grid-cell-pill fuaran-pill-");
+            out.push_str(tone_var(tone));
+            out.push_str("\">");
+            push_escaped_text(out, &label);
+            out.push_str("</span>");
         }
         CellKindErased::Progress => {
-            // The decoded fraction placeholder reads 0.
-            let fill = el(
-                "div",
-                &[
-                    ("class", s("fuaran-grid-cell-progress-fill")),
-                    ("style", s("width:0%")),
-                ],
-                "",
+            out.push_str(
+                "<div class=\"fuaran-grid-cell-progress\"><div class=\"fuaran-grid-cell-progress-fill\" style=\"width:0%\"></div></div>",
             );
-            el("div", &[("class", s("fuaran-grid-cell-progress"))], &fill)
         }
         CellKindErased::Custom => {
             // The decoded custom cell renders the closure-placeholder node.
@@ -4384,16 +4335,17 @@ fn render_grid_cell(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal) -> String {
                 fallback: None,
                 kept_members: crate::wire::KeptMembers::empty(),
             };
-            render_node(ctx, &placeholder)
+            render_node_into(ctx, &placeholder, out);
         }
     }
 }
 
-fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String {
+fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out: &mut String) {
     let rows: std::borrow::Cow<'_, [JVal]> = match resolve_rows(ctx.sources, &spec.source) {
         ResolvedRows::NotResolved => {
             if let Some(loading) = &state.on_loading {
-                return render_node(ctx, loading);
+                render_node_into(ctx, loading, out);
+                return;
             }
             std::borrow::Cow::Borrowed(&[])
         }
@@ -4403,29 +4355,27 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
     if rows.is_empty()
         && let Some(empty) = &state.on_empty
     {
-        return render_node(ctx, empty);
+        render_node_into(ctx, empty, out);
+        return;
     }
-    // The rows a grid presents (Phase 3290, for every bound grid): its effective
-    // sort (`sortStateKey` over `defaultSort`), then the client page, then the
-    // window a `windowStateKey` names (Phase 1912; WIRE_FORMAT.md, "Row window and
-    // declared total"), all from the seeded State, with the pager a paged grid
-    // carries. A malformed descriptor, an out-of-range column, or a field-less
-    // closure column leaves the authored order standing. The interactive affordance
-    // (`data-sortable` / live `aria-sort` on the headers) is a client-runtime
-    // surface this inert renderer deliberately does not advertise — a table
-    // never advertises an interaction it cannot perform.
-    let sorted = grid_effective_sorted_rows(ctx, spec, rows);
-    let ordered: &[JVal] = sorted.as_deref().unwrap_or(rows);
+    // Phase 3064 — sort a `Vec<usize>` index table instead of cloning every
+    // `JVal` row across the whole dataset before paging/windowing.
+    let sorted_indices = grid_effective_sorted_indices(ctx, spec, rows);
+    let ordered_len = sorted_indices.as_ref().map_or(rows.len(), Vec::len);
     let host_windows = spec
         .window_state_key
         .as_ref()
         .is_some_and(|key| source_host_slices_on(&spec.source, key));
-    let page = grid_page(ctx.sources, spec, ordered.len());
-    let page_rows = match &page {
+    let page = grid_page(ctx.sources, spec, ordered_len);
+    let page_len = match &page {
         Some(p) if !p.host_pages && !host_windows => {
-            slice_grid_rows_to_page(p.size, p.page, ordered)
+            if let Some(ref indices) = sorted_indices {
+                slice_grid_rows_to_page(p.size, p.page, indices).len()
+            } else {
+                slice_grid_rows_to_page(p.size, p.page, rows).len()
+            }
         }
-        _ => ordered,
+        _ => ordered_len,
     };
     let window = spec.window_state_key.as_ref().map(|key| {
         let declared = if host_windows {
@@ -4434,74 +4384,13 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
             None
         };
         let descriptor = ctx.sources.state.get(key).and_then(grid_window_of_value);
-        present_grid_window(host_windows, declared, descriptor, page_rows.len())
+        present_grid_window(host_windows, declared, descriptor, page_len)
     });
-    let rows = window
-        .as_ref()
-        .map_or(page_rows, |w| &page_rows[w.start..w.end]);
-    // Phase 663's `GridSpec.editable` write-back is DECLARED NOT IMPLEMENTED on
-    // this host (Phase 666), and this is the record of that decision rather than
-    // an omission nobody wrote down. `spec.editable` decodes faithfully and is
-    // deliberately not read here: the reference host turns field-projected
-    // Text/Numeric cells into inputs that commit the whole updated rows value to
-    // the grid's `State` destination, and the commit half of that is
-    // unreachable from this renderer by the SAME rule the sort affordance above
-    // obeys — the parity-locked render carries no per-control slot attribute, so
-    // event → store wiring is the app's, not the loader's, and minting a `data-*`
-    // slot hint to close it would be a renderer-vocabulary change and therefore a
-    // cross-host parity change (see `CLAUDE.md`, "Interaction model"). A table
-    // never advertises an interaction it cannot perform, so an editable grid
-    // renders read-only here and says so, rather than drawing inputs that swallow
-    // every keystroke.
-    //
-    // Note what is NOT abstained: `CellKindErased::Editable` below still renders
-    // its input, because that is the pre-663 cell kind an app wires itself, and
-    // its inertness is the whole host's inertness rather than this flag's.
-    //
-    // The write path exists (`ClientSession::set_state`), so an app that wants
-    // the loop today wires its own listener over the rendered cells. Closing it
-    // generically is a vocabulary question for every host at once, not a change
-    // this one makes alone.
-    let header_cells: String = spec
-        .columns
-        .iter()
-        .map(|col| text_el("th", &[("class", s("fuaran-grid-header"))], &col.label))
-        .collect();
-    let head = el("thead", &[], &el("tr", &[], &header_cells));
-    let body_rows: String = rows
-        .iter()
-        .enumerate()
-        .map(|(row_index, row)| {
-            let cells: String = spec
-                .columns
-                .iter()
-                .map(|col| {
-                    el(
-                        "td",
-                        &[("class", s("fuaran-grid-cell"))],
-                        &render_grid_cell(ctx, col, row),
-                    )
-                })
-                .collect();
-            // Phase 1701 - the row-action affordance marker (WIRE_FORMAT.md
-            // 3.6.24). This host wires no click on the static leg, but the class
-            // states what the DOCUMENT declared, and the row it marks is the
-            // seed a hydrating client takes over: a marked row here is a row
-            // that is about to become clickable.
-            let mut row_attrs: Vec<Attr> = vec![(
-                "class",
-                s(format!(
-                    "fuaran-grid-row{}",
-                    grid_row_interactive_class(spec.on_row_click.is_some())
-                )),
-            )];
-            if let Some(index) = window.as_ref().and_then(|w| w.row_index(row_index)) {
-                row_attrs.push(("aria-rowindex", s(index.to_string())));
-            }
-            el("tr", &row_attrs, &cells)
-        })
-        .collect();
-    let body = el("tbody", &[], &body_rows);
+
+    if page.is_some() {
+        out.push_str("<div class=\"fuaran-grid-paged\">");
+    }
+
     let mut table_attrs: Vec<Attr> = vec![(
         "class",
         s(format!(
@@ -4512,76 +4401,116 @@ fn render_grid(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec) -> String
     if let Some(count) = window.as_ref().and_then(PresentedWindow::row_count) {
         table_attrs.push(("aria-rowcount", s(count.to_string())));
     }
-    let table = el("table", &table_attrs, &format!("{head}{body}"));
-    match page {
-        None => table,
-        Some(page) => {
-            // The static floor's pager: inert (this host writes nothing back),
-            // stating the page count wherever one is known.
-            let status = match page.last_page {
-                Some(last) => format!("Page {} of {last}", page.page),
-                None => format!("Page {}", page.page),
-            };
-            let step = |label: &str| {
-                text_el(
-                    "button",
-                    &[
-                        ("class", s("fuaran-grid-pager-step")),
-                        ("type", s("button")),
-                        ("disabled", AttrVal::Flag(true)),
-                    ],
-                    label,
-                )
-            };
-            let pager = el(
-                "nav",
-                &[
-                    ("class", s("fuaran-grid-pager")),
-                    ("aria-label", s("Pagination")),
-                ],
-                &format!(
-                    "{}{}{}",
-                    step("Previous"),
-                    text_el(
-                        "span",
-                        &[
-                            ("class", s("fuaran-grid-pager-status")),
-                            ("aria-live", s("polite")),
-                        ],
-                        &status,
-                    ),
-                    step("Next")
-                ),
-            );
-            el(
-                "div",
-                &[("class", s("fuaran-grid-paged"))],
-                &format!("{table}{pager}"),
-            )
+    push_open_tag(out, "table", &table_attrs);
+    out.push_str("<thead><tr>");
+    for col in &spec.columns {
+        out.push_str("<th class=\"fuaran-grid-header\">");
+        push_escaped_text(out, &col.label);
+        out.push_str("</th>");
+    }
+    out.push_str("</tr></thead><tbody>");
+
+    let row_class_suffix = grid_row_interactive_class(spec.on_row_click.is_some());
+    let mut emit_row = |row_index: usize, row: &JVal| {
+        out.push_str("<tr class=\"fuaran-grid-row");
+        out.push_str(row_class_suffix);
+        out.push('"');
+        if let Some(index) = window.as_ref().and_then(|w| w.row_index(row_index)) {
+            out.push_str(" aria-rowindex=\"");
+            let _ = write!(out, "{index}");
+            out.push('"');
         }
+        out.push('>');
+        for col in &spec.columns {
+            out.push_str("<td class=\"fuaran-grid-cell\">");
+            render_grid_cell_into(ctx, col, row, out);
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>");
+    };
+
+    if let Some(ref indices) = sorted_indices {
+        let page_indices = match &page {
+            Some(p) if !p.host_pages && !host_windows => {
+                slice_grid_rows_to_page(p.size, p.page, indices)
+            }
+            _ => indices.as_slice(),
+        };
+        let win_indices = window
+            .as_ref()
+            .map_or(page_indices, |w| &page_indices[w.start..w.end]);
+        for (row_index, &orig_idx) in win_indices.iter().enumerate() {
+            emit_row(row_index, &rows[orig_idx]);
+        }
+    } else {
+        let page_rows = match &page {
+            Some(p) if !p.host_pages && !host_windows => {
+                slice_grid_rows_to_page(p.size, p.page, rows)
+            }
+            _ => rows,
+        };
+        let win_rows = window
+            .as_ref()
+            .map_or(page_rows, |w| &page_rows[w.start..w.end]);
+        for (row_index, row) in win_rows.iter().enumerate() {
+            emit_row(row_index, row);
+        }
+    }
+
+    out.push_str("</tbody></table>");
+
+    if let Some(page) = page {
+        let status = match page.last_page {
+            Some(last) => format!("Page {} of {last}", page.page),
+            None => format!("Page {}", page.page),
+        };
+        out.push_str("<nav class=\"fuaran-grid-pager\" aria-label=\"Pagination\">");
+        out.push_str(
+            "<button class=\"fuaran-grid-pager-step\" type=\"button\" disabled>Previous</button>",
+        );
+        push_text_el(
+            out,
+            "span",
+            &[
+                ("class", s("fuaran-grid-pager-status")),
+                ("aria-live", s("polite")),
+            ],
+            &status,
+        );
+        out.push_str(
+            "<button class=\"fuaran-grid-pager-step\" type=\"button\" disabled>Next</button>",
+        );
+        out.push_str("</nav></div>");
     }
 }
 
-/// The rows in the grid's EFFECTIVE order: the `{column, direction}` descriptor
-/// held at the `sortStateKey` slot decides, and a declared `defaultSort` fills only
-/// the not-yet-sorted case (nothing held at the key). A key holding something that
-/// is not a usable descriptor is the AUTHORED order (`None`), never an arbitrary
-/// one. Empty / missing cells sort LAST in both directions (unmeasured is not
-/// zero); ties keep their authored relative order (the sort is stable); text sorts
-/// by its lower-cased value, in the evaluator's own lower case and order of text,
-/// so a pipeline that derives `lower` and sorts by it gives the same rows (Phase
-/// 3279).
-fn grid_effective_sorted_rows(ctx: &Ctx<'_>, spec: &GridSpec, rows: &[JVal]) -> Option<Vec<JVal>> {
+/// The row indices in the grid's EFFECTIVE order (`sortStateKey` over
+/// `defaultSort`), without cloning `JVal` rows.
+fn grid_effective_sorted_indices(
+    ctx: &Ctx<'_>,
+    spec: &GridSpec,
+    rows: &[JVal],
+) -> Option<Vec<usize>> {
     if let Some(key) = &spec.sort_state_key
         && let Some(held) = ctx.sources.state.get(key)
     {
         let (column, ascending) = grid_sort_descriptor(held)?;
-        return grid_sort_rows(spec, column, ascending, rows);
+        return grid_sort_indices(spec, column, ascending, rows);
     }
     let declared = spec.default_sort.as_ref()?;
     let column = usize::try_from(declared.column).ok()?;
     let ascending = matches!(declared.direction, crate::wire::SortDirection::Asc);
-    grid_sort_rows(spec, column, ascending, rows)
+    grid_sort_indices(spec, column, ascending, rows)
+}
+
+fn grid_sort_indices(
+    spec: &GridSpec,
+    column: usize,
+    ascending: bool,
+    rows: &[JVal],
+) -> Option<Vec<usize>> {
+    let field = spec.columns.get(column)?.field.as_ref()?;
+    Some(grid_sort_indices_by(field, ascending, rows))
 }
 
 /// The `{column, direction}` descriptor, validated: a whole column index >= 0
@@ -4601,18 +4530,6 @@ fn grid_sort_descriptor(descriptor: &JVal) -> Option<(usize, bool)> {
         _ => None,
     })?;
     Some((column, ascending))
-}
-
-/// Sort rows STABLY by the addressed column's `field`; `None` (the authored
-/// order stands) for an out-of-range column or a field-less closure column.
-fn grid_sort_rows(
-    spec: &GridSpec,
-    column: usize,
-    ascending: bool,
-    rows: &[JVal],
-) -> Option<Vec<JVal>> {
-    let field = spec.columns.get(column)?.field.as_ref()?;
-    Some(grid_sort_rows_by(field, ascending, rows))
 }
 
 /// What a row sorts by, read once per sort. The case order is the order of the
@@ -4646,13 +4563,13 @@ impl GridSortKey {
     }
 }
 
-/// Sort rows STABLY by one row field — the sort the grid-window vectors drive
-/// directly.
-fn grid_sort_rows_by(field: &str, ascending: bool, rows: &[JVal]) -> Vec<JVal> {
+/// Sort row INDICES stably by one row field without cloning `JVal` rows.
+fn grid_sort_indices_by(field: &str, ascending: bool, rows: &[JVal]) -> Vec<usize> {
     use std::cmp::Ordering;
-    let mut keyed: Vec<(GridSortKey, &JVal)> = rows
+    let mut keyed: Vec<(GridSortKey, usize)> = rows
         .iter()
-        .map(|row| (GridSortKey::of(row.field(field)), row))
+        .enumerate()
+        .map(|(idx, row)| (GridSortKey::of(row.field(field)), idx))
         .collect();
     keyed.sort_by(|(a, _), (b, _)| {
         let ord = match (a, b) {
@@ -4667,7 +4584,17 @@ fn grid_sort_rows_by(field: &str, ascending: bool, rows: &[JVal]) -> Vec<JVal> {
         };
         if ascending { ord } else { ord.reverse() }
     });
-    keyed.into_iter().map(|(_, row)| row.clone()).collect()
+    keyed.into_iter().map(|(_, idx)| idx).collect()
+}
+
+/// Sort rows STABLY by one row field — the sort the grid-window vectors drive
+/// directly.
+#[cfg(test)]
+fn grid_sort_rows_by(field: &str, ascending: bool, rows: &[JVal]) -> Vec<JVal> {
+    grid_sort_indices_by(field, ascending, rows)
+        .into_iter()
+        .map(|idx| rows[idx].clone())
+        .collect()
 }
 
 // ─── The row window (Phase 1892 contract; this host's adoption, Phase 1912) ─
@@ -4707,7 +4634,7 @@ fn grid_page_count_of(page_size: usize, row_count: usize) -> usize {
 }
 
 /// The rows on `page` (1-based) at `page_size`, after clamping to the last page.
-fn slice_grid_rows_to_page(page_size: usize, page: usize, rows: &[JVal]) -> &[JVal] {
+fn slice_grid_rows_to_page<T>(page_size: usize, page: usize, rows: &[T]) -> &[T] {
     if page_size == 0 {
         return rows;
     }
@@ -4862,7 +4789,13 @@ fn present_grid_window(
 /// its cell's text (an absent field reads as the empty text, as the row projection does).
 /// Every other cell is plain text, escaped as before. Parity-locked with the reference
 /// hosts' static leg.
-fn static_cell(columns: &[ColumnErased], texts: &[String], j: usize, text: &str) -> String {
+fn push_static_cell(
+    columns: &[ColumnErased],
+    texts: &[String],
+    j: usize,
+    text: &str,
+    out: &mut String,
+) {
     match columns.get(j).map(|c| &c.kind) {
         Some(CellKindErased::TonedPill {
             field,
@@ -4878,110 +4811,17 @@ fn static_cell(columns: &[ColumnErased], texts: &[String], j: usize, text: &str)
                 .map(|(_, t)| t.as_str())
                 .unwrap_or("");
             let tone = map.get(key).copied().unwrap_or(*default_tone);
-            text_el(
-                "span",
-                &[(
-                    "class",
-                    s(format!(
-                        "fuaran-grid-cell-pill fuaran-pill-{}",
-                        tone_var(tone)
-                    )),
-                )],
-                text,
-            )
+            out.push_str("<span class=\"fuaran-grid-cell-pill fuaran-pill-");
+            out.push_str(tone_var(tone));
+            out.push_str("\">");
+            push_escaped_text(out, text);
+            out.push_str("</span>");
         }
-        _ => escape_text(text),
+        _ => push_escaped_text(out, text),
     }
 }
 
-fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> String {
-    let mut header_cells: String = spec
-        .headers
-        .iter()
-        .map(|h| {
-            text_el(
-                "th",
-                &[("class", s("fuaran-table-header"))],
-                &render_text(ctx.sources, h),
-            )
-        })
-        .collect();
-    if spec.row_action.is_some() {
-        header_cells.push_str(&text_el("th", &[("class", s("fuaran-table-header"))], ""));
-    }
-    let head = el("thead", &[], &el("tr", &[], &header_cells));
-    let body_rows: String = spec
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let texts: Vec<String> = row
-                .iter()
-                .map(|cell| render_text(ctx.sources, cell))
-                .collect();
-            let mut cells: String = texts
-                .iter()
-                .enumerate()
-                .map(|(j, text)| {
-                    let content = static_cell(&grid.columns, &texts, j, text);
-                    // Phase 2592 — the reference on the cell, a label as its first child.
-                    match spec
-                        .citations
-                        .iter()
-                        .find(|c| c.row == i as i64 && c.column == j as i64)
-                    {
-                        None => el("td", &[("class", s("fuaran-table-cell"))], &content),
-                        Some(c) => {
-                            let label = c
-                                .label
-                                .as_ref()
-                                .map(|l| render_text(ctx.sources, l))
-                                .filter(|l| !l.is_empty())
-                                .map(|l| {
-                                    text_el(
-                                        "span",
-                                        &[("class", s("fuaran-cited-label"))],
-                                        &format!("{l} "),
-                                    )
-                                })
-                                .unwrap_or_default();
-                            el(
-                                "td",
-                                &[
-                                    ("class", s("fuaran-table-cell")),
-                                    ("data-fact", s(c.reference.clone())),
-                                ],
-                                &format!("{label}{content}"),
-                            )
-                        }
-                    }
-                })
-                .collect();
-            // Phase 2549 (D105) — optional trailing action button cell.
-            if let Some(ra) = spec.row_action.as_ref().and_then(|actions| actions.get(i)) {
-                let mut btn_attrs = vec![
-                    ("class", s("fuaran-grid-cell-button")),
-                    ("type", s("button")),
-                ];
-                if let Action::CommitLocal { node_id } = &ra.action {
-                    btn_attrs.push(("data-fuaran-commit", s(node_id.clone())));
-                }
-                let btn = text_el("button", &btn_attrs, &render_text(ctx.sources, &ra.label));
-                cells.push_str(&el("td", &[("class", s("fuaran-table-cell"))], &btn));
-            }
-            el("tr", &[("class", s("fuaran-table-row"))], &cells)
-        })
-        .collect();
-    let body = el("tbody", &[], &body_rows);
-    // Phase 801 — the declared sort intent as data attributes, so a
-    // progressive-enhancement script honours it without re-parsing the wire. Emitted
-    // ONLY when declared (an undeclared table's bytes are unchanged), and in the same
-    // order as the F# / TS / Python / Go renderers so the markup stays parity-locked.
-    // Phase 1473 — the two grid print declarations reach the STATIC leg too:
-    // `staticRows` is a mode of `GridSpec`, not a separate kind, so a document
-    // declaring `repeatHeader` on a static table means exactly what it means on
-    // a bound one — and this is the leg where the rows and the header row group
-    // are real elements the print rules can hook.
+fn render_static_table_into(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec, out: &mut String) {
     let mut attrs = vec![(
         "class",
         s(format!(
@@ -4999,26 +4839,88 @@ fn render_static_table(ctx: &Ctx<'_>, spec: &StaticRows, grid: &GridSpec) -> Str
         attrs.push(("data-fuaran-sort-column", s(ds.column.to_string())));
         attrs.push(("data-fuaran-sort-direction", s(ds.direction.as_str())));
     }
-    el("table", &attrs, &format!("{head}{body}"))
+    push_open_tag(out, "table", &attrs);
+    out.push_str("<thead><tr>");
+    for h in &spec.headers {
+        out.push_str("<th class=\"fuaran-table-header\">");
+        push_escaped_text(out, &render_text(ctx.sources, h));
+        out.push_str("</th>");
+    }
+    if spec.row_action.is_some() {
+        out.push_str("<th class=\"fuaran-table-header\"></th>");
+    }
+    out.push_str("</tr></thead><tbody>");
+    for (i, row) in spec.rows.iter().enumerate() {
+        out.push_str("<tr class=\"fuaran-table-row\">");
+        let texts: Vec<String> = row
+            .iter()
+            .map(|cell| render_text(ctx.sources, cell))
+            .collect();
+        for (j, text) in texts.iter().enumerate() {
+            match spec
+                .citations
+                .iter()
+                .find(|c| c.row == i as i64 && c.column == j as i64)
+            {
+                None => {
+                    out.push_str("<td class=\"fuaran-table-cell\">");
+                    push_static_cell(&grid.columns, &texts, j, text, out);
+                    out.push_str("</td>");
+                }
+                Some(c) => {
+                    out.push_str("<td class=\"fuaran-table-cell\" data-fact=\"");
+                    push_escaped_attr(out, &c.reference);
+                    out.push_str("\">");
+                    if let Some(l) = c
+                        .label
+                        .as_ref()
+                        .map(|l| render_text(ctx.sources, l))
+                        .filter(|l| !l.is_empty())
+                    {
+                        out.push_str("<span class=\"fuaran-cited-label\">");
+                        push_escaped_text(out, &l);
+                        out.push(' ');
+                        out.push_str("</span>");
+                    }
+                    push_static_cell(&grid.columns, &texts, j, text, out);
+                    out.push_str("</td>");
+                }
+            }
+        }
+        if let Some(ra) = spec.row_action.as_ref().and_then(|actions| actions.get(i)) {
+            out.push_str("<td class=\"fuaran-table-cell\">");
+            let mut btn_attrs = vec![
+                ("class", s("fuaran-grid-cell-button")),
+                ("type", s("button")),
+            ];
+            if let Action::CommitLocal { node_id } = &ra.action {
+                btn_attrs.push(("data-fuaran-commit", s(node_id.clone())));
+            }
+            push_text_el(
+                out,
+                "button",
+                &btn_attrs,
+                &render_text(ctx.sources, &ra.label),
+            );
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table>");
 }
 
-// Chart-lowering posture (Phase 551): fuaran-rs is LOWER-IN-HOST. A raw Chart is
-// lowered deterministically to a canonical Drawing (`super::chart_lowering::lower_chart`,
-// a byte-identical port of the F# reference, pinned by tests/chart_lowering.rs) and
-// rendered as first-party inline SVG through the shared Drawing renderer. Because
-// the WASM browser client renders through THIS renderer, lowering here brings the
-// client to parity with the Chart-as-data demo — the reason this dual-role host
-// lowers where the headless fuaran-go host takes the require-pre-lowered posture.
-// Lowered arms: Bar (grouped + stacked), Line, Area (overlaid + stacked),
-// Scatter, Pie; an un-lowered kind (Heatmap) yields an empty (but titled)
-// drawing region, never a silent blank. When the source binding has not yet
-// resolved to rows, the on-loading placeholder (or an empty drawing) shows — the
-// same not-resolved discipline every data-bound kind follows.
-fn render_chart(ctx: &Ctx<'_>, node_id: &str, state: &StateBehaviour, spec: &ChartSpec) -> String {
+fn render_chart_into(
+    ctx: &Ctx<'_>,
+    node_id: &str,
+    state: &StateBehaviour,
+    spec: &ChartSpec,
+    out: &mut String,
+) {
     let rows: std::borrow::Cow<'_, [JVal]> = match resolve_rows(ctx.sources, &spec.source) {
         ResolvedRows::NotResolved => {
             if let Some(loading) = &state.on_loading {
-                return render_node(ctx, loading);
+                render_node_into(ctx, loading, out);
+                return;
             }
             std::borrow::Cow::Borrowed(&[])
         }
@@ -5028,34 +4930,25 @@ fn render_chart(ctx: &Ctx<'_>, node_id: &str, state: &StateBehaviour, spec: &Cha
     if rows.is_empty()
         && let Some(empty) = &state.on_empty
     {
-        return render_node(ctx, empty);
+        render_node_into(ctx, empty, out);
+        return;
     }
-    // Phase 2872 — the series it plots (authored, or read off the rows when it
-    // names none), the rows projected onto them, and every declaration of the spec
-    // travel into the lowering through one call; the style stays the host's default.
-    // Phase 3059 — the rows are read once (`read_chart`) for the drawing and the
-    // table both.
     let reading = super::chart_lowering::read_chart(spec, rows);
     let drawing = super::chart_lowering::lower_read(
         spec,
         &reading,
         &super::chart_lowering::ChartLowerStyle::default(),
     );
-    // Phase 2804 — the data table, when the policy offers it and the lowering has
-    // values to give (`table_model`): the drawing and its disclosure in one host
-    // element, the drawing naming the disclosure, the markup the reference server
-    // renderer emits for them. `Off` never computes it.
     let table = match ctx.chart_table {
         ChartTablePolicy::Off => None,
         ChartTablePolicy::Offer => super::chart_lowering::table_of_read(spec, rows, &reading),
     };
-    let inner = match table {
-        None => render_drawing(ctx, &drawing),
-        Some(table) => chart_table_host(ctx, node_id, &drawing_svg(ctx, &drawing), &table),
-    };
-    // Render the lowered Drawing through the shared Drawing renderer (inline SVG),
-    // wrapped in the chart class so host CSS + the demo target it consistently.
-    el("div", &[("class", s("fuaran-chart"))], &inner)
+    out.push_str("<div class=\"fuaran-chart\">");
+    match table {
+        None => render_drawing_into(ctx, &drawing, out),
+        Some(table) => chart_table_host_into(ctx, node_id, &drawing, &table, out),
+    }
+    out.push_str("</div>");
 }
 
 // ─── A lowered chart's data table (Phase 2804) ───────────────────────────────
@@ -5087,66 +4980,66 @@ pub fn chart_table_id(node_id: &str) -> String {
     format!("{node_id}-data-table")
 }
 
-/// Text as the reference server renderer escapes it, quotes included.
+/// Text as the reference server renderer escapes it, quotes included (`&apos;`).
+fn push_chart_table_text(out: &mut String, value: &str) {
+    push_escaped_five(out, value, "&apos;");
+}
+
 fn chart_table_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(value.len() + 8);
+    push_chart_table_text(&mut out, value);
+    out
 }
 
 /// A lowered chart with its table: the drawing in its own element, its root
 /// naming the disclosure, then the disclosure, the two in one
 /// `fuaran-chart-table-host` element.
-fn chart_table_host(
+fn chart_table_host_into(
     ctx: &Ctx<'_>,
     node_id: &str,
-    svg: &str,
+    drawing: &crate::wire::DrawingSpec,
     table: &super::chart_lowering::ChartTable,
-) -> String {
+    out: &mut String,
+) {
     let id = chart_table_text(&chart_table_id(node_id));
-    let svg = svg.strip_prefix(DRAWING_ROOT_OPEN).map_or_else(
-        || svg.to_string(),
-        |rest| format!("{DRAWING_ROOT_OPEN} aria-details=\"{id}\"{rest}"),
-    );
-    let header: String = table
-        .columns
-        .iter()
-        .map(|c| format!("<th scope=\"col\">{}</th>", chart_table_text(c)))
-        .collect();
-    let body: String = table
-        .rows
-        .iter()
-        .map(|cells| {
-            let cells: String = cells
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    if i == 0 {
-                        format!("<th scope=\"row\">{}</th>", chart_table_text(c))
-                    } else {
-                        format!("<td>{}</td>", chart_table_text(c))
-                    }
-                })
-                .collect();
-            format!("<tr>{cells}</tr>")
-        })
-        .collect();
+    out.push_str("<div class=\"fuaran-chart-table-host\"><div>");
+    drawing_svg_into(ctx, drawing, Some(&id), out);
+    out.push_str("</div><details class=\"fuaran-chart-table\" id=\"");
+    out.push_str(&id);
+    out.push_str("\"><summary class=\"fuaran-chart-table-toggle\">View as table</summary><table class=\"fuaran-chart-table-grid\"><caption>");
+    push_chart_table_text(out, &render_text(ctx.sources, &table.caption));
+    out.push_str("</caption><thead><tr>");
+    for c in &table.columns {
+        out.push_str("<th scope=\"col\">");
+        push_chart_table_text(out, c);
+        out.push_str("</th>");
+    }
+    out.push_str("</tr></thead><tbody>");
+    for cells in &table.rows {
+        out.push_str("<tr>");
+        for (i, c) in cells.iter().enumerate() {
+            if i == 0 {
+                out.push_str("<th scope=\"row\">");
+                push_chart_table_text(out, c);
+                out.push_str("</th>");
+            } else {
+                out.push_str("<td>");
+                push_chart_table_text(out, c);
+                out.push_str("</td>");
+            }
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table>");
     let shown = table.rows.len();
-    let limit = if shown < table.row_count {
-        format!(
+    if shown < table.row_count {
+        let _ = write!(
+            out,
             "<p class=\"fuaran-chart-table-limit\">Rows 1–{shown} of {}</p>",
             table.row_count
-        )
-    } else {
-        String::new()
-    };
-    let caption = chart_table_text(&render_text(ctx.sources, &table.caption));
-    format!(
-        "<div class=\"fuaran-chart-table-host\"><div>{svg}</div><details class=\"fuaran-chart-table\" id=\"{id}\"><summary class=\"fuaran-chart-table-toggle\">View as table</summary><table class=\"fuaran-chart-table-grid\"><caption>{caption}</caption><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table>{limit}</details></div>"
-    )
+        );
+    }
+    out.push_str("</details></div>");
 }
 
 fn render_map(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &MapSpec) -> String {
@@ -5181,7 +5074,7 @@ fn render_map(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &MapSpec) -> String {
         }
         super::bindings::Resolution::NotResolved => {
             if let Some(loading) = &state.on_loading {
-                return render_node(ctx, loading);
+                return render_node_to_string(ctx, loading);
             }
             vec![]
         }
@@ -5225,9 +5118,10 @@ fn render_map(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &MapSpec) -> String {
 
 // ─── Fragment reference expansion ────────────────────────────────────────────
 
-fn render_fragment_ref(ctx: &Ctx<'_>, parent_node_id: &str, name: &str) -> String {
+fn render_fragment_ref_into(ctx: &Ctx<'_>, parent_node_id: &str, name: &str, out: &mut String) {
     if ctx.expanding.borrow().contains(name) {
-        return text_el(
+        push_text_el(
+            out,
             "div",
             &[
                 ("class", s("fuaran-fragment-cycle-placeholder")),
@@ -5235,9 +5129,11 @@ fn render_fragment_ref(ctx: &Ctx<'_>, parent_node_id: &str, name: &str) -> Strin
             ],
             &format!("[fuaran:fragment cycle '{name}']"),
         );
+        return;
     }
     if ctx.expanded_nodes.get() >= crate::limits::MAX_NODES {
-        return text_el(
+        push_text_el(
+            out,
             "div",
             &[
                 ("class", s("fuaran-depth-exceeded")),
@@ -5249,9 +5145,11 @@ fn render_fragment_ref(ctx: &Ctx<'_>, parent_node_id: &str, name: &str) -> Strin
                 crate::limits::MAX_NODES
             ),
         );
+        return;
     }
     let Some(body) = ctx.fragments.get(name) else {
-        return text_el(
+        push_text_el(
+            out,
             "div",
             &[
                 ("class", s("fuaran-fragment-unresolved-placeholder")),
@@ -5259,13 +5157,13 @@ fn render_fragment_ref(ctx: &Ctx<'_>, parent_node_id: &str, name: &str) -> Strin
             ],
             &format!("[fuaran:fragment unresolved '{name}']"),
         );
+        return;
     };
     let prefix = format!("{parent_node_id}.");
     let namespaced = namespace_node(&prefix, body);
     ctx.expanding.borrow_mut().insert(name.to_string());
-    let rendered = render_node(ctx, &namespaced);
+    render_node_into(ctx, &namespaced, out);
     ctx.expanding.borrow_mut().remove(name);
-    rendered
 }
 
 // ─── Public entry points ─────────────────────────────────────────────────────
@@ -5279,20 +5177,48 @@ pub fn render_to_html(tree: &Node, sources: &BindingSources) -> String {
 }
 
 /// [`render_to_html`] under a host-declared destination policy.
-///
-/// The `_with_egress` pair is this crate's established shape for the seam
-/// ([`super::markdown::to_html_with_egress`] took it first), with **one
-/// deliberate difference in the default**: markdown's pure `to_html` IS the
-/// permissive case, because it is a documented pure function over a
-/// hand-authored string whose flipped default would rewrite fixtures in every
-/// host at once. A *renderer* entry point walks a DECODED tree, where the
-/// author is not the trust boundary, so its convenience default denies.
 pub fn render_to_html_with_egress(
     policy: &EgressPolicy,
     tree: &Node,
     sources: &BindingSources,
 ) -> String {
     render_to_html_with_chart_table(policy, ChartTablePolicy::default(), tree, sources)
+}
+
+/// Crate-internal fast path for [`crate::client::ClientSession::render`], where
+/// `seeded_sources` already includes the session's cached `Binding.State`
+/// seeds.
+pub(crate) fn render_to_html_preseeded(
+    policy: &EgressPolicy,
+    tree: &Node,
+    seeded_sources: &BindingSources,
+) -> String {
+    render_preseeded_with_chart_table(policy, ChartTablePolicy::default(), tree, seeded_sources)
+}
+
+fn render_preseeded_with_chart_table(
+    policy: &EgressPolicy,
+    chart_table: ChartTablePolicy,
+    tree: &Node,
+    seeded_sources: &BindingSources,
+) -> String {
+    let no_islands = HashSet::new();
+    let mut fragments = HashMap::new();
+    collect_fragments(&mut fragments, tree);
+    let ctx = Ctx {
+        sources: seeded_sources,
+        policy,
+        fragments,
+        islands: &no_islands,
+        expanding: std::cell::RefCell::new(HashSet::new()),
+        depth: std::cell::Cell::new(0),
+        expanded_nodes: std::cell::Cell::new(0),
+        skeleton_rows: std::cell::Cell::new(0),
+        chart_table,
+    };
+    let mut out = String::with_capacity(4096);
+    render_node_into(&ctx, tree, &mut out);
+    out
 }
 
 /// [`render_to_html_with_egress`] with the chart data-table policy stated (Phase
@@ -5303,36 +5229,37 @@ pub fn render_to_html_with_chart_table(
     tree: &Node,
     sources: &BindingSources,
 ) -> String {
-    let no_islands = HashSet::new();
-    let mut fragments = HashMap::new();
-    collect_fragments(&mut fragments, tree);
     // §24.4 — the whole tree's `Binding.State` declarations seed their slots
     // BEFORE any binding resolves, so a reader that carries no data of its own
     // reads what a sibling declared. Laid UNDER the caller's own sources: a
     // seed is never an override. See `super::seeds`.
     let seeded = super::seeds::with_state_seeds(tree, sources);
-    let ctx = Ctx {
-        sources: &seeded,
-        policy,
-        fragments,
-        islands: &no_islands,
-        expanding: std::cell::RefCell::new(HashSet::new()),
-        depth: std::cell::Cell::new(0),
-        expanded_nodes: std::cell::Cell::new(0),
-        skeleton_rows: std::cell::Cell::new(0),
-        chart_table,
-    };
-    render_node(&ctx, tree)
+    render_preseeded_with_chart_table(policy, chart_table, tree, &seeded)
 }
 
-/// Escape canonical wire JSON for safe embedding inside a `<script>` element:
-/// `<` / `>` / `&` become their `\uXXXX` escapes so a `</script>` substring in
-/// string data cannot break out; JSON parsers decode them back, so the tree
-/// round-trips unchanged.
-fn escape_for_script(json: &str) -> String {
-    json.replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
+/// Single-pass append of canonical wire JSON escaped for safe embedding inside
+/// a `<script>` element (`<` -> `\u003c`, `>` -> `\u003e`, `&` -> `\u0026`).
+fn push_escaped_for_script(out: &mut String, json: &str) {
+    let bytes = json.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'<' => "\\u003c",
+            b'>' => "\\u003e",
+            b'&' => "\\u0026",
+            _ => continue,
+        };
+        if last < i {
+            out.push_str(&json[last..i]);
+        }
+        out.push_str(esc);
+        last = i + 1;
+    }
+    if last == 0 {
+        out.push_str(json);
+    } else if last < bytes.len() {
+        out.push_str(&json[last..]);
+    }
 }
 
 /// The id of the embedded whole-tree hydrate `<script>` for a render root.
@@ -5354,28 +5281,26 @@ pub fn render_hydratable(tree: &Node, sources: &BindingSources) -> String {
 }
 
 /// [`render_hydratable`] under a host-declared destination policy.
-///
-/// The embedded hydrate payload is the tree's own canonical wire JSON and is
-/// deliberately NOT filtered by the policy: it is the tree as decoded, and the
-/// client that adopts it applies its own ambient policy when it renders. A
-/// payload rewritten to match one server render would misreport what arrived.
 pub fn render_hydratable_with_egress(
     policy: &EgressPolicy,
     tree: &Node,
     sources: &BindingSources,
 ) -> String {
-    let html = render_to_html_with_egress(policy, tree, sources);
-    let json = escape_for_script(&encode_node(tree));
-    let script = el(
+    let mut out = render_to_html_with_egress(policy, tree, sources);
+    let raw_json = encode_node(tree);
+    out.reserve(raw_json.len() + 128);
+    push_open_tag(
+        &mut out,
         "script",
         &[
             ("type", s("application/json")),
             ("id", s(hydrate_script_id(&tree.id))),
             ("data-fuaran-hydrate-root", s(tree.id.clone())),
         ],
-        &json,
     );
-    format!("{html}{script}")
+    push_escaped_for_script(&mut out, &raw_json);
+    push_close_tag(&mut out, "script");
+    out
 }
 
 /// DFS-collect the designated island nodes in document order, over the
@@ -5409,9 +5334,7 @@ pub fn render_with_islands_with_egress(
     let islands: HashSet<String> = island_ids.iter().map(|id| id.to_string()).collect();
     let mut fragments = HashMap::new();
     collect_fragments(&mut fragments, tree);
-    // §24.4 — the same seeding pass the static surface runs. The two surfaces
-    // must not differ, or one document would render two values depending only
-    // on whether a region was marked an island.
+    // §24.4 — the same seeding pass the static surface runs.
     let seeded = super::seeds::with_state_seeds(tree, sources);
     let ctx = Ctx {
         sources: &seeded,
@@ -5424,26 +5347,27 @@ pub fn render_with_islands_with_egress(
         skeleton_rows: std::cell::Cell::new(0),
         chart_table: ChartTablePolicy::default(),
     };
-    let static_html = render_node(&ctx, tree);
+    let mut out = String::with_capacity(4096);
+    render_node_into(&ctx, tree, &mut out);
 
     let mut island_nodes: Vec<&Node> = Vec::new();
     collect_islands(tree, &islands, &mut island_nodes);
-    let scripts: String = island_nodes
-        .iter()
-        .map(|island| {
-            let json = escape_for_script(&encode_node(island));
-            el(
-                "script",
-                &[
-                    ("type", s("application/json")),
-                    ("id", s(island_script_id(&island.id))),
-                    ("data-fuaran-island-payload", s(island.id.clone())),
-                ],
-                &json,
-            )
-        })
-        .collect();
-    format!("{static_html}{scripts}")
+    for island in island_nodes {
+        let raw_json = encode_node(island);
+        out.reserve(raw_json.len() + 128);
+        push_open_tag(
+            &mut out,
+            "script",
+            &[
+                ("type", s("application/json")),
+                ("id", s(island_script_id(&island.id))),
+                ("data-fuaran-island-payload", s(island.id.clone())),
+            ],
+        );
+        push_escaped_for_script(&mut out, &raw_json);
+        push_close_tag(&mut out, "script");
+    }
+    out
 }
 
 /// Phase 1912 — the grid row window. The corpus half runs the `grid-window/`

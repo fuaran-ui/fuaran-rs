@@ -30,7 +30,8 @@
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::canonical::{JVal, parse, render_canonical};
 use crate::ops::{ApplyError, apply};
@@ -39,7 +40,8 @@ use crate::render::bindings::{
     PreparedSourcesCache, ResolvedRows, resolve_rows, with_prepared_sources_cache,
 };
 use crate::render::egress::{EgressPolicy, deny_non_local_egress};
-use crate::render::server::render_to_html_with_egress;
+use crate::render::seeds::{apply_cached_state_seeds, collect_state_seeds};
+use crate::render::server::render_to_html_preseeded;
 use crate::wire::{DecodeError, Node, NodeKind, decode_node, decode_op};
 
 /// A live client session over one wire tree. Holds the current tree + binding
@@ -48,6 +50,11 @@ use crate::wire::{DecodeError, Node, NodeKind, decode_node, decode_op};
 pub struct ClientSession {
     tree: Node,
     sources: BindingSources,
+    /// Phase 3064 — cached `Binding.State` seed declarations collected directly
+    /// off `&self.tree`, invalidated whenever `self.tree` changes (`apply_decoded`
+    /// / `adopt_tree`) so repeated `render` / `project_resolved` / `resolved_rows`
+    /// calls skip re-walking the tree.
+    state_seeds: OnceLock<HashMap<String, JVal>>,
     /// Phase 3060 — per-entry cache of transposed and decoded live tabular
     /// sources (`State` / `Query` / `Filter`), invalidated whenever the
     /// corresponding slot (or a seeded tree declaration) changes.
@@ -74,6 +81,7 @@ impl ClientSession {
         Ok(ClientSession {
             tree,
             sources: BindingSources::default(),
+            state_seeds: OnceLock::new(),
             prepared_sources: Arc::new(PreparedSourcesCache::default()),
             egress: deny_non_local_egress(),
         })
@@ -133,7 +141,10 @@ impl ClientSession {
     /// `render` needs no wrapper: the shared server renderer runs the same pass
     /// itself, so client and server stay byte-identical for one tree.
     fn seeded_sources(&self) -> std::borrow::Cow<'_, BindingSources> {
-        crate::render::with_state_seeds(&self.tree, &self.sources)
+        let seeds = self
+            .state_seeds
+            .get_or_init(|| collect_state_seeds(&self.tree));
+        apply_cached_state_seeds(seeds, &self.sources)
     }
 
     /// Render the current tree to a body-fragment HTML string against the live
@@ -142,7 +153,8 @@ impl ClientSession {
     /// hydration-parity contract).
     pub fn render(&self) -> String {
         with_prepared_sources_cache(&self.prepared_sources, || {
-            render_to_html_with_egress(&self.egress, &self.tree, &self.sources)
+            let seeded = self.seeded_sources();
+            render_to_html_preseeded(&self.egress, &self.tree, &seeded)
         })
     }
 
@@ -215,6 +227,7 @@ impl ClientSession {
     pub(crate) fn apply_decoded(&mut self, op: &crate::wire::TreeOp) -> Result<(), ApplyError> {
         let outcome = apply(&self.tree, op)?;
         self.tree = outcome.new_tree;
+        self.state_seeds = OnceLock::new();
         self.prepared_sources.retain_host_state(&self.sources.state);
         Ok(())
     }
@@ -235,6 +248,7 @@ impl ClientSession {
     /// would let a host substitute a tree that never came from an op.
     pub(crate) fn adopt_tree(&mut self, tree: Node) {
         self.tree = tree;
+        self.state_seeds = OnceLock::new();
         self.prepared_sources.retain_host_state(&self.sources.state);
     }
 

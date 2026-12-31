@@ -5635,8 +5635,8 @@ fn decode_document<T>(
 }
 
 /// A canonical `Node` document, parsed, with what its decode read of the bindings
-/// in it. The seeding pass walks these bytes. `None` when the document does not
-/// decode.
+/// in it. Retained for differential verification of the typed `&Node` seed walk.
+#[cfg(test)]
 pub(crate) fn read_bindings(json: &str) -> Option<(JVal, ReadBindings)> {
     let ast = parse(json).ok()?;
     // Held across the decode AND the read of the log, which the decode fills.
@@ -5650,6 +5650,7 @@ pub(crate) fn read_bindings(json: &str) -> Option<(JVal, ReadBindings)> {
 }
 
 /// What the decode of [`read_bindings`] read, over the document it returned.
+#[cfg(test)]
 pub(crate) struct ReadBindings {
     /// The objects read as a `Binding.State`.
     states: std::collections::HashSet<usize>,
@@ -5657,6 +5658,7 @@ pub(crate) struct ReadBindings {
     unreadable: std::collections::HashSet<usize>,
 }
 
+#[cfg(test)]
 impl ReadBindings {
     /// Whether the object `fields` was read as a `Binding.State`. One spelled the
     /// same inside a literal value, or under a member the wire does not declare,
@@ -5720,8 +5722,10 @@ mod kept_log {
         /// `(object, member index)` read, and the step its place takes.
         read: HashMap<(usize, usize), Step>,
         /// Binding objects whose scalar default the slot could not read.
+        #[cfg(test)]
         unreadable: HashSet<usize>,
         /// Objects read as a `Binding.State`.
+        #[cfg(test)]
         states: HashSet<usize>,
     }
 
@@ -5745,8 +5749,11 @@ mod kept_log {
             self.entered.clear();
             self.owners.clear();
             self.read.clear();
-            self.unreadable.clear();
-            self.states.clear();
+            #[cfg(test)]
+            {
+                self.unreadable.clear();
+                self.states.clear();
+            }
         }
     }
 
@@ -5825,6 +5832,7 @@ mod kept_log {
 
     /// Mark the binding object `fields` as one whose scalar `defaultValue` its slot
     /// could not read (§5 rule 2, Phase 2945).
+    #[cfg(test)]
     pub(super) fn unreadable(fields: &Fields) {
         LOG.with(|l| {
             let mut l = l.borrow_mut();
@@ -5834,7 +5842,12 @@ mod kept_log {
         });
     }
 
+    #[cfg(not(test))]
+    #[inline]
+    pub(super) fn unreadable(_fields: &Fields) {}
+
     /// Mark the object `fields` as read as a `Binding.State` (Phase 3290).
+    #[cfg(test)]
     pub(super) fn state_binding(fields: &Fields) {
         LOG.with(|l| {
             let mut l = l.borrow_mut();
@@ -5844,7 +5857,12 @@ mod kept_log {
         });
     }
 
+    #[cfg(not(test))]
+    #[inline]
+    pub(super) fn state_binding(_fields: &Fields) {}
+
     /// The binding objects marked so far in this scope.
+    #[cfg(test)]
     pub(super) fn read_bindings() -> super::ReadBindings {
         LOG.with(|l| {
             let l = l.borrow();
