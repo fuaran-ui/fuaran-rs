@@ -30,10 +30,14 @@
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+use std::sync::Arc;
+
 use crate::canonical::{JVal, parse, render_canonical};
 use crate::ops::{ApplyError, apply};
 use crate::render::BindingSources;
-use crate::render::bindings::{ResolvedRows, resolve_rows};
+use crate::render::bindings::{
+    PreparedSourcesCache, ResolvedRows, resolve_rows, with_prepared_sources_cache,
+};
 use crate::render::egress::{EgressPolicy, deny_non_local_egress};
 use crate::render::server::render_to_html_with_egress;
 use crate::wire::{DecodeError, Node, NodeKind, decode_node, decode_op};
@@ -44,6 +48,10 @@ use crate::wire::{DecodeError, Node, NodeKind, decode_node, decode_op};
 pub struct ClientSession {
     tree: Node,
     sources: BindingSources,
+    /// Phase 3060 — per-entry cache of transposed and decoded live tabular
+    /// sources (`State` / `Query` / `Filter`), invalidated whenever the
+    /// corresponding slot (or a seeded tree declaration) changes.
+    prepared_sources: Arc<PreparedSourcesCache>,
     /// The AMBIENT destination policy every render performed by this session is
     /// checked against (`WIRE_FORMAT.md` §14.1).
     ///
@@ -66,6 +74,7 @@ impl ClientSession {
         Ok(ClientSession {
             tree,
             sources: BindingSources::default(),
+            prepared_sources: Arc::new(PreparedSourcesCache::default()),
             egress: deny_non_local_egress(),
         })
     }
@@ -102,10 +111,12 @@ impl ClientSession {
     /// projection resolves only what a decode-only consumer cannot. See
     /// [`render::project`](crate::render::project).
     pub fn project_resolved(&self) -> String {
-        crate::wire::encode_node(&crate::render::project_resolved(
-            &self.seeded_sources(),
-            &self.tree,
-        ))
+        with_prepared_sources_cache(&self.prepared_sources, || {
+            crate::wire::encode_node(&crate::render::project_resolved(
+                &self.seeded_sources(),
+                &self.tree,
+            ))
+        })
     }
 
     /// The live sources with the CURRENT tree's `Binding.State` declarations
@@ -130,7 +141,9 @@ impl ClientSession {
     /// produce byte-identical markup for the same tree + sources — the
     /// hydration-parity contract).
     pub fn render(&self) -> String {
-        render_to_html_with_egress(&self.egress, &self.tree, &self.sources)
+        with_prepared_sources_cache(&self.prepared_sources, || {
+            render_to_html_with_egress(&self.egress, &self.tree, &self.sources)
+        })
     }
 
     /// The **resolved rows** of one row-bearing node (`DataGrid` / `Chart` /
@@ -177,10 +190,12 @@ impl ClientSession {
             NodeKind::Sparkline(spec) => &spec.source,
             _ => return RowsOutcome::NoRowSource,
         };
-        match resolve_rows(&self.seeded_sources(), source) {
-            ResolvedRows::Rows(rows) => RowsOutcome::Rows(rows.into_owned()),
-            ResolvedRows::NotResolved => RowsOutcome::NotResolved,
-        }
+        with_prepared_sources_cache(&self.prepared_sources, || {
+            match resolve_rows(&self.seeded_sources(), source) {
+                ResolvedRows::Rows(rows) => RowsOutcome::Rows(rows.into_owned()),
+                ResolvedRows::NotResolved => RowsOutcome::NotResolved,
+            }
+        })
     }
 
     /// Apply a canonical wire `TreeOp` JSON against the held tree. On success
@@ -200,6 +215,7 @@ impl ClientSession {
     pub(crate) fn apply_decoded(&mut self, op: &crate::wire::TreeOp) -> Result<(), ApplyError> {
         let outcome = apply(&self.tree, op)?;
         self.tree = outcome.new_tree;
+        self.prepared_sources.retain_host_state(&self.sources.state);
         Ok(())
     }
 
@@ -219,6 +235,7 @@ impl ClientSession {
     /// would let a host substitute a tree that never came from an op.
     pub(crate) fn adopt_tree(&mut self, tree: Node) {
         self.tree = tree;
+        self.prepared_sources.retain_host_state(&self.sources.state);
     }
 
     /// Write a reactive `$state.<key>` slot from a JSON value (the write-back
@@ -227,6 +244,7 @@ impl ClientSession {
     pub fn set_state(&mut self, key: &str, value_json: &str) -> Result<(), ClientError> {
         let value = parse_value(value_json)?;
         self.sources.state.insert(key.to_string(), value);
+        self.prepared_sources.invalidate_state(key);
         Ok(())
     }
 
@@ -234,6 +252,7 @@ impl ClientSession {
     pub fn set_filter(&mut self, name: &str, value_json: &str) -> Result<(), ClientError> {
         let value = parse_value(value_json)?;
         self.sources.filters.insert(name.to_string(), value);
+        self.prepared_sources.invalidate_filter(name);
         Ok(())
     }
 
@@ -242,6 +261,7 @@ impl ClientSession {
     pub fn set_query(&mut self, name: &str, value_json: &str) -> Result<(), ClientError> {
         let value = parse_value(value_json)?;
         self.sources.query_results.insert(name.to_string(), value);
+        self.prepared_sources.invalidate_query(name);
         Ok(())
     }
 }
@@ -326,4 +346,80 @@ fn parse_value(value_json: &str) -> Result<JVal, ClientError> {
             expected_shape: None,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn multi_widget_board(widget_count: usize) -> String {
+        let fns = ["sum", "mean", "max", "min"];
+        let cols = ["units", "revenue", "score"];
+        let widgets: Vec<String> = (0..widget_count)
+            .map(|idx| {
+                let fn_name = fns[idx % fns.len()];
+                let col = cols[idx % cols.len()];
+                format!(
+                    r#"{{"id":"m-{idx}","kind":{{"$type":"Metric","label":"M {idx}","value":{{"$type":"Transform","params":[{{"from":{{"$type":"Filter","name":"region"}},"name":"reg"}}],"pipeline":[{{"$type":"filter","pred":{{"$type":"binary","left":{{"$type":"col","name":"region"}},"op":"eq","right":{{"$type":"param","name":"reg"}}}}}},{{"$type":"groupBy","aggs":[{{"fn":"{fn_name}","name":"val","of":"{col}"}}],"keys":[]}}],"source":{{"$type":"State","key":"orders"}}}}}}}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"id":"board","kind":{{"$type":"Box","children":[{}],"layout":{{"$type":"Auto"}}}}}}"#,
+            widgets.join(",")
+        )
+    }
+
+    #[test]
+    fn client_session_prepares_shared_state_table_once_and_invalidates_on_write() {
+        let doc = multi_widget_board(12);
+        let mut s = ClientSession::new(&doc).expect("board decodes");
+        s.set_state(
+            "orders",
+            r#"[{"region":"North","units":10,"revenue":100.0,"score":5},{"region":"North","units":20,"revenue":200.0,"score":9},{"region":"South","units":40,"revenue":500.0,"score":7}]"#,
+        )
+        .expect("set_state");
+        s.set_filter("region", "\"North\"").expect("set_filter");
+
+        let html1 = s.render();
+        assert!(html1.contains(">30<"));
+        // 12 Transform sites reading `$state.orders`: 1 preparation + 11 cache hits.
+        assert_eq!(s.prepared_sources.stats(), (11, 1));
+
+        // Changing an unrelated filter re-renders all 12 widgets with 0 new preparations.
+        s.set_filter("region", "\"South\"").expect("set_filter");
+        let html2 = s.render();
+        assert!(html2.contains(">40<"));
+        assert_eq!(s.prepared_sources.stats(), (23, 1));
+
+        // `project_resolved` shares the exact same session cache.
+        let projected = s.project_resolved();
+        assert!(projected.contains("40"));
+        assert_eq!(s.prepared_sources.stats(), (35, 1));
+
+        // Overwriting `$state.orders` invalidates that key and prepares the new rows once.
+        s.set_state(
+            "orders",
+            r#"[{"region":"South","units":99,"revenue":990.0,"score":11}]"#,
+        )
+        .expect("set_state update");
+        let html3 = s.render();
+        assert!(html3.contains(">99<"));
+        assert_eq!(s.prepared_sources.stats(), (46, 2));
+
+        // An invalid tabular value caches its refusal across the 12 sites, then recovers on next valid write.
+        s.set_state("orders", r#"[{"a":1},{"a":"mixed"}]"#)
+            .expect("json parses");
+        let _ = s.render();
+        assert_eq!(s.prepared_sources.stats(), (57, 3));
+
+        s.set_state(
+            "orders",
+            r#"[{"region":"South","units":77,"revenue":770.0,"score":3}]"#,
+        )
+        .expect("valid state");
+        let html4 = s.render();
+        assert!(html4.contains(">77<"));
+        assert_eq!(s.prepared_sources.stats(), (68, 4));
+    }
 }
