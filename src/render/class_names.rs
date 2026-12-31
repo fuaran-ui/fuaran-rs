@@ -231,6 +231,7 @@ pub fn kind_class(kind: &NodeKind) -> String {
         NodeKind::Form(_) => "fuaran-kind-form".to_string(),
         NodeKind::Filters(_) => "fuaran-kind-filters".to_string(),
         NodeKind::Button(_) => "fuaran-kind-button".to_string(),
+        NodeKind::Toggle(_) => "fuaran-kind-toggle".to_string(),
         NodeKind::FileUpload(_) => "fuaran-kind-file-upload".to_string(),
         NodeKind::Select(_) => "fuaran-kind-select".to_string(),
         NodeKind::DataGrid(_) => "fuaran-kind-grid".to_string(),

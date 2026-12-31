@@ -790,6 +790,7 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
         NodeKind::Form(_)
         | NodeKind::Filters(_)
         | NodeKind::Button(_)
+        | NodeKind::Toggle(_)
         | NodeKind::FileUpload(_)
         | NodeKind::Select(_)
         | NodeKind::DataGrid(_)
@@ -1239,6 +1240,14 @@ fn replace_binding(slot: &str, b: &Binding, kind: &NodeKind) -> Option<NodeKind>
             ..s.clone()
         })),
         (NodeKind::Button(s), "Disabled") => Some(NodeKind::Button(crate::wire::ButtonSpec {
+            disabled: Some(b.clone()),
+            ..s.clone()
+        })),
+        (NodeKind::Toggle(s), "Value") => Some(NodeKind::Toggle(crate::wire::ToggleSpec {
+            value: b.clone(),
+            ..s.clone()
+        })),
+        (NodeKind::Toggle(s), "Disabled") => Some(NodeKind::Toggle(crate::wire::ToggleSpec {
             disabled: Some(b.clone()),
             ..s.clone()
         })),

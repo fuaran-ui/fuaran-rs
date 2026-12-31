@@ -128,6 +128,7 @@ pub fn legitimate_events(kind: &NodeKind) -> &'static [&'static str] {
         // reasoning as `Tabs` and `Stepper`, and the kind carries the matching
         // wire surface — `onSelect` and two named State slots the host writes.
         NodeKind::Tree(_) => &["click", "change"],
+        NodeKind::Toggle(_) => &["click", "change"],
 
         NodeKind::Box(_)
         | NodeKind::SplitPanel(_)

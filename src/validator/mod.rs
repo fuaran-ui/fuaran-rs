@@ -303,6 +303,15 @@ impl Walker {
                     self.check_binding(id, disabled);
                 }
             }
+            NodeKind::Toggle(s) => {
+                if s.on_change.is_none() {
+                    self.check_writable(id, "value", &s.value);
+                }
+                self.check_binding(id, &s.value);
+                if let Some(disabled) = &s.disabled {
+                    self.check_binding(id, disabled);
+                }
+            }
             NodeKind::Form(s) => {
                 for field in &s.fields {
                     self.check_form_field(id, &field.kind);

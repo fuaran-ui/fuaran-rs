@@ -217,6 +217,7 @@ macro_rules! held {
             | NodeKind::Form(_)
             | NodeKind::Filters(_)
             | NodeKind::Button(_)
+            | NodeKind::Toggle(_)
             | NodeKind::FileUpload(_)
             | NodeKind::Select(_)
             | NodeKind::DataGrid(_)

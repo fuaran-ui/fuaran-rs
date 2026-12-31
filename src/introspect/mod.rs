@@ -73,6 +73,7 @@ fn primary_text(n: &Node) -> Option<String> {
         NodeKind::Metric(s) => literal_text(&s.label),
         NodeKind::LabelValueRow(s) => literal_text(&s.label),
         NodeKind::Button(s) => literal_text(&s.label),
+        NodeKind::Toggle(s) => literal_text(&s.label),
         _ => None,
     }
 }

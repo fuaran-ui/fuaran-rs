@@ -234,6 +234,13 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             spec.label = resolve_text(sources, &spec.label);
             NodeKind::Badge(spec)
         }
+        NodeKind::Toggle(spec) => {
+            let mut spec = spec.clone();
+            spec.label = resolve_text(sources, &spec.label);
+            spec.value = subst(sources, &spec.value);
+            spec.disabled = subst_opt(sources, &spec.disabled);
+            NodeKind::Toggle(spec)
+        }
         NodeKind::Metric(spec) => {
             let mut spec = spec.clone();
             spec.label = resolve_text(sources, &spec.label);

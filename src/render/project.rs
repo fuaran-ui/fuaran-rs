@@ -289,6 +289,7 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             dismissable: spec.dismissable,
             heading: map_opt_text(sources, &spec.heading),
             icon: spec.icon.clone(),
+            on_dismiss: spec.on_dismiss.clone(),
         }),
         NodeKind::Progress(spec) => NodeKind::Progress(ProgressSpec {
             fraction: spec.fraction.clone(),
@@ -471,6 +472,14 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             on_click: spec.on_click.clone(),
             icon: spec.icon.clone(),
             disabled: spec.disabled.clone(),
+            affordance: spec.affordance.clone(),
+        }),
+        NodeKind::Toggle(spec) => NodeKind::Toggle(crate::wire::ToggleSpec {
+            label: map_text(sources, &spec.label),
+            value: spec.value.clone(),
+            on_change: spec.on_change,
+            disabled: spec.disabled.clone(),
+            appearance: spec.appearance,
             affordance: spec.affordance.clone(),
         }),
         NodeKind::FileUpload(spec) => NodeKind::FileUpload(crate::wire::FileUploadSpec {

@@ -1684,6 +1684,43 @@ fn render_kind(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> String {
             )
         }
         NodeKind::Select(spec) => render_select(ctx, spec),
+        NodeKind::Toggle(spec) => {
+            let current = try_bool(ctx.sources, &spec.value).unwrap_or(false);
+            let is_disabled = spec
+                .disabled
+                .as_ref()
+                .and_then(|b| try_bool(ctx.sources, b))
+                .unwrap_or(false);
+            let is_switch = spec.appearance == crate::wire::ToggleAppearance::Switch;
+            let appearance_class = if is_switch {
+                "fuaran-toggle-switch"
+            } else {
+                "fuaran-toggle-checkbox"
+            };
+            let mut input_attrs: Vec<(&str, AttrVal)> =
+                vec![("class", s("fuaran-toggle-input")), ("type", s("checkbox"))];
+            if is_switch {
+                input_attrs.push(("role", s("switch")));
+                input_attrs.push(("aria-checked", s(if current { "true" } else { "false" })));
+            }
+            if current {
+                input_attrs.push(("checked", AttrVal::Flag(true)));
+            }
+            if is_disabled {
+                input_attrs.push(("disabled", AttrVal::Flag(true)));
+            }
+            let input = void_el("input", &input_attrs);
+            let label = text_el(
+                "span",
+                &[("class", s("fuaran-toggle-label"))],
+                &render_text(ctx.sources, &spec.label),
+            );
+            el(
+                "label",
+                &[("class", s(format!("fuaran-toggle {appearance_class}")))],
+                &format!("{input}{label}"),
+            )
+        }
         // Visualisation
         NodeKind::DataGrid(spec) => match &spec.static_rows {
             Some(rows) => render_static_table(ctx, rows, spec),

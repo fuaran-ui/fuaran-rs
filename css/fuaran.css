@@ -787,6 +787,26 @@ body {
   gap: var(--fuaran-space-xs, 4px);
 }
 
+.fuaran-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fuaran-space-xs, 6px);
+  cursor: pointer;
+}
+
+.fuaran-toggle-switch,
+.fuaran-toggle-checkbox {
+  user-select: none;
+}
+
+.fuaran-toggle-input {
+  margin: 0;
+}
+
+.fuaran-toggle-label {
+  display: inline;
+}
+
 .fuaran-combobox {
   position: relative;
   display: inline-flex;
@@ -2410,7 +2430,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:b695b99cefe81265
+/* fuaran-vocabulary-fingerprint: fv1:51c6067ac0211969
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended

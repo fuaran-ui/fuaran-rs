@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "090a083188fdd0b26414f13d30e1bf9d4df67b327029becd357929616425e751";
+pub const IDL_SHA256: &str = "d6970a51b1427a48bcbba73e84775fd3eda4fa0ffb572999aec5252a4fc7fcdd";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -68,6 +68,7 @@ bare_enum!(TextDirection { Auto => "auto", Ltr => "ltr", Rtl => "rtl" });
 bare_enum!(TextFormat { Email => "email", Url => "url", Tel => "tel", Password => "password" });
 bare_enum!(TimeGrain { Second => "Second", Minute => "Minute", Hour => "Hour", Day => "Day" });
 bare_enum!(TimeStyle { Short => "Short", Medium => "Medium", Long => "Long", Full => "Full" });
+bare_enum!(ToggleAppearance { Switch => "Switch", Checkbox => "Checkbox" });
 bare_enum!(ToneVariant { Default => "Default", Subdued => "Subdued", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
 bare_enum!(TrackKind { Subtitles => "Subtitles", Captions => "Captions", Descriptions => "Descriptions", Chapters => "Chapters" });
 bare_enum!(TrendPolarity { HigherIsBetter => "HigherIsBetter", LowerIsBetter => "LowerIsBetter" });
@@ -120,6 +121,7 @@ pub const CANONICAL_NODE_KINDS: &[&str] = &[
     "Tabs",
     "Text",
     "Toast",
+    "Toggle",
     "Tree",
 ];
 
@@ -173,6 +175,7 @@ impl NodeKind {
             NodeKind::Tabs(_) => "Tabs",
             NodeKind::Text(_) => "Text",
             NodeKind::Toast(_) => "Toast",
+            NodeKind::Toggle(_) => "Toggle",
             NodeKind::Tree(_) => "Tree",
         }
     }
@@ -224,13 +227,14 @@ impl NodeKind {
             NodeKind::Tabs(_) => NodeCategory::Layout,
             NodeKind::Text(_) => NodeCategory::Display,
             NodeKind::Toast(_) => NodeCategory::Display,
+            NodeKind::Toggle(_) => NodeCategory::Input,
             NodeKind::Tree(_) => NodeCategory::Display,
         }
     }
 }
 
 /// The `WRONG_NODE_KIND` refusal hint: every kind, grouped by category.
-pub(crate) const WRONG_NODE_KIND_HINT: &str = "a Layout primitive (Box | Disclosure | Modal | ScrollArea | SplitPanel | Stepper | SummaryList | Tabs), a Display primitive (Badge | Callout | CodeBlock | Divider | Drawing | Embed | Fact | Heading | Icon | Image | LabelValueRow | Link | List | Markdown | Math | Media | Metric | Progress | Skeleton | Sparkline | Text | Toast | Tree), an Input primitive (Button | FileUpload | Filters | Form | Select), a Visualisation primitive (Chart | DataGrid | Map), or a Structural primitive (Custom | ErrorBoundary | FragmentDecl | FragmentRef | Mount | Switch)";
+pub(crate) const WRONG_NODE_KIND_HINT: &str = "a Layout primitive (Box | Disclosure | Modal | ScrollArea | SplitPanel | Stepper | SummaryList | Tabs), a Display primitive (Badge | Callout | CodeBlock | Divider | Drawing | Embed | Fact | Heading | Icon | Image | LabelValueRow | Link | List | Markdown | Math | Media | Metric | Progress | Skeleton | Sparkline | Text | Toast | Tree), an Input primitive (Button | FileUpload | Filters | Form | Select | Toggle), a Visualisation primitive (Chart | DataGrid | Map), or a Structural primitive (Custom | ErrorBoundary | FragmentDecl | FragmentRef | Mount | Switch)";
 
 // ─── Discriminator sets (§3.3) ──────────────────────────────────────────────
 //
@@ -534,6 +538,7 @@ pub struct CalloutSpec {
     pub dismissable: bool,
     pub heading: Option<TextSource>,
     pub icon: Option<String>,
+    pub on_dismiss: Option<Action>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1159,6 +1164,16 @@ pub struct ToastSpec {
     pub dismissable: bool,
     pub message: TextSource,
     pub open: Binding,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToggleSpec {
+    pub label: TextSource,
+    pub value: Binding,
+    pub on_change: Option<Closure>,
+    pub disabled: Option<Binding>,
+    pub appearance: ToggleAppearance,
+    pub affordance: Option<Affordance>,
 }
 
 /// Phase 1120 - recursive disclosure with tree semantics (WIRE_FORMAT.md
@@ -2596,6 +2611,7 @@ pub enum NodeKind {
     Tabs(TabsSpec),
     Text(TextSpec),
     Toast(ToastSpec),
+    Toggle(ToggleSpec),
     Tree(TreeSpec),
 }
 
@@ -2797,6 +2813,7 @@ pub(crate) mod defaults {
     pub(crate) const SELECT_MULTIPLE: bool = false;
     pub(crate) const TABS_ORIENTATION: Orientation = Orientation::Horizontal;
     pub(crate) const TOAST_DISMISSABLE: bool = true;
+    pub(crate) const TOGGLE_APPEARANCE: ToggleAppearance = ToggleAppearance::Switch;
     pub(crate) const AFFORDANCE_CLEARABLE: bool = false;
     pub(crate) const AFFORDANCE_NEVER_CONTROLLABLE: bool = false;
     pub(crate) const COLUMN_ERASED_FORMAT: CellFormat = CellFormat::None;
@@ -2882,7 +2899,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn callout_spec(v: &CalloutSpec) -> String {
-        let CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon } = v;
+        let CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon, on_dismiss: m_on_dismiss } = v;
         let mut f: Vec<Field> = vec![field("body", text_source(m_body))];
         if *m_dismissable != defaults::CALLOUT_DISMISSABLE {
             f.push(field("dismissable", boolean(*m_dismissable)));
@@ -2892,6 +2909,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_icon {
             f.push(field("icon", s(x)));
+        }
+        if let Some(x) = m_on_dismiss {
+            f.push(field("onDismiss", action(x)));
         }
         obj(f)
     }
@@ -3602,6 +3622,24 @@ pub(super) mod gen_encode {
         obj(f)
     }
 
+    pub(in super::super) fn toggle_spec(v: &ToggleSpec) -> String {
+        let ToggleSpec { label: m_label, value: m_value, on_change: m_on_change, disabled: m_disabled, appearance: m_appearance, affordance: m_affordance } = v;
+        let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("value", binding(m_value))];
+        if m_on_change.is_some() {
+            f.push(field("onChange", CLOSURE.to_string()));
+        }
+        if let Some(x) = m_disabled {
+            f.push(field("disabled", binding(x)));
+        }
+        if *m_appearance != defaults::TOGGLE_APPEARANCE {
+            f.push(field("appearance", s(m_appearance.as_str())));
+        }
+        if let Some(x) = m_affordance {
+            f.push(field("affordance", affordance(x)));
+        }
+        obj(f)
+    }
+
     pub(in super::super) fn tree_spec(v: &TreeSpec) -> String {
         let TreeSpec { expanded_state_key: m_expanded_state_key, items: m_items, on_select: m_on_select, selection_state_key: m_selection_state_key } = v;
         let mut f: Vec<Field> = vec![];
@@ -3664,6 +3702,7 @@ pub(super) mod gen_encode {
             NodeKind::Tabs(m_0) => case_obj_hoisted("Tabs", tabs_spec(m_0)),
             NodeKind::Text(m_0) => case_obj_hoisted("Text", text_spec(m_0)),
             NodeKind::Toast(m_0) => case_obj_hoisted("Toast", toast_spec(m_0)),
+            NodeKind::Toggle(m_0) => case_obj_hoisted("Toggle", toggle_spec(m_0)),
             NodeKind::Tree(m_0) => case_obj_hoisted("Tree", tree_spec(m_0)),
         }
     }
@@ -5067,7 +5106,8 @@ pub(super) mod gen_decode {
         let m_dismissable = field_or(path, fields, "dismissable", &[], defaults::CALLOUT_DISMISSABLE, as_bool)?;
         let m_heading = field_opt(path, fields, "heading", &["title"], decode_text_source)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
-        let v = CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon };
+        let m_on_dismiss = field_opt(path, fields, "onDismiss", &[], decode_action)?;
+        let v = CalloutSpec { body: m_body, dismissable: m_dismissable, heading: m_heading, icon: m_icon, on_dismiss: m_on_dismiss };
         check_legacy_callout(path, fields, &v)?;
         Ok(v)
     }
@@ -5529,6 +5569,17 @@ pub(super) mod gen_decode {
         Ok(v)
     }
 
+    pub(in super::super) fn decode_toggle_spec(path: &str, j: &JVal) -> DResult<ToggleSpec> {
+        let fields = as_obj(path, j)?;
+        let m_label = field_req(path, fields, "label", &[], "Toggle.label: TextSource", decode_text_source)?;
+        let m_value = field_req(path, fields, "value", &[], "Toggle.value: Binding<boolean>", |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
+        let m_on_change = field_opt(path, fields, "onChange", &[], dec_closure)?;
+        let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
+        let m_appearance = field_or(path, fields, "appearance", &[], defaults::TOGGLE_APPEARANCE, decode_toggle_appearance)?;
+        let m_affordance = field_opt(path, fields, "affordance", &[], decode_affordance)?;
+        Ok(ToggleSpec { label: m_label, value: m_value, on_change: m_on_change, disabled: m_disabled, appearance: m_appearance, affordance: m_affordance })
+    }
+
     pub(in super::super) fn decode_tree_spec(path: &str, j: &JVal) -> DResult<TreeSpec> {
         let fields = as_obj(path, j)?;
         let m_expanded_state_key = field_opt(path, fields, "expandedStateKey", &[], dec_string)?;
@@ -5587,6 +5638,7 @@ pub(super) mod gen_decode {
             "Tabs" => kind_tabs(path, j),
             "Text" => kind_text(path, j),
             "Toast" => kind_toast(path, j),
+            "Toggle" => kind_toggle(path, j),
             "Tree" => kind_tree(path, j),
             other => Err(wrong_node_kind(path, other)),
         }
@@ -5769,6 +5821,10 @@ pub(super) mod gen_decode {
 
     fn kind_toast(path: &str, j: &JVal) -> DResult<NodeKind> {
         Ok(NodeKind::Toast(decode_toast_spec(path, j)?))
+    }
+
+    fn kind_toggle(path: &str, j: &JVal) -> DResult<NodeKind> {
+        Ok(NodeKind::Toggle(decode_toggle_spec(path, j)?))
     }
 
     fn kind_tree(path: &str, j: &JVal) -> DResult<NodeKind> {
@@ -7565,6 +7621,10 @@ pub(super) mod gen_decode {
         decode_enum(path, j, "TimeStyle", TimeStyle::from_wire, TimeStyle::WIRE_NAMES, &[])
     }
 
+    pub(in super::super) fn decode_toggle_appearance(path: &str, j: &JVal) -> DResult<ToggleAppearance> {
+        decode_enum(path, j, "ToggleAppearance", ToggleAppearance::from_wire, ToggleAppearance::WIRE_NAMES, &[])
+    }
+
     pub(in super::super) fn decode_tone_variant(path: &str, j: &JVal) -> DResult<ToneVariant> {
         decode_enum(path, j, "ToneVariant", ToneVariant::from_wire, ToneVariant::WIRE_NAMES, &[("Positive", ToneVariant::Success), ("Danger", ToneVariant::Critical), ("Negative", ToneVariant::Critical), ("Neutral", ToneVariant::Default)])
     }
@@ -8138,6 +8198,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Callout.dismissable",
     "Kind.Callout.heading",
     "Kind.Callout.icon",
+    "Kind.Callout.onDismiss",
     "Kind.Chart",
     "Kind.Chart.annotations",
     "Kind.Chart.binEndField",
@@ -8409,6 +8470,13 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Toast.dismissable",
     "Kind.Toast.message",
     "Kind.Toast.open",
+    "Kind.Toggle",
+    "Kind.Toggle.affordance",
+    "Kind.Toggle.appearance",
+    "Kind.Toggle.disabled",
+    "Kind.Toggle.label",
+    "Kind.Toggle.onChange",
+    "Kind.Toggle.value",
     "Kind.Tree",
     "Kind.Tree.expandedStateKey",
     "Kind.Tree.items",
@@ -8576,6 +8644,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Callout", "dismissable", false),
     ("Callout", "heading", false),
     ("Callout", "icon", false),
+    ("Callout", "onDismiss", false),
     ("Chart", "kind", false),
     ("Chart", "source", true),
     ("Chart", "stacked", false),
@@ -8781,6 +8850,11 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Toast", "dismissable", false),
     ("Toast", "message", false),
     ("Toast", "open", true),
+    ("Toggle", "label", false),
+    ("Toggle", "value", true),
+    ("Toggle", "disabled", true),
+    ("Toggle", "appearance", false),
+    ("Toggle", "affordance", false),
     ("Tree", "expandedStateKey", false),
     ("Tree", "items", false),
     ("Tree", "selectionStateKey", false),
@@ -8820,5 +8894,6 @@ pub const UPDATE_PROP_EXCLUDED: &[(&str, &str)] = &[
     ("Tabs", "children"),
     ("Tabs", "onSelect"),
     ("Tabs", "onSelectTag"),
+    ("Toggle", "onChange"),
     ("Tree", "onSelect"),
 ];
