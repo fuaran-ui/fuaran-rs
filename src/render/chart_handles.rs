@@ -86,16 +86,25 @@ fn rest_of(spec: &ChartSpec, moves: &ChartHandleMove) -> Option<f64> {
 /// Why the chart has nothing a handle could move along.
 fn place_problem(spec: &ChartSpec) -> Option<String> {
     match spec.kind {
-        ChartKind::Pie | ChartKind::Donut | ChartKind::Heatmap | ChartKind::Treemap => {
-            Some(format!(
-                "has nothing to move on a {}",
-                spec.kind.as_str().to_lowercase()
-            ))
-        }
+        ChartKind::Pie
+        | ChartKind::Donut
+        | ChartKind::Heatmap
+        | ChartKind::Treemap
+        | ChartKind::Fan
+        | ChartKind::Dumbbell
+        | ChartKind::Waterfall => Some(format!(
+            "has nothing to move on a {}",
+            spec.kind.as_str().to_lowercase()
+        )),
         ChartKind::BoxPlot => Some("has nothing to move on a box plot".to_string()),
         ChartKind::RangeBar => Some("has nothing to move on a range bar".to_string()),
         ChartKind::Sankey => Some("has nothing to move on a flow diagram".to_string()),
         ChartKind::Choropleth => Some("has nothing to move on a map".to_string()),
+        ChartKind::NestedFunnel => Some("has nothing to move on a funnel".to_string()),
+        ChartKind::Slope => Some("has nothing to move on a slope chart".to_string()),
+        ChartKind::CorrespondenceMap => {
+            Some("has nothing to move on a correspondence map".to_string())
+        }
         _ if spec.facet_field.is_some() => {
             Some("cannot move on a faceted chart, which has an axis in every panel".to_string())
         }

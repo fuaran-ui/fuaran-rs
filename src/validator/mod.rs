@@ -68,7 +68,8 @@ use crate::canonical::{JVal, ordinal_cmp, parse};
 use crate::ops::children::{Reach, children};
 use crate::render::chart_handles::{ValueScales, handle_problem, scale_problem};
 use crate::render::chart_lowering::mark_rows::{
-    draws_marks, ends_on_time, mark_field_problem, mark_rows_problem, region_problem,
+    draws_marks, ends_on_time, is_promoted_kind, mark_field_problem, mark_rows_problem,
+    promoted_spec_problem, region_problem,
 };
 use crate::render::sanitize::{
     find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
@@ -1408,7 +1409,7 @@ impl Walker {
                 | ChartKind::Donut
                 | ChartKind::Histogram
         );
-        if s.stacked && (stands_alone || draws_marks(s.kind)) {
+        if s.stacked && (stands_alone || draws_marks(s.kind) || is_promoted_kind(s.kind)) {
             self.push(
                 Severity::Warning,
                 "FUARAN089",
@@ -1437,6 +1438,8 @@ impl Walker {
         // to draw: its columns, its regions, and its rows where they are in the tree.
         let phase = if s.kind == ChartKind::Choropleth {
             3131
+        } else if is_promoted_kind(s.kind) {
+            2656
         } else {
             3130
         };
@@ -1456,8 +1459,10 @@ impl Walker {
             );
         }
         let outlines = || region_problem(s).filter(|_| s.series.is_none());
+        let promoted_spec = || promoted_spec_problem(s).filter(|_| s.series.is_none());
         let problem = mark_field_problem(s)
             .or_else(outlines)
+            .or_else(promoted_spec)
             .or_else(|| match &s.source {
                 Binding::Static {
                     value: StaticValue::Rows(rows),
@@ -1554,7 +1559,7 @@ impl Walker {
                 // A histogram's x is a number whatever it declares: where each bin starts.
                 let numeric_x = match s.kind {
                     ChartKind::Scatter => !temporal_x,
-                    kind => kind == ChartKind::Histogram,
+                    kind => matches!(kind, ChartKind::Histogram | ChartKind::CorrespondenceMap),
                 };
                 if numeric_x && !numeric(t) {
                     mismatch(self, &s.x_field, t);

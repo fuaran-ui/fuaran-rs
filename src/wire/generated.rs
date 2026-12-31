@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "5718a64d2c92547b580f045697a5c8ef8cc8cc7d721535e144300c1c1b2c5961";
+pub const IDL_SHA256: &str = "027dc473b30d7aa7a3ad0b41f06d76d29abe60b67152badabb7f41d574fb139c";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -27,7 +27,7 @@ bare_enum!(BoxRole { Group => "Group", Section => "Section", Main => "Main", Nav
 bare_enum!(CaptureSource { Camera => "Camera", Microphone => "Microphone" });
 bare_enum!(ChannelDirection { OutOnly => "OutOnly", TwoWay => "TwoWay" });
 bare_enum!(ChartDataLabels { Off => "Off", Ends => "Ends" });
-bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap", Donut => "Donut", Histogram => "Histogram", BoxPlot => "BoxPlot", RangeBar => "RangeBar", Treemap => "Treemap", Sankey => "Sankey", Choropleth => "Choropleth" });
+bare_enum!(ChartKind { Line => "Line", Bar => "Bar", Area => "Area", Pie => "Pie", Scatter => "Scatter", Heatmap => "Heatmap", Donut => "Donut", Histogram => "Histogram", BoxPlot => "BoxPlot", RangeBar => "RangeBar", Treemap => "Treemap", Sankey => "Sankey", Choropleth => "Choropleth", Fan => "Fan", NestedFunnel => "NestedFunnel", Dumbbell => "Dumbbell", Waterfall => "Waterfall", Slope => "Slope", CorrespondenceMap => "CorrespondenceMap" });
 bare_enum!(ChartLegendPosition { Top => "Top", Right => "Right", Bottom => "Bottom", None => "None", EndsWithSeries => "EndsWithSeries" });
 bare_enum!(ChartSeriesAxis { Primary => "Primary", Secondary => "Secondary" });
 bare_enum!(ChartSeriesKind { Bar => "Bar", Line => "Line", Area => "Area" });
@@ -44,6 +44,7 @@ bare_enum!(EmbedPermission { AllowScripts => "AllowScripts", AllowSameOrigin => 
 bare_enum!(Emphasis { Quiet => "Quiet", Normal => "Normal", Loud => "Loud" });
 bare_enum!(FileReadEncoding { Text => "Text", Base64 => "Base64", DataUrl => "DataUrl" });
 bare_enum!(FontVoice { Default => "Default", Display => "Display", Structural => "Structural" });
+bare_enum!(FunnelBase { Reach => "Reach", Conversion => "Conversion" });
 bare_enum!(HashStrictness { StrictReplay => "StrictReplay", AdvisoryWarning => "AdvisoryWarning", Enforced => "Enforced" });
 bare_enum!(HostEffect { Pure => "Pure", ReadsHost => "ReadsHost", WritesHost => "WritesHost" });
 bare_enum!(IconSize { Small => "Small", Medium => "Medium", Large => "Large" });
@@ -72,6 +73,7 @@ bare_enum!(ToggleAppearance { Switch => "Switch", Checkbox => "Checkbox" });
 bare_enum!(ToneVariant { Default => "Default", Subdued => "Subdued", Brand => "Brand", Success => "Success", Warning => "Warning", Critical => "Critical", Info => "Info" });
 bare_enum!(TrackKind { Subtitles => "Subtitles", Captions => "Captions", Descriptions => "Descriptions", Chapters => "Chapters" });
 bare_enum!(TrendPolarity { HigherIsBetter => "HigherIsBetter", LowerIsBetter => "LowerIsBetter" });
+bare_enum!(WaterfallStepKind { Start => "Start", Delta => "Delta", Subtotal => "Subtotal", Total => "Total" });
 
 // ─── The kind set (§3.2) ────────────────────────────────────────────────────
 
@@ -568,7 +570,7 @@ pub struct ChartSpec {
     /// PRESENCE also suppresses the display-unit slot: the subtitle is the
     /// author's own place to state a unit, and the machine restating it two
     /// lines away is the clutter the rule exists to prevent.
-    pub subtitle: Option<TextSource>,
+    pub subtitle: Option<Box<TextSource>>,
     /// Phase 880 — WHERE the legend sits, and whether it sits anywhere at all.
     /// Semantic for the same reason the titles above are (D8): the edge an author
     /// wants the legend on is their meaning; the column widths and pitches that
@@ -625,15 +627,15 @@ pub struct ChartSpec {
     pub exportable: bool,
     pub series: Option<Vec<ChartSeriesSpec>>,
     pub normalized: bool,
-    pub y2_title: Option<TextSource>,
-    pub y2_format: Option<Format>,
+    pub y2_title: Option<Box<TextSource>>,
+    pub y2_format: Option<Box<Format>>,
     pub fact_field: Option<String>,
     pub y_scale: Option<ChartYScale>,
     pub y2_scale: Option<ChartYScale>,
     pub curve: Option<CurveMethod>,
     pub markers: bool,
     pub inner_radius: Option<f64>,
-    pub centre_label: Option<TextSource>,
+    pub centre_label: Option<Box<TextSource>>,
     pub bin_end_field: Option<String>,
     pub viewport_state_key: Option<String>,
     pub brush_state_key: Option<String>,
@@ -642,6 +644,14 @@ pub struct ChartSpec {
     pub outlier_field: Option<String>,
     pub group_field: Option<String>,
     pub regions: Vec<ChartRegion>,
+    pub series2: Option<String>,
+    pub stages: Option<Vec<String>>,
+    pub funnel_base: Option<FunnelBase>,
+    pub steps: Option<Vec<WaterfallStep>>,
+    pub mover_threshold: Option<f64>,
+    pub row_field: Option<String>,
+    pub column_field: Option<String>,
+    pub inertia: Option<Vec<f64>>,
     pub on_point_click: Option<Closure>,
 }
 
@@ -1682,6 +1692,12 @@ pub struct ViewBox {
     pub min_x: f64,
     pub min_y: f64,
     pub width: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterfallStep {
+    pub key: String,
+    pub kind: WaterfallStepKind,
 }
 
 /// A user-interaction action (`§3.3`), one variant per wire `$type` case.
@@ -2924,7 +2940,7 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn chart_spec(v: &ChartSpec) -> String {
-        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, on_point_click: m_on_point_click } = v;
+        let ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, series2: m_series2, stages: m_stages, funnel_base: m_funnel_base, steps: m_steps, mover_threshold: m_mover_threshold, row_field: m_row_field, column_field: m_column_field, inertia: m_inertia, on_point_click: m_on_point_click } = v;
         let mut f: Vec<Field> = vec![field("kind", s(m_kind.as_str())), field("source", binding(m_source))];
         if *m_stacked != defaults::CHART_STACKED {
             f.push(field("stacked", boolean(*m_stacked)));
@@ -3041,6 +3057,30 @@ pub(super) mod gen_encode {
         }
         if !m_regions.is_empty() {
             f.push(field("regions", enc_list(m_regions, chart_region)));
+        }
+        if let Some(x) = m_series2 {
+            f.push(field("series2", s(x)));
+        }
+        if let Some(x) = m_stages {
+            f.push(field("stages", enc_list(x, |v| s(v))));
+        }
+        if let Some(x) = m_funnel_base {
+            f.push(field("funnelBase", s(x.as_str())));
+        }
+        if let Some(x) = m_steps {
+            f.push(field("steps", enc_list(x, waterfall_step)));
+        }
+        if let Some(x) = m_mover_threshold {
+            f.push(field("moverThreshold", num(*x)));
+        }
+        if let Some(x) = m_row_field {
+            f.push(field("rowField", s(x)));
+        }
+        if let Some(x) = m_column_field {
+            f.push(field("columnField", s(x)));
+        }
+        if let Some(x) = m_inertia {
+            f.push(field("inertia", enc_list(x, |v| num(*v))));
         }
         if m_on_point_click.is_some() {
             f.push(field("onPointClick", CLOSURE.to_string()));
@@ -4283,6 +4323,11 @@ pub(super) mod gen_encode {
         obj(vec![field("height", num(*m_height)), field("minX", num(*m_min_x)), field("minY", num(*m_min_y)), field("width", num(*m_width))])
     }
 
+    pub(in super::super) fn waterfall_step(v: &WaterfallStep) -> String {
+        let WaterfallStep { key: m_key, kind: m_kind } = v;
+        obj(vec![field("key", s(m_key)), field("kind", s(m_kind.as_str()))])
+    }
+
     pub(in super::super) fn action(v: &Action) -> String {
         match v {
             Action::Chain(m_0) => {
@@ -5138,7 +5183,7 @@ pub(super) mod gen_decode {
         let m_value_format = field_opt(path, fields, "valueFormat", &[], decode_format)?;
         let m_x_title = field_opt(path, fields, "xTitle", &[], decode_text_source)?;
         let m_y_title = field_opt(path, fields, "yTitle", &[], decode_text_source)?;
-        let m_subtitle = field_opt(path, fields, "subtitle", &[], decode_text_source)?;
+        let m_subtitle = field_opt(path, fields, "subtitle", &[], |p, j| (decode_text_source)(p, j).map(Box::new))?;
         let m_legend_position = field_opt(path, fields, "legendPosition", &[], decode_chart_legend_position)?;
         let m_data_labels = field_opt(path, fields, "dataLabels", &[], decode_chart_data_labels)?;
         let m_x_scale = field_opt(path, fields, "xScale", &[], decode_chart_x_scale)?;
@@ -5154,15 +5199,15 @@ pub(super) mod gen_decode {
         let m_exportable = field_or(path, fields, "exportable", &[], defaults::CHART_EXPORTABLE, as_bool)?;
         let m_series = field_opt(path, fields, "series", &[], |p, j| dec_list(p, j, decode_chart_series_spec))?;
         let m_normalized = field_or(path, fields, "normalized", &[], defaults::CHART_NORMALIZED, as_bool)?;
-        let m_y2_title = field_opt(path, fields, "y2Title", &[], decode_text_source)?;
-        let m_y2_format = field_opt(path, fields, "y2Format", &[], decode_format)?;
+        let m_y2_title = field_opt(path, fields, "y2Title", &[], |p, j| (decode_text_source)(p, j).map(Box::new))?;
+        let m_y2_format = field_opt(path, fields, "y2Format", &[], |p, j| (decode_format)(p, j).map(Box::new))?;
         let m_fact_field = field_opt(path, fields, "factField", &[], dec_string)?;
         let m_y_scale = field_opt(path, fields, "yScale", &[], decode_chart_y_scale)?;
         let m_y2_scale = field_opt(path, fields, "y2Scale", &[], decode_chart_y_scale)?;
         let m_curve = field_opt(path, fields, "curve", &[], decode_curve_method)?;
         let m_markers = field_or(path, fields, "markers", &[], defaults::CHART_MARKERS, as_bool)?;
         let m_inner_radius = field_opt(path, fields, "innerRadius", &[], as_float)?;
-        let m_centre_label = field_opt(path, fields, "centreLabel", &[], decode_text_source)?;
+        let m_centre_label = field_opt(path, fields, "centreLabel", &[], |p, j| (decode_text_source)(p, j).map(Box::new))?;
         let m_bin_end_field = field_opt(path, fields, "binEndField", &[], dec_string)?;
         let m_viewport_state_key = field_opt(path, fields, "viewportStateKey", &[], dec_string)?;
         let m_brush_state_key = field_opt(path, fields, "brushStateKey", &[], dec_string)?;
@@ -5171,8 +5216,16 @@ pub(super) mod gen_decode {
         let m_outlier_field = field_opt(path, fields, "outlierField", &[], dec_string)?;
         let m_group_field = field_opt(path, fields, "groupField", &[], dec_string)?;
         let m_regions = field_or(path, fields, "regions", &[], Vec::new(), |p, j| dec_list(p, j, decode_chart_region))?;
+        let m_series2 = field_opt(path, fields, "series2", &[], dec_string)?;
+        let m_stages = field_opt(path, fields, "stages", &[], |p, j| dec_list(p, j, dec_string))?;
+        let m_funnel_base = field_opt(path, fields, "funnelBase", &[], decode_funnel_base)?;
+        let m_steps = field_opt(path, fields, "steps", &[], |p, j| dec_list(p, j, decode_waterfall_step))?;
+        let m_mover_threshold = field_opt(path, fields, "moverThreshold", &[], as_float)?;
+        let m_row_field = field_opt(path, fields, "rowField", &[], dec_string)?;
+        let m_column_field = field_opt(path, fields, "columnField", &[], dec_string)?;
+        let m_inertia = field_opt(path, fields, "inertia", &[], |p, j| dec_list(p, j, as_float))?;
         let m_on_point_click = field_opt(path, fields, "onPointClick", &[], dec_closure)?;
-        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, on_point_click: m_on_point_click })
+        Ok(ChartSpec { kind: m_kind, source: m_source, stacked: m_stacked, x_field: m_x_field, y_fields: m_y_fields, title: m_title, value_format: m_value_format, x_title: m_x_title, y_title: m_y_title, subtitle: m_subtitle, legend_position: m_legend_position, data_labels: m_data_labels, x_scale: m_x_scale, annotations: m_annotations, scale: m_scale, withheld_field: m_withheld_field, interval: m_interval, size_field: m_size_field, sort_by: m_sort_by, path_field: m_path_field, orientation: m_orientation, facet_field: m_facet_field, exportable: m_exportable, series: m_series, normalized: m_normalized, y2_title: m_y2_title, y2_format: m_y2_format, fact_field: m_fact_field, y_scale: m_y_scale, y2_scale: m_y2_scale, curve: m_curve, markers: m_markers, inner_radius: m_inner_radius, centre_label: m_centre_label, bin_end_field: m_bin_end_field, viewport_state_key: m_viewport_state_key, brush_state_key: m_brush_state_key, show_navigator: m_show_navigator, handles: m_handles, outlier_field: m_outlier_field, group_field: m_group_field, regions: m_regions, series2: m_series2, stages: m_stages, funnel_base: m_funnel_base, steps: m_steps, mover_threshold: m_mover_threshold, row_field: m_row_field, column_field: m_column_field, inertia: m_inertia, on_point_click: m_on_point_click })
     }
 
     pub(in super::super) fn decode_code_block_spec(path: &str, j: &JVal) -> DResult<CodeBlockSpec> {
@@ -6277,6 +6330,13 @@ pub(super) mod gen_decode {
         let m_min_y = field_req(path, fields, "minY", &[], "ViewBox.minY: number", as_float)?;
         let m_width = field_req(path, fields, "width", &[], "ViewBox.width: number", as_float)?;
         Ok(ViewBox { height: m_height, min_x: m_min_x, min_y: m_min_y, width: m_width })
+    }
+
+    pub(in super::super) fn decode_waterfall_step(path: &str, j: &JVal) -> DResult<WaterfallStep> {
+        let fields = as_obj(path, j)?;
+        let m_key = field_req(path, fields, "key", &[], "WaterfallStep.key: string", dec_string)?;
+        let m_kind = field_req(path, fields, "kind", &[], "WaterfallStep.kind: WaterfallStepKind", decode_waterfall_step_kind)?;
+        Ok(WaterfallStep { key: m_key, kind: m_kind })
     }
 
     pub(in super::super) fn decode_action(path: &str, j: &JVal) -> DResult<Action> {
@@ -7556,6 +7616,10 @@ pub(super) mod gen_decode {
         decode_enum(path, j, "FontVoice", FontVoice::from_wire, FontVoice::WIRE_NAMES, &[])
     }
 
+    pub(in super::super) fn decode_funnel_base(path: &str, j: &JVal) -> DResult<FunnelBase> {
+        decode_enum(path, j, "FunnelBase", FunnelBase::from_wire, FunnelBase::WIRE_NAMES, &[])
+    }
+
     pub(in super::super) fn decode_icon_size(path: &str, j: &JVal) -> DResult<IconSize> {
         decode_enum(path, j, "IconSize", IconSize::from_wire, IconSize::WIRE_NAMES, &[])
     }
@@ -7658,6 +7722,10 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_trend_polarity(path: &str, j: &JVal) -> DResult<TrendPolarity> {
         decode_enum(path, j, "TrendPolarity", TrendPolarity::from_wire, TrendPolarity::WIRE_NAMES, &[])
+    }
+
+    pub(in super::super) fn decode_waterfall_step_kind(path: &str, j: &JVal) -> DResult<WaterfallStepKind> {
+        decode_enum(path, j, "WaterfallStepKind", WaterfallStepKind::from_wire, WaterfallStepKind::WIRE_NAMES, &[])
     }
 }
 
@@ -8227,31 +8295,39 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Chart.binEndField",
     "Kind.Chart.brushStateKey",
     "Kind.Chart.centreLabel",
+    "Kind.Chart.columnField",
     "Kind.Chart.curve",
     "Kind.Chart.dataLabels",
     "Kind.Chart.exportable",
     "Kind.Chart.facetField",
     "Kind.Chart.factField",
+    "Kind.Chart.funnelBase",
     "Kind.Chart.groupField",
     "Kind.Chart.handles",
+    "Kind.Chart.inertia",
     "Kind.Chart.innerRadius",
     "Kind.Chart.interval",
     "Kind.Chart.kind",
     "Kind.Chart.legendPosition",
     "Kind.Chart.markers",
+    "Kind.Chart.moverThreshold",
     "Kind.Chart.normalized",
     "Kind.Chart.onPointClick",
     "Kind.Chart.orientation",
     "Kind.Chart.outlierField",
     "Kind.Chart.pathField",
     "Kind.Chart.regions",
+    "Kind.Chart.rowField",
     "Kind.Chart.scale",
     "Kind.Chart.series",
+    "Kind.Chart.series2",
     "Kind.Chart.showNavigator",
     "Kind.Chart.sizeField",
     "Kind.Chart.sortBy",
     "Kind.Chart.source",
     "Kind.Chart.stacked",
+    "Kind.Chart.stages",
+    "Kind.Chart.steps",
     "Kind.Chart.subtitle",
     "Kind.Chart.title",
     "Kind.Chart.valueFormat",
@@ -8644,6 +8720,8 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ViewBox.minX",
     "ViewBox.minY",
     "ViewBox.width",
+    "WaterfallStep.key",
+    "WaterfallStep.kind",
 ];
 
 // ─── UpdateProp reach (WIRE_FORMAT §3.4) ────────────────────────────────────
@@ -8713,6 +8791,14 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Chart", "outlierField", false),
     ("Chart", "groupField", false),
     ("Chart", "regions", false),
+    ("Chart", "series2", false),
+    ("Chart", "stages", false),
+    ("Chart", "funnelBase", false),
+    ("Chart", "steps", false),
+    ("Chart", "moverThreshold", false),
+    ("Chart", "rowField", false),
+    ("Chart", "columnField", false),
+    ("Chart", "inertia", false),
     ("CodeBlock", "code", false),
     ("CodeBlock", "copyable", false),
     ("CodeBlock", "highlightLines", false),

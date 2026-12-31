@@ -137,6 +137,12 @@ pub(super) const FIELDS: &[FieldEntry] = &[
     // ── Kinds ──────────────────────────────────────────────────────────────
     (
         "Chart",
+        "centreLabel",
+        &[("centre_label", "Option<Box<TextSource>>")],
+        CHART_KEPT_SMALL,
+    ),
+    (
+        "Chart",
         "interval",
         &[("interval", "Option<Box<ChartInterval>>")],
         CHART_KEPT_SMALL,
@@ -145,6 +151,24 @@ pub(super) const FIELDS: &[FieldEntry] = &[
         "Chart",
         "scale",
         &[("scale", "Option<Box<ChartScale>>")],
+        CHART_KEPT_SMALL,
+    ),
+    (
+        "Chart",
+        "subtitle",
+        &[("subtitle", "Option<Box<TextSource>>")],
+        CHART_KEPT_SMALL,
+    ),
+    (
+        "Chart",
+        "y2Format",
+        &[("y2_format", "Option<Box<Format>>")],
+        CHART_KEPT_SMALL,
+    ),
+    (
+        "Chart",
+        "y2Title",
+        &[("y2_title", "Option<Box<TextSource>>")],
         CHART_KEPT_SMALL,
     ),
     (

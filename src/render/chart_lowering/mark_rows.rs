@@ -11,8 +11,8 @@ use super::{
     geometry::{ring_box, sum_of},
     present_value_of, temporal, text_of, withheld_row,
 };
-use crate::canonical::{JVal, ordinal_cmp};
-use crate::wire::{ChartKind, ChartRegion, ChartSpec, ChartYScale, TextSource};
+use crate::canonical::{JVal, ordinal_cmp, render_canonical};
+use crate::wire::{ChartKind, ChartRegion, ChartSpec, ChartYScale, TextSource, WaterfallStepKind};
 use std::collections::HashMap;
 
 // ── The columns a chart names ────────────────────────────────────────────────
@@ -26,6 +26,19 @@ pub(crate) const fn draws_marks(kind: ChartKind) -> bool {
             | ChartKind::Treemap
             | ChartKind::Sankey
             | ChartKind::Choropleth
+    )
+}
+
+/// Whether a kind is one of the six statistical and comparison kinds promoted in Phase 2656 (D106).
+pub(crate) const fn is_promoted_kind(kind: ChartKind) -> bool {
+    matches!(
+        kind,
+        ChartKind::Fan
+            | ChartKind::NestedFunnel
+            | ChartKind::Dumbbell
+            | ChartKind::Waterfall
+            | ChartKind::Slope
+            | ChartKind::CorrespondenceMap
     )
 }
 
@@ -90,6 +103,36 @@ fn columns_problem(spec: &ChartSpec) -> Option<String> {
         ChartKind::Choropleth => (
             1,
             "a region has one fill, so name the one column that holds its value",
+        ),
+        ChartKind::Fan => (
+            1,
+            "a fan compares two series across its vertical, so name the clockwise column in \
+             yFields and the mirrored column in series2",
+        ),
+        ChartKind::NestedFunnel => (
+            1,
+            "a funnel measures one primary stage series in yFields (and an optional reference \
+             outline in series2)",
+        ),
+        ChartKind::Dumbbell => (
+            1,
+            "a dumbbell joins two series per category, so name the primary column in yFields and \
+             the paired column in series2",
+        ),
+        ChartKind::Waterfall => (
+            1,
+            "a waterfall decomposes one value column step by step, so name that one column in \
+             yFields",
+        ),
+        ChartKind::Slope => (
+            1,
+            "a slope chart joins two periods per entity, so name the first period in yFields and \
+             the second in series2",
+        ),
+        ChartKind::CorrespondenceMap => (
+            1,
+            "a correspondence map plots Dimension 1 from xField and Dimension 2 from one column \
+             in yFields",
         ),
         _ => return None,
     };
@@ -728,11 +771,365 @@ pub(super) fn read_mark_rows(spec: &ChartSpec, rows: &[&JVal]) -> Result<MarkRow
     }
 }
 
+/// What is wrong with the kind-specific members a promoted chart states (Phase 2656, D106),
+/// whatever its rows hold, or `None`.
+pub(crate) fn promoted_spec_problem(spec: &ChartSpec) -> Option<String> {
+    let blank = |opt: &Option<String>| opt.as_deref().is_none_or(str::is_empty);
+    match spec.kind {
+        ChartKind::Fan => blank(&spec.series2).then(|| {
+            "names no series2; a fan mirrors two share series about its vertical, so name the \
+             mirrored column in series2"
+                .to_string()
+        }),
+        ChartKind::Dumbbell => blank(&spec.series2).then(|| {
+            "names no series2; a dumbbell joins two series per category, so name the paired \
+             column in series2"
+                .to_string()
+        }),
+        ChartKind::Slope => {
+            if blank(&spec.series2) {
+                Some(
+                    "names no series2; a slope chart compares two periods per entity, so name the \
+                     second period in series2"
+                        .to_string(),
+                )
+            } else if spec
+                .mover_threshold
+                .is_some_and(|t| !t.is_finite() || t < 0.0)
+            {
+                Some(
+                    "declares a moverThreshold that is below zero or not a finite number; state a \
+                     finite threshold >= 0"
+                        .to_string(),
+                )
+            } else {
+                None
+            }
+        }
+        ChartKind::NestedFunnel => {
+            if spec.series2.as_deref() == Some("") {
+                return Some(
+                    "declares an empty series2; name the reference entity's column, or drop \
+                     series2"
+                        .to_string(),
+                );
+            }
+            let stages = spec.stages.as_deref()?;
+            if stages.len() < 2 {
+                let noun = if stages.len() == 1 { "stage" } else { "stages" };
+                return Some(format!(
+                    "states {} {noun} in stages; a funnel needs at least 2 nested stages",
+                    stages.len()
+                ));
+            }
+            if stages.iter().any(String::is_empty) {
+                return Some(
+                    "states an empty stage name in stages; give every stage a name".to_string(),
+                );
+            }
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for s in stages {
+                *counts.entry(s.as_str()).or_default() += 1;
+            }
+            let dup = stages.iter().find(|s| counts[s.as_str()] > 1)?;
+            Some(format!(
+                "names stage {} {} times in stages; each stage appears once",
+                quoted(dup),
+                counts[dup.as_str()]
+            ))
+        }
+        ChartKind::Waterfall => {
+            let steps = spec.steps.as_deref()?;
+            if steps.iter().any(|s| s.key.is_empty()) {
+                return Some("has a step in steps with no key, which no row can name".to_string());
+            }
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for s in steps {
+                *counts.entry(s.key.as_str()).or_default() += 1;
+            }
+            let dup = steps.iter().find(|s| counts[s.key.as_str()] > 1)?;
+            Some(format!(
+                "has {} entries in steps with the key {}; each step needs at most one role",
+                counts[dup.key.as_str()],
+                quoted(&dup.key)
+            ))
+        }
+        ChartKind::CorrespondenceMap => {
+            if blank(&spec.row_field) {
+                return Some(
+                    "names no rowField; a correspondence map plots row and column entities \
+                     together, so name the row-entity column in rowField"
+                        .to_string(),
+                );
+            }
+            if blank(&spec.column_field) {
+                return Some(
+                    "names no columnField; a correspondence map plots row and column entities \
+                     together, so name the column-entity column in columnField"
+                        .to_string(),
+                );
+            }
+            let shares = spec.inertia.as_deref()?;
+            if shares.len() != 2 {
+                let noun = if shares.len() == 1 { "share" } else { "shares" };
+                return Some(format!(
+                    "states {} inertia {noun}; state exactly 2 shares [dim1, dim2]",
+                    shares.len()
+                ));
+            }
+            if shares
+                .iter()
+                .any(|&s| !s.is_finite() || !(0.0 < s && s <= 1.0))
+            {
+                return Some(
+                    "states an inertia share outside (0, 1]; each axis explains a positive share \
+                     at most 1"
+                        .to_string(),
+                );
+            }
+            if shares[0] + shares[1] > 1.0 + 1e-6 {
+                return Some(
+                    "states two inertia shares whose sum exceeds 1; the two axes together cannot \
+                     explain more than 100% of total inertia"
+                        .to_string(),
+                );
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn duplicate_key_problem(spec: &ChartSpec, rows: &[&JVal], what: &str) -> Option<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for row in rows {
+        let k = text_of(row, &spec.x_field);
+        let entry = counts.entry(k.clone()).or_default();
+        if *entry == 0 {
+            order.push(k);
+        }
+        *entry += 1;
+    }
+    let dup = order.into_iter().find(|k| counts[k.as_str()] > 1)?;
+    Some(format!(
+        "has {} rows for {}; {what}",
+        counts[dup.as_str()],
+        quoted(&dup)
+    ))
+}
+
+fn canonical_sum_text(v: f64) -> String {
+    let rounded = if v.abs() < 1e-12 {
+        0.0
+    } else {
+        let mag = (v.abs() * 1e6 + 0.5).floor() / 1e6;
+        if v < 0.0 { -mag } else { mag }
+    };
+    render_canonical(&JVal::Num(rounded))
+}
+
+fn promoted_rows_problem(spec: &ChartSpec, rows: &[&JVal]) -> Option<String> {
+    if promoted_spec_problem(spec).is_some() {
+        return None;
+    }
+    let primary_field = spec.y_fields.first().map_or("", String::as_str);
+    match spec.kind {
+        ChartKind::Fan => {
+            if let Some(err) =
+                duplicate_key_problem(spec, rows, "a fan gives each category one mirrored pair")
+            {
+                return Some(err);
+            }
+            let mirrored_field = spec.series2.as_deref().unwrap_or("");
+            for row in rows {
+                if withheld_row(spec, row) {
+                    continue;
+                }
+                let name = text_of(row, &spec.x_field);
+                for field in [primary_field, mirrored_field] {
+                    if let Some(v) = present_value_of(row, field)
+                        && v < 0.0
+                    {
+                        return Some(format!(
+                            "holds the negative share {} for {}; a fan wedge has no meaning below \
+                             zero",
+                            text_of(row, field),
+                            quoted(&name)
+                        ));
+                    }
+                }
+            }
+            None
+        }
+        ChartKind::NestedFunnel => {
+            if rows.is_empty() {
+                return None;
+            }
+            if let Some(err) =
+                duplicate_key_problem(spec, rows, "a funnel gives each stage one row")
+            {
+                return Some(err);
+            }
+            let indexed: Vec<(String, &JVal)> = rows
+                .iter()
+                .map(|&r| (text_of(r, &spec.x_field), r))
+                .collect();
+            let by_key: HashMap<&str, &JVal> =
+                indexed.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+            let ordered: Vec<(String, &JVal)> = if let Some(declared) = spec.stages.as_deref() {
+                let mut out = Vec::with_capacity(declared.len());
+                for k in declared {
+                    let Some(&r) = by_key.get(k.as_str()) else {
+                        return Some(format!(
+                            "names stage {} in stages, which no row holds",
+                            quoted(k)
+                        ));
+                    };
+                    out.push((k.clone(), r));
+                }
+                out
+            } else {
+                if rows.len() == 1 {
+                    return Some(
+                        "has 1 stage; a funnel needs at least 2 nested stages".to_string(),
+                    );
+                }
+                indexed
+            };
+            let check_ladder = |col: &str| -> Option<String> {
+                let mut prev: Option<(&str, String, f64)> = None;
+                for (name, row) in &ordered {
+                    if withheld_row(spec, row) {
+                        continue;
+                    }
+                    let Some(v) = present_value_of(row, col) else {
+                        continue;
+                    };
+                    if v < 0.0 {
+                        return Some(format!(
+                            "holds the negative value {} at stage {}; a funnel stage cannot be \
+                             below zero",
+                            text_of(row, col),
+                            quoted(name)
+                        ));
+                    }
+                    if let Some((prev_name, ref prev_text, prev_val)) = prev
+                        && v > prev_val + 1e-9
+                    {
+                        return Some(format!(
+                            "is not nested: stage {} ({}) exceeds earlier stage {} ({prev_text})",
+                            quoted(name),
+                            text_of(row, col),
+                            quoted(prev_name)
+                        ));
+                    }
+                    prev = Some((name.as_str(), text_of(row, col), v));
+                }
+                None
+            };
+            check_ladder(primary_field).or_else(|| {
+                spec.series2
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .and_then(check_ladder)
+            })
+        }
+        ChartKind::Dumbbell => {
+            duplicate_key_problem(spec, rows, "a dumbbell gives each category one pair")
+        }
+        ChartKind::Slope => {
+            duplicate_key_problem(spec, rows, "a slope chart gives each entity one line")
+        }
+        ChartKind::Waterfall => {
+            if let Some(err) =
+                duplicate_key_problem(spec, rows, "a waterfall gives each step one bar")
+            {
+                return Some(err);
+            }
+            let roles: HashMap<&str, WaterfallStepKind> = spec
+                .steps
+                .iter()
+                .flat_map(|v| v.iter())
+                .map(|s| (s.key.as_str(), s.kind))
+                .collect();
+            let mut running = 0.0;
+            let mut tainted = false;
+            for (i, row) in rows.iter().enumerate() {
+                let name = text_of(row, &spec.x_field);
+                let kind = roles
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or(WaterfallStepKind::Delta);
+                if kind == WaterfallStepKind::Start && i > 0 {
+                    return Some(format!(
+                        "places Start step {} after the opening step; Start may appear only first",
+                        quoted(&name)
+                    ));
+                }
+                if withheld_row(spec, row) {
+                    tainted = true;
+                    continue;
+                }
+                let Some(v) = present_value_of(row, primary_field) else {
+                    tainted = true;
+                    continue;
+                };
+                match kind {
+                    WaterfallStepKind::Start => {
+                        running = v;
+                        tainted = false;
+                    }
+                    WaterfallStepKind::Delta => running += v,
+                    WaterfallStepKind::Subtotal | WaterfallStepKind::Total => {
+                        let tol = 1e-6 * 1.0_f64.max(running.abs().max(v.abs()));
+                        if !tainted && (running - v).abs() > tol {
+                            return Some(format!(
+                                "does not reconcile at {}: the steps sum to {}, not {}",
+                                quoted(&name),
+                                canonical_sum_text(running),
+                                text_of(row, primary_field)
+                            ));
+                        }
+                        running = v;
+                        tainted = false;
+                    }
+                }
+            }
+            None
+        }
+        ChartKind::CorrespondenceMap => {
+            let row_field = spec.row_field.as_deref().unwrap_or("");
+            let col_field = spec.column_field.as_deref().unwrap_or("");
+            for row in rows {
+                if withheld_row(spec, row) {
+                    continue;
+                }
+                let r_name = text_of(row, row_field);
+                let c_name = text_of(row, col_field);
+                if !r_name.is_empty() && !c_name.is_empty() {
+                    return Some(format!(
+                        "names both row {} and column {} on one row; give each row either a \
+                         rowField label or a columnField label",
+                        quoted(&r_name),
+                        quoted(&c_name)
+                    ));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// What is wrong with the rows of a chart, or `None`; the rows of one that does not name what
 /// they are read by say nothing.
 pub(crate) fn mark_rows_problem(spec: &ChartSpec, rows: &[&JVal]) -> Option<String> {
-    match columns_problem(spec) {
-        Some(_) => None,
-        None => read_mark_rows(spec, rows).err(),
+    if columns_problem(spec).is_some() {
+        return None;
     }
+    if is_promoted_kind(spec.kind) {
+        return promoted_rows_problem(spec, rows);
+    }
+    read_mark_rows(spec, rows).err()
 }

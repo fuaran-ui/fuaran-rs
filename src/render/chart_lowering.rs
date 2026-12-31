@@ -76,7 +76,7 @@ mod geometry;
 pub(crate) mod mark_rows;
 mod marks;
 
-use mark_rows::{MarkRows, draws_marks};
+use mark_rows::{MarkRows, draws_marks, is_promoted_kind};
 
 // ─── Layout constants (the fixed canonical drawing space) ────────────────────
 
@@ -2090,6 +2090,12 @@ fn summary_kind_words(kind: ChartKind, normalized: bool, plotted: &[PlottedSerie
         None if kind == ChartKind::Treemap => "Treemap".to_string(),
         None if kind == ChartKind::Sankey => "Flow diagram".to_string(),
         None if kind == ChartKind::Choropleth => "Region map".to_string(),
+        None if kind == ChartKind::Fan => "Fan chart".to_string(),
+        None if kind == ChartKind::NestedFunnel => "Nested funnel".to_string(),
+        None if kind == ChartKind::Dumbbell => "Dumbbell chart".to_string(),
+        None if kind == ChartKind::Waterfall => "Waterfall chart".to_string(),
+        None if kind == ChartKind::Slope => "Slope chart".to_string(),
+        None if kind == ChartKind::CorrespondenceMap => "Correspondence map".to_string(),
         None => format!("{} chart", kind.as_str()),
         Some((last, [])) => format!("{} chart", capitalise(last)),
         Some((last, rest)) => format!("Combined {} and {last} chart", rest.join(", ")),
@@ -2304,6 +2310,7 @@ pub(super) fn draws_time_axis(kind: ChartKind, x_scale: Option<ChartXScale>) -> 
             ChartKind::Pie | ChartKind::Donut | ChartKind::Histogram
         )
         && !draws_marks(kind)
+        && !is_promoted_kind(kind)
 }
 
 pub(super) const fn is_time_scale(x_scale: Option<ChartXScale>) -> bool {
@@ -2330,7 +2337,12 @@ fn applied_scale(
     let mut on_axis = plotted.iter().filter(|s| s.secondary == secondary);
     let zero_based = match kind {
         // A box and a span stand where their ends are and measure nothing from zero.
-        ChartKind::Scatter | ChartKind::BoxPlot | ChartKind::RangeBar => false,
+        ChartKind::Scatter
+        | ChartKind::BoxPlot
+        | ChartKind::RangeBar
+        | ChartKind::Dumbbell
+        | ChartKind::Slope
+        | ChartKind::CorrespondenceMap => false,
         ChartKind::Bar | ChartKind::Area if plotted.is_empty() => true,
         _ if draws_series(kind) => {
             (normalized && !secondary) || on_axis.any(|s| s.kind != ChartSeriesKind::Line)
@@ -2381,7 +2393,7 @@ fn chart_form(
         inner_radius: spec
             .inner_radius
             .filter(|hole| donut && *hole > 0.0 && *hole < 1.0),
-        centre_label: spec.centre_label.clone().filter(|_| donut),
+        centre_label: spec.centre_label.as_deref().cloned().filter(|_| donut),
         ..ChartForm::default()
     }
 }
@@ -6986,7 +6998,7 @@ pub fn read_chart(spec: &crate::wire::ChartSpec, rows: &[crate::canonical::JVal]
     }
     let stated = stated_series(spec);
     let series = stated.unwrap_or_else(|| {
-        let y_fields = if matches!(spec.kind, ChartKind::Heatmap) {
+        let y_fields = if matches!(spec.kind, ChartKind::Heatmap) || is_promoted_kind(spec.kind) {
             spec.y_fields.clone()
         } else {
             series_fields_of(spec, rows)
@@ -7211,9 +7223,9 @@ fn non_positive_logarithms(
     let mut count = 0;
     for s in plotted {
         let (scale, format) = if s.secondary {
-            (&form.y2_scale, &spec.y2_format)
+            (&form.y2_scale, spec.y2_format.as_deref())
         } else {
-            (&form.y_scale, &spec.value_format)
+            (&form.y_scale, spec.value_format.as_ref())
         };
         if !matches!(scale, Some(ChartYScale::Log10)) {
             continue;
@@ -7230,7 +7242,7 @@ fn non_positive_logarithms(
                     format!(
                         "'{}' holds {} at '{}'",
                         clamp_text(SUMMARY_MAX_NAME_CHARS, &s.words),
-                        exact_value_text(format.as_ref(), v),
+                        exact_value_text(format, v),
                         clamp_text(SUMMARY_MAX_NAME_CHARS, &row.category)
                     )
                 });
@@ -7274,7 +7286,7 @@ fn lower_admitted(
     let titles = ChartTitles {
         x_title: spec.x_title.as_ref(),
         y_title: spec.y_title.as_ref(),
-        subtitle: spec.subtitle.as_ref(),
+        subtitle: spec.subtitle.as_deref(),
         legend_position: reading.form.legend_position,
         data_labels: spec.data_labels,
         x_scale: reading.form.x_scale,
@@ -7288,9 +7300,9 @@ fn lower_admitted(
         facts: &reading.facts,
         title: spec.title.as_ref(),
         titles: &titles,
-        y2_title: spec.y2_title.as_ref(),
+        y2_title: spec.y2_title.as_deref(),
         value_format: spec.value_format.as_ref(),
-        y2_format: spec.y2_format.as_ref(),
+        y2_format: spec.y2_format.as_deref(),
         style,
         form: &reading.form,
         handles: &handles,
@@ -7850,6 +7862,7 @@ fn declares_an_unread_field(spec: &crate::wire::ChartSpec, reading: &ChartReadin
     );
     let scatter = matches!(spec.kind, ChartKind::Scatter);
     matches!(spec.kind, ChartKind::Heatmap)
+        || is_promoted_kind(spec.kind)
         || (spec.withheld_field.is_some() && !draws_marks(spec.kind))
         || (reading.refusal.is_none() && reading.plotted.iter().any(|s| s.interval.is_some()))
         || (scatter && (spec.size_field.is_some() || spec.path_field.is_some()))
@@ -7909,15 +7922,15 @@ pub fn table_of_read(
     let mut values: Vec<(&str, Option<&Format>)> = Vec::with_capacity(plotted.len());
     for s in plotted {
         let format = if s.secondary {
-            &spec.y2_format
+            spec.y2_format.as_deref()
         } else {
-            &spec.value_format
+            spec.value_format.as_ref()
         };
         columns.push(s.words.clone());
-        values.push((&s.field, format.as_ref()));
+        values.push((&s.field, format));
         for end in s.interval.iter().flat_map(|i| [&i.low, &i.high]) {
             columns.push(end.clone());
-            values.push((end, format.as_ref()));
+            values.push((end, format));
         }
     }
     let table_rows = rows

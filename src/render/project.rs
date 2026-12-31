@@ -582,7 +582,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             value_format: spec.value_format.clone(),
             x_title: map_opt_text(sources, &spec.x_title),
             y_title: map_opt_text(sources, &spec.y_title),
-            subtitle: map_opt_text(sources, &spec.subtitle),
+            subtitle: spec
+                .subtitle
+                .as_deref()
+                .map(|t| Box::new(map_text(sources, t))),
             // Phase 880 — a placement, not text; projects through untouched.
             legend_position: spec.legend_position,
             // Phase 881 — whether the values are written onto the picture.
@@ -648,7 +651,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                     .collect()
             }),
             normalized: spec.normalized,
-            y2_title: map_opt_text(sources, &spec.y2_title),
+            y2_title: spec
+                .y2_title
+                .as_deref()
+                .map(|t| Box::new(map_text(sources, t))),
             y2_format: spec.y2_format.clone(),
             fact_field: spec.fact_field.clone(),
             // Phase 3127 — a donut's centre label is text; the rest are declarations.
@@ -657,7 +663,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             curve: spec.curve,
             markers: spec.markers,
             inner_radius: spec.inner_radius,
-            centre_label: map_opt_text(sources, &spec.centre_label),
+            centre_label: spec
+                .centre_label
+                .as_deref()
+                .map(|t| Box::new(map_text(sources, t))),
             bin_end_field: spec.bin_end_field.clone(),
             // Phase 3128 — `State` keys and a flag, acted on by a live page. This host's page is
             // static: they project through untouched, and the whole axis is drawn.
@@ -676,6 +685,15 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
                     ..region.clone()
                 })
                 .collect(),
+            // Phase 2656 (D106) — six statistical and comparison chart kinds.
+            series2: spec.series2.clone(),
+            stages: spec.stages.clone(),
+            funnel_base: spec.funnel_base,
+            steps: spec.steps.clone(),
+            mover_threshold: spec.mover_threshold,
+            row_field: spec.row_field.clone(),
+            column_field: spec.column_field.clone(),
+            inertia: spec.inertia.clone(),
             // Phase 3129 — a handle's name is text, written beside the line it moves.
             handles: spec
                 .handles

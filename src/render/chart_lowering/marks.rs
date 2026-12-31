@@ -433,7 +433,7 @@ fn lane_frame(
     let titles = ChartTitles {
         x_title: spec.x_title.as_ref(),
         y_title,
-        subtitle: spec.subtitle.as_ref(),
+        subtitle: spec.subtitle.as_deref(),
         ..ChartTitles::default()
     };
     let form = ChartForm {
@@ -939,7 +939,7 @@ impl PlainFrame {
     fn of(spec: &ChartSpec, note: &[String]) -> PlainFrame {
         let (x0, x1, foot) = (MARGIN_RIGHT, W - MARGIN_RIGHT, H - MARGIN_RIGHT);
         let line = |size: f64| text_line_height(size, TEXT_LINE_HEIGHT_FACTOR);
-        let subtitle = spec.subtitle.as_ref();
+        let subtitle = spec.subtitle.as_deref();
         let top = MARGIN_TOP + subtitle.map_or(0.0, |_| line(SUBTITLE_FONT_SIZE));
         let mut above = Vec::new();
         let mut y1 = foot;
