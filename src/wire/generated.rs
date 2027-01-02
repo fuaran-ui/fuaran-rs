@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "e4d34ec6c57006d0a49b585a19d9e2db65ee3e02cfc22d44b29d0a9b6a2201f5";
+pub const IDL_SHA256: &str = "ae90174ae8a343b2259719f2a8bd9a1ba42cae811973d26e70acee826f72a519";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -1125,6 +1125,10 @@ pub struct SparklineSpec {
 pub struct SplitPanelSpec {
     pub children: Vec<Node>,
     pub weight: f64,
+    pub weight_state_key: Option<String>,
+    pub collapsed_state_key: Option<String>,
+    pub min_weight: Option<f64>,
+    pub max_weight: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3644,8 +3648,21 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn split_panel_spec(v: &SplitPanelSpec) -> String {
-        let SplitPanelSpec { children: m_children, weight: m_weight } = v;
-        obj(vec![field("children", enc_list(m_children, node)), field("weight", num(*m_weight))])
+        let SplitPanelSpec { children: m_children, weight: m_weight, weight_state_key: m_weight_state_key, collapsed_state_key: m_collapsed_state_key, min_weight: m_min_weight, max_weight: m_max_weight } = v;
+        let mut f: Vec<Field> = vec![field("children", enc_list(m_children, node)), field("weight", num(*m_weight))];
+        if let Some(x) = m_weight_state_key {
+            f.push(field("weightStateKey", s(x)));
+        }
+        if let Some(x) = m_collapsed_state_key {
+            f.push(field("collapsedStateKey", s(x)));
+        }
+        if let Some(x) = m_min_weight {
+            f.push(field("minWeight", num(*x)));
+        }
+        if let Some(x) = m_max_weight {
+            f.push(field("maxWeight", num(*x)));
+        }
+        obj(f)
     }
 
     pub(in super::super) fn stepper_spec(v: &StepperSpec) -> String {
@@ -5675,7 +5692,13 @@ pub(super) mod gen_decode {
         let fields = as_obj(path, j)?;
         let m_children = field_req(path, fields, "children", &[], "SplitPanel.children: list of Node", |p, j| dec_list(p, j, decode_node_ast))?;
         let m_weight = field_req(path, fields, "weight", &[], "SplitPanel.weight: number", as_float)?;
-        Ok(SplitPanelSpec { children: m_children, weight: m_weight })
+        let m_weight_state_key = field_opt(path, fields, "weightStateKey", &[], dec_string)?;
+        let m_collapsed_state_key = field_opt(path, fields, "collapsedStateKey", &[], dec_string)?;
+        let m_min_weight = field_opt(path, fields, "minWeight", &[], as_float)?;
+        let m_max_weight = field_opt(path, fields, "maxWeight", &[], as_float)?;
+        let v = SplitPanelSpec { children: m_children, weight: m_weight, weight_state_key: m_weight_state_key, collapsed_state_key: m_collapsed_state_key, min_weight: m_min_weight, max_weight: m_max_weight };
+        check_split_panel(path, fields, &v)?;
+        Ok(v)
     }
 
     pub(in super::super) fn decode_stepper_spec(path: &str, j: &JVal) -> DResult<StepperSpec> {
@@ -8688,7 +8711,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Sparkline.source",
     "Kind.SplitPanel",
     "Kind.SplitPanel.children",
+    "Kind.SplitPanel.collapsedStateKey",
+    "Kind.SplitPanel.maxWeight",
+    "Kind.SplitPanel.minWeight",
     "Kind.SplitPanel.weight",
+    "Kind.SplitPanel.weightStateKey",
     "Kind.Stepper",
     "Kind.Stepper.activeStep",
     "Kind.Stepper.children",
@@ -9099,6 +9126,10 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Skeleton", "rows", false),
     ("Sparkline", "source", true),
     ("SplitPanel", "weight", false),
+    ("SplitPanel", "weightStateKey", false),
+    ("SplitPanel", "collapsedStateKey", false),
+    ("SplitPanel", "minWeight", false),
+    ("SplitPanel", "maxWeight", false),
     ("Stepper", "activeStep", true),
     ("SummaryList", "heading", false),
     ("Switch", "autoAdvanceMs", false),

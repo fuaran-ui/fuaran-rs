@@ -656,8 +656,8 @@ impl Walker {
                     }
                 }
             }
+            NodeKind::SplitPanel(s) => self.check_split_panel(id, s),
             NodeKind::Tree(_)
-            | NodeKind::SplitPanel(_)
             | NodeKind::ScrollArea(_)
             | NodeKind::Skeleton(_)
             | NodeKind::Icon(_)
@@ -1928,6 +1928,71 @@ impl Walker {
                 self.push_button_menu_defect(
                     id,
                     format!("menu[{i}].icon must be a non-empty, non-whitespace icon identifier"),
+                );
+            }
+        }
+    }
+
+    fn push_split_panel_defect(&mut self, id: &str, field: &str, problem: String) {
+        self.push(
+            Severity::Error,
+            "FUARAN228",
+            id,
+            format!("splitPanel '{id}' declares invalid {field}: {problem} (Phase 3342, D119)"),
+        );
+    }
+
+    fn check_split_panel(&mut self, id: &str, spec: &crate::wire::SplitPanelSpec) {
+        for (field, opt) in [
+            ("weightStateKey", &spec.weight_state_key),
+            ("collapsedStateKey", &spec.collapsed_state_key),
+        ] {
+            if let Some(k) = opt {
+                if k.trim().is_empty() {
+                    self.push_split_panel_defect(
+                        id,
+                        field,
+                        format!("{field} must be a non-empty state key"),
+                    );
+                } else if k.starts_with("host.") {
+                    self.push_split_panel_defect(
+                        id,
+                        field,
+                        format!("{field} ('{k}') must not start with the reserved 'host.' prefix"),
+                    );
+                }
+            }
+        }
+        let mut min_ok = true;
+        if let Some(v) = spec.min_weight
+            && (!v.is_finite() || !(0.05..=0.95).contains(&v))
+        {
+            self.push_split_panel_defect(
+                id,
+                "minWeight",
+                "minWeight must be a finite number in [0.05, 0.95]".to_string(),
+            );
+            min_ok = false;
+        }
+        let mut max_ok = true;
+        if let Some(v) = spec.max_weight
+            && (!v.is_finite() || !(0.05..=0.95).contains(&v))
+        {
+            self.push_split_panel_defect(
+                id,
+                "maxWeight",
+                "maxWeight must be a finite number in [0.05, 0.95]".to_string(),
+            );
+            max_ok = false;
+        }
+        if min_ok && max_ok {
+            let eff_min = spec.min_weight.unwrap_or(0.05);
+            let eff_max = spec.max_weight.unwrap_or(0.95);
+            if eff_min > eff_max {
+                self.push_split_panel_defect(
+                    id,
+                    "maxWeight",
+                    format!("minWeight ({eff_min}) must not exceed maxWeight ({eff_max})"),
                 );
             }
         }

@@ -114,6 +114,40 @@ body {
   min-width: 0;
 }
 
+.fuaran-split-interactive {
+  align-items: stretch;
+  gap: 0;
+}
+
+.fuaran-split-collapsed {
+  gap: 0;
+}
+
+.fuaran-split-pane-collapsed {
+  overflow: hidden;
+  min-inline-size: 0;
+  inline-size: 0;
+  padding: 0;
+  border-width: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.fuaran-split-divider {
+  flex: 0 0 auto;
+  inline-size: var(--fuaran-split-divider-width, 6px);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  position: relative;
+}
+
+.fuaran-split-collapse-toggle {
+  flex: 0 0 auto;
+  align-self: center;
+  cursor: pointer;
+}
+
 .fuaran-tabs-bar {
   display: flex;
 }
@@ -2552,7 +2586,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:9396e117406f8f8a
+/* fuaran-vocabulary-fingerprint: fv1:027823b46e89aa44
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -2940,6 +2974,50 @@ body {
   border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
   border-radius: var(--fuaran-radius-lg, 8px);
   padding: var(--fuaran-space-md, 12px);
+}
+
+.fuaran-split-divider {
+  background: transparent;
+  margin-inline: var(--fuaran-space-xs, 4px);
+  border-radius: var(--fuaran-radius-sm, 4px);
+  transition: background-color 120ms ease;
+}
+
+.fuaran-split-divider::after {
+  content: "";
+  position: absolute;
+  inset-block: var(--fuaran-space-sm, 8px);
+  inset-inline-start: 50%;
+  inline-size: 2px;
+  transform: translateX(-50%);
+  background: var(--fuaran-tone-default-border, #e5e7eb);
+  border-radius: 1px;
+}
+
+.fuaran-split-divider:hover,
+.fuaran-split-divider:focus-visible {
+  background: var(--fuaran-tone-info-bg, #eff6ff);
+  outline: 2px solid var(--fuaran-focus-ring, #2563eb);
+  outline-offset: 1px;
+}
+
+.fuaran-split-collapse-toggle {
+  background: var(--fuaran-tone-default-bg, #ffffff);
+  color: var(--fuaran-tone-default-fg, #111827);
+  border: var(--fuaran-border-width, 1px) solid var(--fuaran-tone-default-border, #e5e7eb);
+  border-radius: var(--fuaran-radius-sm, 4px);
+  padding-inline: var(--fuaran-space-xs, 4px);
+  padding-block: var(--fuaran-space-xs, 4px);
+  margin-inline-end: var(--fuaran-space-xs, 4px);
+  font-size: var(--fuaran-font-size-xs, 0.75rem);
+  line-height: 1;
+}
+
+.fuaran-split-collapse-toggle:hover,
+.fuaran-split-collapse-toggle:focus-visible {
+  background: var(--fuaran-tone-info-bg, #eff6ff);
+  outline: 2px solid var(--fuaran-focus-ring, #2563eb);
+  outline-offset: 1px;
 }
 
 .fuaran-split-pane:has(> [role="navigation"]),

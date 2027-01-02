@@ -2499,6 +2499,12 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
         "a page holds at least one row",
     ),
     (
+        "SplitPanel",
+        "check_split_panel",
+        Check::Post,
+        "non-blank non-host state keys and finite [0.05, 0.95] weight bounds in order (Phase 3342 / D119)",
+    ),
+    (
         "ChartAnnotationX.Date",
         "check_annotation_date",
         Check::Post,

@@ -934,6 +934,10 @@ fn walk_node_kind(kind: &NodeKind, seeds: &mut HashMap<String, JVal>) {
         NodeKind::SplitPanel(SplitPanelSpec {
             children,
             weight: _,
+            weight_state_key: _,
+            collapsed_state_key: _,
+            min_weight: _,
+            max_weight: _,
         }) => {
             for child in children {
                 walk_node(child, seeds);

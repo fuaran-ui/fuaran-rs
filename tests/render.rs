@@ -2703,3 +2703,64 @@ fn button_menu_preserves_plain_button_and_renders_split_and_pure_disclosure_ssr(
         Some(ProgramReject::Gate(RejectReason::PayloadOutOfBounds { .. }))
     ));
 }
+
+#[test]
+fn split_panel_interactive_and_static_parity() {
+    let static_raw = r#"{"id":"sp-s","kind":{"$type":"SplitPanel","children":[{"id":"l","kind":{"$type":"Text","text":"Left"}},{"id":"r","kind":{"$type":"Text","text":"Right"}}],"weight":0.6}}"#;
+    let static_node = decode_node(static_raw).expect("decode static");
+    let static_html = render_to_html(&static_node, &BindingSources::default());
+    assert!(!static_html.contains(r#"role="separator""#));
+    assert!(!static_html.contains("fuaran-split-interactive"));
+
+    let int_raw = r#"{"id":"sp-i","kind":{"$type":"SplitPanel","children":[{"id":"l","kind":{"$type":"Text","text":"Left"}},{"id":"r","kind":{"$type":"Text","text":"Right"}}],"collapsedStateKey":"wb.collapsed","maxWeight":0.8,"minWeight":0.2,"weight":0.35,"weightStateKey":"wb.weight"}}"#;
+    let int_node = decode_node(int_raw).expect("decode interactive");
+    assert_eq!(fuaran_rs::wire::encode_node(&int_node), int_raw);
+
+    let default_html = render_to_html(&int_node, &BindingSources::default());
+    for want in [
+        "fuaran-layout-split-panel fuaran-split-interactive",
+        r#"role="separator""#,
+        r#"aria-orientation="vertical""#,
+        r#"aria-valuemin="20""#,
+        r#"aria-valuemax="80""#,
+        r#"aria-valuenow="35""#,
+        r#"tabindex="0""#,
+        "fuaran-split-collapse-toggle",
+        r#"aria-expanded="true""#,
+    ] {
+        assert!(
+            default_html.contains(want),
+            "default interactive HTML missing {want}: {default_html}"
+        );
+    }
+
+    let mut clamped_sources = BindingSources::default();
+    clamped_sources
+        .state
+        .insert("wb.weight".to_string(), parse("0.95").unwrap());
+    let clamped_html = render_to_html(&int_node, &clamped_sources);
+    assert!(clamped_html.contains(r#"aria-valuenow="80""#));
+
+    let mut collapsed_sources = BindingSources::default();
+    collapsed_sources
+        .state
+        .insert("wb.weight".to_string(), parse("0.4").unwrap());
+    collapsed_sources
+        .state
+        .insert("wb.collapsed".to_string(), parse("true").unwrap());
+    let collapsed_html = render_to_html(&int_node, &collapsed_sources);
+    for want in [
+        "fuaran-split-collapsed",
+        r#"data-collapsed="true""#,
+        r#"aria-valuenow="0""#,
+        r#"aria-expanded="false""#,
+        r#"aria-hidden="true""#,
+        "flex:0.000000 1 0",
+        "flex:1.000000 1 0",
+    ] {
+        assert!(
+            collapsed_html.contains(want),
+            "collapsed interactive HTML missing {want}: {collapsed_html}"
+        );
+    }
+}

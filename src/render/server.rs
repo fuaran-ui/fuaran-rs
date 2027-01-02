@@ -462,34 +462,169 @@ fn render_kind_into(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr], out: &m
         // Layout — stream containers directly into `out` without subtree copies
         NodeKind::Box(spec) => render_box_into(ctx, spec, out),
         NodeKind::SplitPanel(spec) => {
-            let weight_left = spec.weight.clamp(0.0, 1.0);
-            let weight_right = 1.0 - weight_left;
-            push_open_tag(out, "div", &[("class", s("fuaran-layout-split-panel"))]);
-            push_open_tag(
-                out,
-                "div",
-                &[
-                    ("class", s("fuaran-split-pane fuaran-split-pane-left")),
+            let is_interactive =
+                spec.weight_state_key.is_some() || spec.collapsed_state_key.is_some();
+            if !is_interactive {
+                let weight_left = spec.weight.clamp(0.0, 1.0);
+                let weight_right = 1.0 - weight_left;
+                push_open_tag(out, "div", &[("class", s("fuaran-layout-split-panel"))]);
+                push_open_tag(
+                    out,
+                    "div",
+                    &[
+                        ("class", s("fuaran-split-pane fuaran-split-pane-left")),
+                        ("style", s(format!("flex:{weight_left:.6} 1 0"))),
+                    ],
+                );
+                if let Some(first) = spec.children.first() {
+                    render_node_into(ctx, first, out);
+                }
+                push_close_tag(out, "div");
+                push_open_tag(
+                    out,
+                    "div",
+                    &[
+                        ("class", s("fuaran-split-pane fuaran-split-pane-right")),
+                        ("style", s(format!("flex:{weight_right:.6} 1 0"))),
+                    ],
+                );
+                if let Some(rest) = spec.children.get(1..) {
+                    render_children_into(ctx, rest, out);
+                }
+                push_close_tag(out, "div");
+                push_close_tag(out, "div");
+            } else {
+                let raw_min = spec
+                    .min_weight
+                    .filter(|v| v.is_finite() && (0.05..=0.95).contains(v))
+                    .unwrap_or(0.05);
+                let raw_max = spec
+                    .max_weight
+                    .filter(|v| v.is_finite() && (0.05..=0.95).contains(v))
+                    .unwrap_or(0.95);
+                let (min_w, max_w) = if raw_min <= raw_max {
+                    (raw_min, raw_max)
+                } else {
+                    (0.05, 0.95)
+                };
+                let fallback_w = if spec.weight.is_finite() {
+                    spec.weight
+                } else {
+                    0.5
+                };
+                let state_w = spec
+                    .weight_state_key
+                    .as_deref()
+                    .and_then(|k| ctx.sources.state.get(k))
+                    .and_then(|v| match v {
+                        JVal::Num(n) if n.is_finite() => Some(*n),
+                        _ => None,
+                    });
+                let eff_w = state_w.unwrap_or(fallback_w).clamp(min_w, max_w);
+                let collapsed = spec
+                    .collapsed_state_key
+                    .as_deref()
+                    .and_then(|k| ctx.sources.state.get(k))
+                    .and_then(|v| match v {
+                        JVal::Bool(b) => Some(*b),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                let weight_left = if collapsed { 0.0 } else { eff_w };
+                let weight_right = if collapsed { 1.0 } else { 1.0 - eff_w };
+                let pct_min = (min_w * 100.0 + 0.5).floor() as i64;
+                let pct_max = (max_w * 100.0 + 0.5).floor() as i64;
+                let pct_now = if collapsed {
+                    0
+                } else {
+                    (eff_w * 100.0 + 0.5).floor() as i64
+                };
+
+                let mut outer_attrs = vec![(
+                    "class",
+                    s(if collapsed {
+                        "fuaran-layout-split-panel fuaran-split-interactive fuaran-split-collapsed"
+                    } else {
+                        "fuaran-layout-split-panel fuaran-split-interactive"
+                    }),
+                )];
+                if collapsed {
+                    outer_attrs.push(("data-collapsed", s("true")));
+                }
+                push_open_tag(out, "div", &outer_attrs);
+
+                let mut left_attrs = vec![
+                    (
+                        "class",
+                        s(if collapsed {
+                            "fuaran-split-pane fuaran-split-pane-left fuaran-split-pane-collapsed"
+                        } else {
+                            "fuaran-split-pane fuaran-split-pane-left"
+                        }),
+                    ),
                     ("style", s(format!("flex:{weight_left:.6} 1 0"))),
-                ],
-            );
-            if let Some(first) = spec.children.first() {
-                render_node_into(ctx, first, out);
+                ];
+                if collapsed {
+                    left_attrs.push(("aria-hidden", s("true")));
+                }
+                push_open_tag(out, "div", &left_attrs);
+                if let Some(first) = spec.children.first() {
+                    render_node_into(ctx, first, out);
+                }
+                push_close_tag(out, "div");
+
+                push_open_tag(
+                    out,
+                    "div",
+                    &[
+                        ("class", s("fuaran-split-divider")),
+                        ("role", s("separator")),
+                        ("aria-orientation", s("vertical")),
+                        ("aria-valuemin", s(pct_min.to_string())),
+                        ("aria-valuemax", s(pct_max.to_string())),
+                        ("aria-valuenow", s(pct_now.to_string())),
+                        ("aria-label", s("Resize panes")),
+                        ("tabindex", s("0")),
+                    ],
+                );
+                push_close_tag(out, "div");
+
+                if spec.collapsed_state_key.is_some() {
+                    push_open_tag(
+                        out,
+                        "button",
+                        &[
+                            ("class", s("fuaran-split-collapse-toggle")),
+                            ("type", s("button")),
+                            ("aria-expanded", s(if collapsed { "false" } else { "true" })),
+                            (
+                                "aria-label",
+                                s(if collapsed {
+                                    "Expand pane"
+                                } else {
+                                    "Collapse pane"
+                                }),
+                            ),
+                        ],
+                    );
+                    out.push_str(if collapsed { "\u{25B8}" } else { "\u{25C2}" });
+                    push_close_tag(out, "button");
+                }
+
+                push_open_tag(
+                    out,
+                    "div",
+                    &[
+                        ("class", s("fuaran-split-pane fuaran-split-pane-right")),
+                        ("style", s(format!("flex:{weight_right:.6} 1 0"))),
+                    ],
+                );
+                if let Some(rest) = spec.children.get(1..) {
+                    render_children_into(ctx, rest, out);
+                }
+                push_close_tag(out, "div");
+                push_close_tag(out, "div");
             }
-            push_close_tag(out, "div");
-            push_open_tag(
-                out,
-                "div",
-                &[
-                    ("class", s("fuaran-split-pane fuaran-split-pane-right")),
-                    ("style", s(format!("flex:{weight_right:.6} 1 0"))),
-                ],
-            );
-            if let Some(rest) = spec.children.get(1..) {
-                render_children_into(ctx, rest, out);
-            }
-            push_close_tag(out, "div");
-            push_close_tag(out, "div");
         }
         NodeKind::Tabs(spec) => render_tabs_into(ctx, &node.id, spec, out),
         NodeKind::Stepper(spec) => {

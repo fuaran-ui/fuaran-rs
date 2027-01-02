@@ -182,6 +182,10 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
         NodeKind::SplitPanel(spec) => NodeKind::SplitPanel(SplitPanelSpec {
             children: project_children(sources, &spec.children, depth),
             weight: spec.weight,
+            weight_state_key: spec.weight_state_key.clone(),
+            collapsed_state_key: spec.collapsed_state_key.clone(),
+            min_weight: spec.min_weight,
+            max_weight: spec.max_weight,
         }),
         NodeKind::Tabs(spec) => NodeKind::Tabs(TabsSpec {
             children: project_children(sources, &spec.children, depth),

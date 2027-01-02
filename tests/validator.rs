@@ -562,3 +562,53 @@ fn button_invalid_action_menu_reports_fuaran227() {
         "expected 2 FUARAN227 findings (blank label + blank icon), got {item_findings:?}"
     );
 }
+
+#[test]
+fn split_panel_fuaran228_and_decode_refusals() {
+    for (raw, expected_path) in [
+        (
+            r#"{"id":"r0","kind":{"$type":"SplitPanel","children":[],"weight":0.5,"weightStateKey":"   "}}"#,
+            "$.kind.weightStateKey",
+        ),
+        (
+            r#"{"id":"r1","kind":{"$type":"SplitPanel","children":[],"weight":0.5,"weightStateKey":"host.split"}}"#,
+            "$.kind.weightStateKey",
+        ),
+        (
+            r#"{"id":"r2","kind":{"$type":"SplitPanel","children":[],"collapsedStateKey":"host.nav","weight":0.5}}"#,
+            "$.kind.collapsedStateKey",
+        ),
+        (
+            r#"{"id":"r3","kind":{"$type":"SplitPanel","children":[],"maxWeight":0.3,"minWeight":0.7,"weight":0.5,"weightStateKey":"pane.w"}}"#,
+            "$.kind.maxWeight",
+        ),
+        (
+            r#"{"id":"r4","kind":{"$type":"SplitPanel","children":[],"minWeight":0.01,"weight":0.5,"weightStateKey":"pane.w"}}"#,
+            "$.kind.minWeight",
+        ),
+    ] {
+        let err = fuaran_rs::wire::decode_node(raw).expect_err("expected WRONG_TYPE");
+        assert_eq!(err.code, fuaran_rs::wire::DecodeErrorCode::WrongType);
+        assert_eq!(err.path, expected_path);
+    }
+
+    let mut bad = fuaran_rs::wire::decode_node(
+        r#"{"id":"sp-bad","kind":{"$type":"SplitPanel","children":[],"weight":0.5}}"#,
+    )
+    .unwrap();
+    if let fuaran_rs::wire::NodeKind::SplitPanel(ref mut spec) = bad.kind {
+        spec.weight_state_key = Some("host.split".to_string());
+        spec.collapsed_state_key = Some("  ".to_string());
+        spec.min_weight = Some(0.7);
+        spec.max_weight = Some(0.3);
+    }
+    let findings = fuaran_rs::validator::validate(&bad);
+    assert!(
+        findings
+            .iter()
+            .filter(|f| f.code == "FUARAN228" && f.node_id == "sp-bad")
+            .count()
+            >= 3,
+        "expected >= 3 FUARAN228 findings, got {findings:?}"
+    );
+}

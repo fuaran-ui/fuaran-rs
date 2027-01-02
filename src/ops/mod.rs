@@ -696,6 +696,116 @@ fn update_field(field: &str, value: &JVal, kind: &NodeKind) -> UpdateOutcome {
                     ..s.clone()
                 })
             }),
+            "WeightStateKey" => {
+                if matches!(value, JVal::Null) {
+                    UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                        crate::wire::SplitPanelSpec {
+                            weight_state_key: None,
+                            ..s.clone()
+                        },
+                    )))
+                } else {
+                    match coerce::string(value) {
+                        Ok(k) if k.trim().is_empty() => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'weightStateKey' must be a non-empty string".into(),
+                        ),
+                        Ok(k) if k.starts_with("host.") => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'weightStateKey' must not start with 'host.'".into(),
+                        ),
+                        Ok(k) => UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                            crate::wire::SplitPanelSpec {
+                                weight_state_key: Some(k),
+                                ..s.clone()
+                            },
+                        ))),
+                        Err(e) => UpdateOutcome::TypeMismatch(e),
+                    }
+                }
+            }
+            "CollapsedStateKey" => {
+                if matches!(value, JVal::Null) {
+                    UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                        crate::wire::SplitPanelSpec {
+                            collapsed_state_key: None,
+                            ..s.clone()
+                        },
+                    )))
+                } else {
+                    match coerce::string(value) {
+                        Ok(k) if k.trim().is_empty() => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'collapsedStateKey' must be a non-empty string".into(),
+                        ),
+                        Ok(k) if k.starts_with("host.") => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'collapsedStateKey' must not start with 'host.'".into(),
+                        ),
+                        Ok(k) => UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                            crate::wire::SplitPanelSpec {
+                                collapsed_state_key: Some(k),
+                                ..s.clone()
+                            },
+                        ))),
+                        Err(e) => UpdateOutcome::TypeMismatch(e),
+                    }
+                }
+            }
+            "MinWeight" => {
+                if matches!(value, JVal::Null) {
+                    UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                        crate::wire::SplitPanelSpec {
+                            min_weight: None,
+                            ..s.clone()
+                        },
+                    )))
+                } else {
+                    match coerce::float(value) {
+                        Ok(x) if !x.is_finite() || !(0.05..=0.95).contains(&x) => {
+                            UpdateOutcome::TypeMismatch(
+                                "SplitPanel 'minWeight' must be a finite number in [0.05, 0.95]"
+                                    .into(),
+                            )
+                        }
+                        Ok(x) if x > s.max_weight.unwrap_or(0.95) => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'minWeight' must not exceed 'maxWeight'".into(),
+                        ),
+                        Ok(x) => UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                            crate::wire::SplitPanelSpec {
+                                min_weight: Some(x),
+                                ..s.clone()
+                            },
+                        ))),
+                        Err(e) => UpdateOutcome::TypeMismatch(e),
+                    }
+                }
+            }
+            "MaxWeight" => {
+                if matches!(value, JVal::Null) {
+                    UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                        crate::wire::SplitPanelSpec {
+                            max_weight: None,
+                            ..s.clone()
+                        },
+                    )))
+                } else {
+                    match coerce::float(value) {
+                        Ok(x) if !x.is_finite() || !(0.05..=0.95).contains(&x) => {
+                            UpdateOutcome::TypeMismatch(
+                                "SplitPanel 'maxWeight' must be a finite number in [0.05, 0.95]"
+                                    .into(),
+                            )
+                        }
+                        Ok(x) if s.min_weight.unwrap_or(0.05) > x => UpdateOutcome::TypeMismatch(
+                            "SplitPanel 'maxWeight' must not be less than 'minWeight'".into(),
+                        ),
+                        Ok(x) => UpdateOutcome::Updated(Box::new(NodeKind::SplitPanel(
+                            crate::wire::SplitPanelSpec {
+                                max_weight: Some(x),
+                                ..s.clone()
+                            },
+                        ))),
+                        Err(e) => UpdateOutcome::TypeMismatch(e),
+                    }
+                }
+            }
             "Children" => NotSupported,
             _ => UnknownField,
         },

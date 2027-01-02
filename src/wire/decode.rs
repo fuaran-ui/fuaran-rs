@@ -5048,6 +5048,60 @@ pub(super) fn check_grid_near_misses(path: &str, fields: &Fields) -> DResult<()>
     check_near_misses(path, fields, GRID_NEAR_MISSES)
 }
 
+/// Phase 3342 (D119) — interactive `SplitPanel` invariants on
+/// `weightStateKey`, `collapsedStateKey`, `minWeight`, and `maxWeight`.
+pub(super) fn check_split_panel(
+    path: &str,
+    _fields: &Fields,
+    spec: &SplitPanelSpec,
+) -> DResult<()> {
+    let check_key = |field: &str, opt: &Option<String>| -> DResult<()> {
+        if let Some(k) = opt {
+            if k.trim().is_empty() {
+                return Err(wrong_type(
+                    &format!("{path}.{field}"),
+                    "non-empty, non-whitespace State key",
+                ));
+            }
+            if k.starts_with("host.") {
+                return Err(wrong_type(
+                    &format!("{path}.{field}"),
+                    "user-owned State key not starting with reserved 'host.' prefix",
+                ));
+            }
+        }
+        Ok(())
+    };
+    check_key("weightStateKey", &spec.weight_state_key)?;
+    check_key("collapsedStateKey", &spec.collapsed_state_key)?;
+
+    if let Some(v) = spec.min_weight
+        && (!v.is_finite() || !(0.05..=0.95).contains(&v))
+    {
+        return Err(wrong_type(
+            &format!("{path}.minWeight"),
+            "a finite number in [0.05, 0.95]",
+        ));
+    }
+    if let Some(v) = spec.max_weight
+        && (!v.is_finite() || !(0.05..=0.95).contains(&v))
+    {
+        return Err(wrong_type(
+            &format!("{path}.maxWeight"),
+            "a finite number in [0.05, 0.95]",
+        ));
+    }
+    let eff_min = spec.min_weight.unwrap_or(0.05);
+    let eff_max = spec.max_weight.unwrap_or(0.95);
+    if eff_min > eff_max {
+        return Err(wrong_type(
+            &format!("{path}.maxWeight"),
+            "a bound >= minWeight",
+        ));
+    }
+    Ok(())
+}
+
 /// `DataGrid.pageSize` and Phase 3340 (D117) treegrid invariants on
 /// `parentKeyField` and `expandedStateKey`.
 pub(super) fn check_grid(path: &str, _fields: &Fields, spec: &GridSpec) -> DResult<()> {
