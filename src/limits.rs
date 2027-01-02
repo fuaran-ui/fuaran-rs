@@ -146,6 +146,9 @@ pub const MAX_SKELETON_ROWS: i64 = 10_000;
 /// Maximum nesting depth for markdown blockquotes, lists, inline links/images, and autolinks (§21.10).
 pub const MAX_MARKDOWN_DEPTH: usize = 32;
 
+/// Maximum secondary action items on ONE `Button.menu` (§21.13, Phase 3341 / D118).
+pub const MAX_BUTTON_MENU_ITEMS: usize = 32;
+
 /// Maximum UTF-8 **byte** length of one whole input document (§21.7).
 ///
 /// The five structural limits compose MULTIPLICATIVELY, and a document that

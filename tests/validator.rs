@@ -521,3 +521,44 @@ fn treegrid_invalid_parent_key_or_expanded_state_key_reports_fuaran226() {
         "unexpected FUARAN226 on valid treegrid: {findings:?}"
     );
 }
+
+#[test]
+fn button_invalid_action_menu_reports_fuaran227() {
+    use fuaran_rs::wire::{Action, ButtonMenuItem, NodeKind, TextSource, ToneVariant, decode_node};
+
+    let mut empty_btn = decode_node(
+        r#"{"id":"btn-bad","kind":{"$type":"Button","label":"Actions","onClick":{"$type":"Print"}}}"#,
+    )
+    .expect("base button decodes");
+    if let NodeKind::Button(ref mut spec) = empty_btn.kind {
+        spec.on_click = None;
+        spec.menu.clear();
+    }
+    let findings = fuaran_rs::validator::validate(&empty_btn);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "FUARAN227" && f.node_id == "btn-bad"),
+        "expected FUARAN227 on empty button, got {findings:?}"
+    );
+
+    let mut blank_item_btn = empty_btn.clone();
+    if let NodeKind::Button(ref mut spec) = blank_item_btn.kind {
+        spec.menu.push(ButtonMenuItem {
+            action: Action::Print,
+            disabled: false,
+            icon: Some("   ".to_string()),
+            label: TextSource::Literal("  ".to_string()),
+            tone: ToneVariant::Default,
+        });
+    }
+    let item_findings = fuaran_rs::validator::validate(&blank_item_btn);
+    assert_eq!(
+        item_findings
+            .iter()
+            .filter(|f| f.code == "FUARAN227")
+            .count(),
+        2,
+        "expected 2 FUARAN227 findings (blank label + blank icon), got {item_findings:?}"
+    );
+}

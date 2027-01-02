@@ -189,6 +189,16 @@ fn payload_str<'a>(payload: &'a BTreeMap<String, LiveValue>, key: &str) -> Optio
     }
 }
 
+fn payload_menu_index(payload: &BTreeMap<String, LiveValue>) -> Option<Result<usize, ()>> {
+    let raw = payload.get("menuIndex")?;
+    match raw {
+        LiveValue::Num(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => {
+            usize::try_from(*n as i64).map(Ok).ok().or(Some(Err(())))
+        }
+        _ => Some(Err(())),
+    }
+}
+
 /// Check the payload is inside the node's value space, so far as this host can
 /// decide it **without** binding context. A dynamically-sourced option list is
 /// accepted here and bounded downstream against the live sources; refusing it
@@ -196,6 +206,19 @@ fn payload_str<'a>(payload: &'a BTreeMap<String, LiveValue>, key: &str) -> Optio
 fn bounds_check(node: &Node, event: &LiveEvent) -> Result<(), RejectReason> {
     let empty = BindingSources::default();
     match &node.kind {
+        NodeKind::Button(spec) if event.event == "click" => {
+            if let Some(parsed) = payload_menu_index(&event.payload) {
+                match parsed {
+                    Ok(idx) if idx < spec.menu.len() => Ok(()),
+                    _ => Err(RejectReason::PayloadOutOfBounds {
+                        node_id: event.node_id.clone(),
+                        detail: "menuIndex is out of bounds for this button's menu".into(),
+                    }),
+                }
+            } else {
+                Ok(())
+            }
+        }
         NodeKind::Select(spec) if event.event == "change" => {
             let Some(chosen) = payload_str(&event.payload, "value") else {
                 return Ok(());
@@ -275,6 +298,23 @@ fn bounds_check(node: &Node, event: &LiveEvent) -> Result<(), RejectReason> {
 /// closes the cross-host divergence this comment used to record as open. The
 /// resulting step is inert and, per the same section, is **not** a refusal.
 pub fn resolve_action(node: &Node, event: &LiveEvent) -> Option<Action> {
+    if let NodeKind::Button(spec) = &node.kind
+        && event.event == "click"
+    {
+        let btn_disabled = spec.disabled.as_ref().is_some_and(|d| {
+            crate::render::bindings::try_bool(&BindingSources::default(), d) == Some(true)
+        });
+        if btn_disabled {
+            return None;
+        }
+        if let Some(Ok(idx)) = payload_menu_index(&event.payload) {
+            return spec
+                .menu
+                .get(idx)
+                .filter(|item| !item.disabled)
+                .map(|item| item.action.clone());
+        }
+    }
     handler_for(node, &event.event).cloned()
 }
 
@@ -282,7 +322,12 @@ pub fn resolve_action(node: &Node, event: &LiveEvent) -> Option<Action> {
 /// `handler`, and the one place the kind-to-event table that carries an action is written.
 pub(crate) fn handler_for<'n>(node: &'n Node, event: &str) -> Option<&'n Action> {
     match &node.kind {
-        NodeKind::Button(spec) if event == "click" => Some(&spec.on_click),
+        NodeKind::Button(spec) if event == "click" => spec.on_click.as_ref(),
+        NodeKind::Button(spec) => event
+            .strip_prefix("menu:")
+            .and_then(|idx| idx.parse::<usize>().ok())
+            .and_then(|i| spec.menu.get(i))
+            .map(|item| &item.action),
         NodeKind::Form(spec) if event == "submit" => Some(&spec.on_submit),
         _ => None,
     }

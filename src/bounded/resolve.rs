@@ -291,6 +291,9 @@ fn resolve_kind(sources: &BindingSources, kind: &NodeKind) -> NodeKind {
             let mut spec = spec.clone();
             spec.label = resolve_text(sources, &spec.label);
             spec.disabled = subst_opt(sources, &spec.disabled);
+            for item in &mut spec.menu {
+                item.label = resolve_text(sources, &item.label);
+            }
             NodeKind::Button(spec)
         }
         NodeKind::Select(spec) => {

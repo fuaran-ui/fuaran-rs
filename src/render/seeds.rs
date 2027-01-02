@@ -63,19 +63,19 @@ use std::collections::HashMap;
 use crate::canonical::JVal;
 use crate::render::BindingSources;
 use crate::wire::{
-    Accessibility, Action, BadgeSpec, Binding, BoxSpec, ButtonSpec, CalloutSpec, CellKindErased,
-    ChartAnnotation, ChartHandle, ChartRegion, ChartSeriesSpec, ChartSpec, CodeBlockSpec,
-    ColumnErased, CompareRule, CustomSpec, DataSource, DisclosureSpec, DividerSpec, DrawStyle,
-    DrawingHandle, DrawingSpec, EmbedSpec, ErrorBoundarySpec, FactSpec, FieldRule, FileUploadSpec,
-    FilterSpec, FormField, FormFieldKind, FormSpec, FragmentArg, FragmentDeclSpec, FragmentRefSpec,
-    GridSpec, HeadingSpec, I18nArg, IconSpec, ImageSpec, KeyBinding, LabelValueRowSpec, LinkSpec,
-    ListSpec, MapMarker, MapSpec, MarkdownCitation, MarkdownSpec, MathSpec, MediaKind, MediaSpec,
-    MetricComparison, MetricSpec, ModalSpec, MountSpec, Node, NodeKind, ProgressSpec, Row,
-    RowAction, ScrollAreaSpec, SelectOption, SelectSpec, Shape, SkeletonSpec, SparklineSpec,
-    SplitPanelSpec, SrcSetEntry, StateBehaviour, StaticRows, StaticValue, StepperSpec,
-    SummaryListSpec, SwitchCase, SwitchCondition, SwitchSpec, TabHeader, TableCitation, TabsSpec,
-    TextSource, TextSpec, ToastSpec, ToggleSpec, TrackEntry, TransformParam, TransformSource,
-    TreeItem, TreeSpec,
+    Accessibility, Action, BadgeSpec, Binding, BoxSpec, ButtonMenuItem, ButtonSpec, CalloutSpec,
+    CellKindErased, ChartAnnotation, ChartHandle, ChartRegion, ChartSeriesSpec, ChartSpec,
+    CodeBlockSpec, ColumnErased, CompareRule, CustomSpec, DataSource, DisclosureSpec, DividerSpec,
+    DrawStyle, DrawingHandle, DrawingSpec, EmbedSpec, ErrorBoundarySpec, FactSpec, FieldRule,
+    FileUploadSpec, FilterSpec, FormField, FormFieldKind, FormSpec, FragmentArg, FragmentDeclSpec,
+    FragmentRefSpec, GridSpec, HeadingSpec, I18nArg, IconSpec, ImageSpec, KeyBinding,
+    LabelValueRowSpec, LinkSpec, ListSpec, MapMarker, MapSpec, MarkdownCitation, MarkdownSpec,
+    MathSpec, MediaKind, MediaSpec, MetricComparison, MetricSpec, ModalSpec, MountSpec, Node,
+    NodeKind, ProgressSpec, Row, RowAction, ScrollAreaSpec, SelectOption, SelectSpec, Shape,
+    SkeletonSpec, SparklineSpec, SplitPanelSpec, SrcSetEntry, StateBehaviour, StaticRows,
+    StaticValue, StepperSpec, SummaryListSpec, SwitchCase, SwitchCondition, SwitchSpec, TabHeader,
+    TableCitation, TabsSpec, TextSource, TextSpec, ToastSpec, ToggleSpec, TrackEntry,
+    TransformParam, TransformSource, TreeItem, TreeSpec,
 };
 
 /// The HOST-OWNED state namespace (§12). A tree-originated write naming one of
@@ -256,13 +256,28 @@ fn walk_node_kind(kind: &NodeKind, seeds: &mut HashMap<String, JVal>) {
             icon: _,
             disabled,
             affordance: _,
+            menu,
         }) => {
-            // "affordance" < "disabled" < "icon" < "label" < "onClick"
+            // "affordance" < "disabled" < "icon" < "label" < "menu" < "onClick"
             if let Some(d) = disabled {
                 walk_binding(d, seeds);
             }
             walk_text_source(label, seeds);
-            walk_action(on_click, seeds);
+            for ButtonMenuItem {
+                action,
+                disabled: _,
+                icon: _,
+                label: item_label,
+                tone: _,
+            } in menu
+            {
+                // "action" < "disabled" < "icon" < "label" < "tone"
+                walk_action(action, seeds);
+                walk_text_source(item_label, seeds);
+            }
+            if let Some(a) = on_click {
+                walk_action(a, seeds);
+            }
         }
         NodeKind::Callout(CalloutSpec {
             body,

@@ -130,6 +130,52 @@ impl Session {
                 missing_capabilities: vec![],
             });
         }
+        if let crate::wire::NodeKind::Button(spec) = &node.kind {
+            let btn_disabled = matches!(
+                &spec.disabled,
+                Some(crate::wire::Binding::Static {
+                    value: crate::wire::StaticValue::Ast(crate::canonical::JVal::Bool(true)),
+                })
+            );
+            if btn_disabled {
+                return Err(Reject {
+                    reason: RejectReason::DispatchDenied,
+                    node_id: ev.node_id.clone(),
+                    message: format!("button '{}' is disabled", ev.node_id),
+                    missing_capabilities: vec![],
+                });
+            }
+            if !ev.payload.is_empty()
+                && let Ok(crate::canonical::JVal::Obj(members)) =
+                    crate::canonical::parse(&ev.payload)
+                && let Some((_, raw_idx)) = members.iter().find(|(k, _)| k == "menuIndex")
+            {
+                let parsed_idx = match raw_idx {
+                    crate::canonical::JVal::Num(n)
+                        if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 =>
+                    {
+                        usize::try_from(*n as i64).ok()
+                    }
+                    _ => None,
+                };
+                let Some(item) = parsed_idx.and_then(|i| spec.menu.get(i)) else {
+                    return Err(Reject {
+                        reason: RejectReason::IllegitimateEvent,
+                        node_id: ev.node_id.clone(),
+                        message: format!("menuIndex is out of range for Button '{}'", ev.node_id),
+                        missing_capabilities: vec![],
+                    });
+                };
+                if item.disabled {
+                    return Err(Reject {
+                        reason: RejectReason::DispatchDenied,
+                        node_id: ev.node_id.clone(),
+                        message: format!("button '{}' menu item is disabled", ev.node_id),
+                        missing_capabilities: vec![],
+                    });
+                }
+            }
+        }
 
         let ops = (self.handler)(&self.tree, ev).map_err(|e| Reject {
             reason: RejectReason::DispatchDenied,

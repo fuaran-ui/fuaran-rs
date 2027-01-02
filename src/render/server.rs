@@ -1678,27 +1678,206 @@ fn render_kind_leaf(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> Stri
         NodeKind::Form(spec) => render_form(ctx, spec),
         NodeKind::Filters(specs) => render_filters(ctx, specs),
         NodeKind::Button(spec) => {
-            let unwired = contains_unwired_action(&spec.on_click);
             let variant_class = button_variant_var(&node.style);
-            let class_name = if unwired {
-                format!("fuaran-button fuaran-button-{variant_class} fuaran-button-unwired")
-            } else {
-                format!("fuaran-button fuaran-button-{variant_class}")
-            };
             let is_disabled = spec
                 .disabled
                 .as_ref()
                 .is_some_and(|d| try_bool(ctx.sources, d) == Some(true));
-            let mut attrs: Vec<Attr> = vec![("class", s(class_name))];
-            if unwired {
-                attrs.push(("title", s(UNWIRED_TOOLTIP)));
+            let label_text = render_text(ctx.sources, &spec.label);
+
+            if spec.menu.is_empty() {
+                let unwired = spec.on_click.as_ref().is_some_and(contains_unwired_action);
+                let class_name = if unwired {
+                    format!("fuaran-button fuaran-button-{variant_class} fuaran-button-unwired")
+                } else {
+                    format!("fuaran-button fuaran-button-{variant_class}")
+                };
+                let mut attrs: Vec<Attr> = vec![("class", s(class_name))];
+                if unwired {
+                    attrs.push(("title", s(UNWIRED_TOOLTIP)));
+                }
+                // Before `disabled`, matching the reference server renderer's order.
+                attrs.extend_from_slice(semantic_attrs);
+                if is_disabled {
+                    attrs.push(("disabled", AttrVal::Flag(true)));
+                }
+                return text_el("button", &attrs, &label_text);
             }
-            // Before `disabled`, matching the reference server renderer's order.
-            attrs.extend_from_slice(semantic_attrs);
-            if is_disabled {
-                attrs.push(("disabled", AttrVal::Flag(true)));
+
+            // Phase 3341 (D118; WIRE_FORMAT §3.6.54) — deterministic zero-JS `<details>`
+            // disclosure floor matching F# `ElementPlan.InputPlan.button`.
+            let base_btn_class = format!("fuaran-button fuaran-button-{variant_class}");
+            let icon_span = |ic: Option<&str>| -> String {
+                match ic {
+                    Some(name) if !name.is_empty() => el(
+                        "span",
+                        &[
+                            ("class", s("fuaran-icon fuaran-button-icon")),
+                            ("data-icon", s(name)),
+                            ("aria-hidden", s("true")),
+                        ],
+                        "",
+                    ),
+                    _ => String::new(),
+                }
+            };
+            let chevron_html = text_el(
+                "span",
+                &[
+                    ("class", s("fuaran-button-menu-chevron")),
+                    ("aria-hidden", s("true")),
+                ],
+                "\u{25be}",
+            );
+
+            let mut items_html = String::new();
+            for (idx, item) in spec.menu.iter().enumerate() {
+                let item_label = render_text(ctx.sources, &item.label);
+                let item_disabled = is_disabled || item.disabled;
+                let item_class = if item.tone == ToneVariant::Default {
+                    "fuaran-button-menu-item".to_string()
+                } else {
+                    format!(
+                        "fuaran-button-menu-item fuaran-button-menu-item-{}",
+                        tone_var(item.tone)
+                    )
+                };
+                let mut item_attrs: Vec<Attr> = vec![
+                    ("class", s(item_class)),
+                    ("type", s("button")),
+                    ("role", s("menuitem")),
+                    ("data-menu-index", s(idx.to_string())),
+                ];
+                if let Action::CommitLocal { node_id } = &item.action {
+                    item_attrs.push(("data-fuaran-commit", s(node_id.as_str())));
+                }
+                if item_disabled {
+                    item_attrs.push(("aria-disabled", s("true")));
+                    item_attrs.push(("disabled", AttrVal::Flag(true)));
+                }
+                let item_icon = icon_span(item.icon.as_deref());
+                if item_icon.is_empty() {
+                    items_html.push_str(&text_el("button", &item_attrs, &item_label));
+                } else {
+                    items_html.push_str(&el(
+                        "button",
+                        &item_attrs,
+                        &format!("{item_icon}{}", escape_text(&item_label)),
+                    ));
+                }
             }
-            text_el("button", &attrs, &render_text(ctx.sources, &spec.label))
+
+            let menu_list_html = el(
+                "div",
+                &[("class", s("fuaran-button-menu-list")), ("role", s("menu"))],
+                &items_html,
+            );
+
+            let btn_icon_html = icon_span(spec.icon.as_deref());
+            match &spec.on_click {
+                None => {
+                    let details_class = if is_disabled {
+                        "fuaran-button-menu fuaran-button-menu-disabled"
+                    } else {
+                        "fuaran-button-menu"
+                    };
+                    let mut details_attrs: Vec<Attr> = vec![("class", s(details_class))];
+                    if is_disabled {
+                        details_attrs.push(("aria-disabled", s("true")));
+                    }
+                    let mut summary_attrs: Vec<Attr> = vec![(
+                        "class",
+                        s(format!("{base_btn_class} fuaran-button-menu-trigger")),
+                    )];
+                    summary_attrs.extend_from_slice(semantic_attrs);
+                    if is_disabled {
+                        summary_attrs.push(("aria-disabled", s("true")));
+                        summary_attrs.push(("tabindex", s("-1")));
+                    }
+                    let summary_inner =
+                        format!("{btn_icon_html}{}{chevron_html}", escape_text(&label_text));
+                    el(
+                        "details",
+                        &details_attrs,
+                        &format!(
+                            "{}{menu_list_html}",
+                            el("summary", &summary_attrs, &summary_inner)
+                        ),
+                    )
+                }
+                Some(primary_action) => {
+                    let mut primary_attrs: Vec<Attr> = vec![
+                        (
+                            "class",
+                            s(format!("{base_btn_class} fuaran-button-split-primary")),
+                        ),
+                        ("type", s("button")),
+                    ];
+                    if let Action::CommitLocal { node_id } = primary_action {
+                        primary_attrs.push(("data-fuaran-commit", s(node_id.as_str())));
+                    }
+                    primary_attrs.extend_from_slice(semantic_attrs);
+                    if is_disabled {
+                        primary_attrs.push(("disabled", AttrVal::Flag(true)));
+                    }
+                    let primary_html = if btn_icon_html.is_empty() {
+                        text_el("button", &primary_attrs, &label_text)
+                    } else {
+                        el(
+                            "button",
+                            &primary_attrs,
+                            &format!("{btn_icon_html}{}", escape_text(&label_text)),
+                        )
+                    };
+
+                    let more_label = if label_text.trim().is_empty() {
+                        "More actions".to_string()
+                    } else {
+                        format!("More actions for {label_text}")
+                    };
+                    let mut summary_attrs: Vec<Attr> = vec![
+                        (
+                            "class",
+                            s(format!(
+                                "{base_btn_class} fuaran-button-menu-trigger fuaran-button-split-trigger"
+                            )),
+                        ),
+                        ("aria-label", s(more_label)),
+                    ];
+                    if is_disabled {
+                        summary_attrs.push(("aria-disabled", s("true")));
+                        summary_attrs.push(("tabindex", s("-1")));
+                    }
+                    let mut details_attrs: Vec<Attr> = vec![("class", s("fuaran-button-menu"))];
+                    if is_disabled {
+                        details_attrs.push(("aria-disabled", s("true")));
+                    }
+                    let disclosure_html = el(
+                        "details",
+                        &details_attrs,
+                        &format!(
+                            "{}{menu_list_html}",
+                            el("summary", &summary_attrs, &chevron_html)
+                        ),
+                    );
+
+                    let split_class = if is_disabled {
+                        "fuaran-button-split fuaran-button-menu-disabled"
+                    } else {
+                        "fuaran-button-split"
+                    };
+                    let mut split_attrs: Vec<Attr> =
+                        vec![("class", s(split_class)), ("role", s("group"))];
+                    if is_disabled {
+                        split_attrs.push(("aria-disabled", s("true")));
+                    }
+                    el(
+                        "div",
+                        &split_attrs,
+                        &format!("{primary_html}{disclosure_html}"),
+                    )
+                }
+            }
         }
         NodeKind::FileUpload(spec) => {
             let accept = if spec.accept.is_empty() {

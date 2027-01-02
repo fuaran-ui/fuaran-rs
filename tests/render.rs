@@ -2600,3 +2600,106 @@ fn treegrid_renders_aria_levels_static_expanded_floor_seeded_collapse_and_cycle_
         "{flat_html}"
     );
 }
+
+// Phase 3341 (D118) — compact secondary action menu and split-button on `Button.menu`.
+#[test]
+fn button_menu_preserves_plain_button_and_renders_split_and_pure_disclosure_ssr() {
+    use fuaran_rs::bounded::{BoundedProgram, LiveEvent, LiveValue, ProgramReject, RejectReason};
+    use std::collections::BTreeMap;
+
+    // 1. Plain single-action button remains byte- and HTML-identical.
+    let plain_json =
+        r#"{"id":"b-plain","kind":{"$type":"Button","label":"Save","onClick":{"$type":"Print"}}}"#;
+    let plain_node = node(plain_json);
+    assert_eq!(encode_node(&plain_node), plain_json);
+    let plain_html = render_to_html(&plain_node, &BindingSources::default());
+    assert!(!plain_html.contains("<details"), "{plain_html}");
+    assert!(
+        plain_html
+            .contains(r#"<button class="fuaran-button fuaran-button-secondary">Save</button>"#),
+        "{plain_html}"
+    );
+
+    // 2. Split button (onClick + menu) round-trips canonically and emits `<div class="fuaran-button-split" role="group">`.
+    let split_json = r#"{"id":"b-split","kind":{"$type":"Button","icon":"play","label":"Run report","menu":[{"action":{"$type":"SetState","key":"status","value":"scheduled"},"icon":"clock","label":"Schedule"},{"action":{"$type":"SetState","key":"status","value":"archived"},"disabled":true,"label":"Archive"},{"action":{"$type":"SetState","key":"status","value":"deleted"},"label":"Delete","tone":"Critical"}],"onClick":{"$type":"SetState","key":"status","value":"ran"}},"style":{"appearance":"Solid","tone":"Brand"}}"#;
+    let split_node = node(split_json);
+    assert_eq!(encode_node(&split_node), split_json);
+    let split_html = render_to_html(&split_node, &BindingSources::default());
+    assert!(
+        split_html.contains(r#"<div class="fuaran-button-split" role="group">"#),
+        "{split_html}"
+    );
+    assert!(
+        split_html.contains(r#"aria-label="More actions for Run report""#),
+        "{split_html}"
+    );
+    assert!(
+        split_html.contains(r#"<details class="fuaran-button-menu">"#),
+        "{split_html}"
+    );
+    assert!(
+        split_html.contains("fuaran-button-menu-item-critical"),
+        "{split_html}"
+    );
+    assert!(
+        split_html.contains(r#"aria-disabled="true" disabled"#),
+        "{split_html}"
+    );
+
+    // 3. BoundedProgram enforces default-deny `can_dispatch` on menu items, inert disabled items, and bounds checks.
+    let mut denied_prog = BoundedProgram::new(split_node.clone());
+    let mut p0 = BTreeMap::new();
+    p0.insert("menuIndex".to_string(), LiveValue::Num(0.0));
+    let denied_out = denied_prog.handle_event(&LiveEvent {
+        node_id: "b-split".to_string(),
+        event: "click".to_string(),
+        payload: p0.clone(),
+    });
+    assert!(
+        matches!(
+            denied_out.rejected,
+            Some(ProgramReject::Gate(RejectReason::DispatchDenied { .. }))
+        ),
+        "expected default-deny DispatchDenied on menuIndex 0, got {:?}",
+        denied_out.rejected
+    );
+
+    let mut allowed_prog = BoundedProgram::new(split_node).with_dispatch_gate(|_| true);
+    let ok_out = allowed_prog.handle_event(&LiveEvent {
+        node_id: "b-split".to_string(),
+        event: "click".to_string(),
+        payload: p0,
+    });
+    assert!(ok_out.rejected.is_none());
+    assert_eq!(
+        allowed_prog.store().state.get("status"),
+        Some(&parse(r#""scheduled""#).unwrap())
+    );
+
+    // Disabled menuIndex 1 is inert (does not mutate status)
+    let mut p1 = BTreeMap::new();
+    p1.insert("menuIndex".to_string(), LiveValue::Num(1.0));
+    let dis_out = allowed_prog.handle_event(&LiveEvent {
+        node_id: "b-split".to_string(),
+        event: "click".to_string(),
+        payload: p1,
+    });
+    assert!(dis_out.rejected.is_none());
+    assert_eq!(
+        allowed_prog.store().state.get("status"),
+        Some(&parse(r#""scheduled""#).unwrap())
+    );
+
+    // Out-of-bounds menuIndex 9 is rejected
+    let mut p9 = BTreeMap::new();
+    p9.insert("menuIndex".to_string(), LiveValue::Num(9.0));
+    let oob_out = allowed_prog.handle_event(&LiveEvent {
+        node_id: "b-split".to_string(),
+        event: "click".to_string(),
+        payload: p9,
+    });
+    assert!(matches!(
+        oob_out.rejected,
+        Some(ProgramReject::Gate(RejectReason::PayloadOutOfBounds { .. }))
+    ));
+}

@@ -635,7 +635,7 @@ fn decode_action(vector: &LowersToVector) -> Action {
     let node = decode_node(&render_canonical(&carrier))
         .unwrap_or_else(|e| panic!("{}: the action does not decode: {e:?}", vector.name));
     match node.kind {
-        NodeKind::Button(spec) => spec.on_click,
+        NodeKind::Button(spec) => spec.on_click.expect("carrier button carries onClick"),
         _ => panic!("{}: the carrier did not decode as a button", vector.name),
     }
 }

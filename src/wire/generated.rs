@@ -14,7 +14,7 @@ use crate::canonical::JVal;
 use std::collections::BTreeMap;
 
 /// SHA-256 of the exact `idl.json` bytes this module was generated from.
-pub const IDL_SHA256: &str = "1253abb397b4e24fcdc6abc1207cc276cab99123d729b3042c7298ecfd0482cc";
+pub const IDL_SHA256: &str = "e4d34ec6c57006d0a49b585a19d9e2db65ee3e02cfc22d44b29d0a9b6a2201f5";
 
 /// The `version` the IDL declared when this module was generated.
 pub const IDL_VERSION: u32 = 1;
@@ -528,10 +528,11 @@ pub struct BoxSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ButtonSpec {
     pub label: TextSource,
-    pub on_click: Action,
+    pub on_click: Option<Action>,
     pub icon: Option<String>,
     pub disabled: Option<Binding>,
     pub affordance: Option<Affordance>,
+    pub menu: Vec<ButtonMenuItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1253,6 +1254,15 @@ pub struct ButtonGroupItem {
     pub when_equals: Option<String>,
     pub disabled_field: Option<String>,
     pub label_field: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ButtonMenuItem {
+    pub action: Action,
+    pub disabled: bool,
+    pub icon: Option<String>,
+    pub label: TextSource,
+    pub tone: ToneVariant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2865,6 +2875,8 @@ pub(crate) mod defaults {
     pub(crate) const TOGGLE_APPEARANCE: ToggleAppearance = ToggleAppearance::Switch;
     pub(crate) const AFFORDANCE_CLEARABLE: bool = false;
     pub(crate) const AFFORDANCE_NEVER_CONTROLLABLE: bool = false;
+    pub(crate) const BUTTON_MENU_ITEM_DISABLED: bool = false;
+    pub(crate) const BUTTON_MENU_ITEM_TONE: ToneVariant = ToneVariant::Default;
     pub(crate) const COLUMN_ERASED_FORMAT: CellFormat = CellFormat::None;
     pub(crate) const COLUMN_ERASED_WIDTH: ColumnWidth = ColumnWidth::Auto;
     pub(crate) const DRAWING_MANIPULATION_RESET: bool = false;
@@ -2933,8 +2945,11 @@ pub(super) mod gen_encode {
     }
 
     pub(in super::super) fn button_spec(v: &ButtonSpec) -> String {
-        let ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance } = v;
-        let mut f: Vec<Field> = vec![field("label", text_source(m_label)), field("onClick", action(m_on_click))];
+        let ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance, menu: m_menu } = v;
+        let mut f: Vec<Field> = vec![field("label", text_source(m_label))];
+        if let Some(x) = m_on_click {
+            f.push(field("onClick", action(x)));
+        }
         if let Some(x) = m_icon {
             f.push(field("icon", s(x)));
         }
@@ -2943,6 +2958,9 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_affordance {
             f.push(field("affordance", affordance(x)));
+        }
+        if !m_menu.is_empty() {
+            f.push(field("menu", enc_list(m_menu, button_menu_item)));
         }
         obj(f)
     }
@@ -3856,6 +3874,22 @@ pub(super) mod gen_encode {
         }
         if let Some(x) = m_label_field {
             f.push(field("labelField", s(x)));
+        }
+        obj(f)
+    }
+
+    pub(in super::super) fn button_menu_item(v: &ButtonMenuItem) -> String {
+        let ButtonMenuItem { action: m_action, disabled: m_disabled, icon: m_icon, label: m_label, tone: m_tone } = v;
+        let mut f: Vec<Field> = vec![field("action", action(m_action))];
+        if *m_disabled != defaults::BUTTON_MENU_ITEM_DISABLED {
+            f.push(field("disabled", boolean(*m_disabled)));
+        }
+        if let Some(x) = m_icon {
+            f.push(field("icon", s(x)));
+        }
+        f.push(field("label", text_source(m_label)));
+        if *m_tone != defaults::BUTTON_MENU_ITEM_TONE {
+            f.push(field("tone", s(m_tone.as_str())));
         }
         obj(f)
     }
@@ -5208,13 +5242,15 @@ pub(super) mod gen_decode {
 
     pub(in super::super) fn decode_button_spec(path: &str, j: &JVal) -> DResult<ButtonSpec> {
         let fields = as_obj(path, j)?;
+        check_button_menu_ceiling(path, fields)?;
         let m_label = field_req(path, fields, "label", &[], "Button.label: TextSource", decode_text_source)?;
-        let m_on_click = field_req(path, fields, "onClick", &[], "Button.onClick: Action", decode_action)?;
+        let m_on_click = field_opt(path, fields, "onClick", &[], decode_action)?;
         let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
         host_only(fields, "tooltip");
         let m_disabled = field_opt(path, fields, "disabled", &[], |p, j| decode_binding_slot(p, j, StaticSlot::Bool))?;
         let m_affordance = field_opt(path, fields, "affordance", &[], decode_affordance)?;
-        let v = ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance };
+        let m_menu = field_or(path, fields, "menu", &[], Vec::new(), |p, j| dec_list(p, j, decode_button_menu_item))?;
+        let v = ButtonSpec { label: m_label, on_click: m_on_click, icon: m_icon, disabled: m_disabled, affordance: m_affordance, menu: m_menu };
         check_button_affordance(path, fields, &v)?;
         Ok(v)
     }
@@ -6002,6 +6038,18 @@ pub(super) mod gen_decode {
         let m_label_field = field_opt(path, fields, "labelField", &[], dec_string)?;
         let v = ButtonGroupItem { label: m_label, when_field: m_when_field, when_equals: m_when_equals, disabled_field: m_disabled_field, label_field: m_label_field };
         check_button_group_item(path, fields, &v)?;
+        Ok(v)
+    }
+
+    pub(in super::super) fn decode_button_menu_item(path: &str, j: &JVal) -> DResult<ButtonMenuItem> {
+        let fields = as_obj(path, j)?;
+        let m_action = field_req(path, fields, "action", &[], "ButtonMenuItem.action: Action", decode_action)?;
+        let m_disabled = field_or(path, fields, "disabled", &[], defaults::BUTTON_MENU_ITEM_DISABLED, as_bool)?;
+        let m_icon = field_opt(path, fields, "icon", &[], dec_string)?;
+        let m_label = field_req(path, fields, "label", &[], "ButtonMenuItem.label: TextSource", decode_text_source)?;
+        let m_tone = field_or(path, fields, "tone", &[], defaults::BUTTON_MENU_ITEM_TONE, decode_tone_variant)?;
+        let v = ButtonMenuItem { action: m_action, disabled: m_disabled, icon: m_icon, label: m_label, tone: m_tone };
+        check_button_menu_item(path, fields, &v)?;
         Ok(v)
     }
 
@@ -7986,6 +8034,11 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "ButtonGroupItem.onClick",
     "ButtonGroupItem.whenEquals",
     "ButtonGroupItem.whenField",
+    "ButtonMenuItem.action",
+    "ButtonMenuItem.disabled",
+    "ButtonMenuItem.icon",
+    "ButtonMenuItem.label",
+    "ButtonMenuItem.tone",
     "CallResultTarget.Query",
     "CallResultTarget.Query.name",
     "CallResultTarget.State",
@@ -8375,6 +8428,7 @@ pub const CONSTRUCT_TOKENS: &[&str] = &[
     "Kind.Button.disabled",
     "Kind.Button.icon",
     "Kind.Button.label",
+    "Kind.Button.menu",
     "Kind.Button.onClick",
     "Kind.Callout",
     "Kind.Callout.body",
@@ -8838,6 +8892,7 @@ pub const UPDATE_PROP_REACH: &[(&str, &str, bool)] = &[
     ("Button", "icon", false),
     ("Button", "disabled", true),
     ("Button", "affordance", false),
+    ("Button", "menu", false),
     ("Callout", "body", false),
     ("Callout", "dismissable", false),
     ("Callout", "heading", false),

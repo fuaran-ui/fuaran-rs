@@ -475,6 +475,14 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             icon: spec.icon.clone(),
             disabled: spec.disabled.clone(),
             affordance: spec.affordance.clone(),
+            menu: spec
+                .menu
+                .iter()
+                .map(|item| crate::wire::ButtonMenuItem {
+                    label: map_text(sources, &item.label),
+                    ..item.clone()
+                })
+                .collect(),
         }),
         NodeKind::Toggle(spec) => NodeKind::Toggle(crate::wire::ToggleSpec {
             label: map_text(sources, &spec.label),

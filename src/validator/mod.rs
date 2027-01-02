@@ -300,10 +300,18 @@ impl Walker {
                         "Button disabled is bound to Static(false) — a constant-false disabled binding never disables the button; point it at live state or remove it.".to_string(),
                     );
                 }
-                self.check_action(id, &s.on_click);
+                self.check_text(id, &s.label);
+                if let Some(on_click) = &s.on_click {
+                    self.check_action(id, on_click);
+                }
+                for item in &s.menu {
+                    self.check_text(id, &item.label);
+                    self.check_action(id, &item.action);
+                }
                 if let Some(disabled) = &s.disabled {
                     self.check_binding(id, disabled);
                 }
+                self.check_button_menu(id, s);
             }
             NodeKind::Toggle(s) => {
                 if s.on_change.is_none() {
@@ -1878,6 +1886,48 @@ impl Walker {
                     format!(
                         "expandedStateKey ('{ek}') must not start with the reserved 'host.' prefix"
                     ),
+                );
+            }
+        }
+    }
+
+    fn push_button_menu_defect(&mut self, id: &str, problem: String) {
+        self.push(
+            Severity::Error,
+            "FUARAN227",
+            id,
+            format!("button '{id}' declares invalid action menu: {problem} (Phase 3341, D118)"),
+        );
+    }
+
+    fn check_button_menu(&mut self, id: &str, spec: &crate::wire::ButtonSpec) {
+        if spec.on_click.is_none() && spec.menu.is_empty() {
+            self.push_button_menu_defect(
+                id,
+                "button must declare either onClick or at least one menu item".to_string(),
+            );
+        }
+        if spec.menu.len() > crate::limits::MAX_BUTTON_MENU_ITEMS {
+            self.push_button_menu_defect(
+                id,
+                format!(
+                    "menu length {} exceeds the maximum of {} items (WIRE_FORMAT 21.13)",
+                    spec.menu.len(),
+                    crate::limits::MAX_BUTTON_MENU_ITEMS
+                ),
+            );
+        }
+        for (i, item) in spec.menu.iter().enumerate() {
+            if matches!(&item.label, TextSource::Literal(txt) if txt.trim().is_empty()) {
+                self.push_button_menu_defect(
+                    id,
+                    format!("menu[{i}].label must be a non-empty, non-whitespace string"),
+                );
+            }
+            if matches!(&item.icon, Some(ic) if ic.trim().is_empty()) {
+                self.push_button_menu_defect(
+                    id,
+                    format!("menu[{i}].icon must be a non-empty, non-whitespace icon identifier"),
                 );
             }
         }

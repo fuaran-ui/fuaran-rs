@@ -4834,14 +4834,77 @@ pub(super) fn check_legacy_icon(path: &str, fields: &Fields, _: &IconSpec) -> DR
     check_legacy_kind_style(path, fields, "Icon")
 }
 
-/// A `Button` is a CLICK (§31.2), and consumes/validates retired `Button.variant` (D79).
+/// Pre-decode ceiling check on `Button.menu` (Phase 3341 / D118, WIRE_FORMAT §21.13):
+/// refuses an array exceeding [`crate::limits::MAX_BUTTON_MENU_ITEMS`] before
+/// decoding individual menu items.
+pub(super) fn check_button_menu_ceiling(path: &str, fields: &Fields) -> DResult<()> {
+    if let Some(JVal::Arr(items)) = get(fields, "menu")
+        && items.len() > crate::limits::MAX_BUTTON_MENU_ITEMS
+    {
+        return Err(make_error(
+            DecodeErrorCode::LimitExceeded,
+            format!("{path}.menu"),
+            format!(
+                "button menu length {} exceeds the maximum of {} (WIRE_FORMAT 21.13)",
+                items.len(),
+                crate::limits::MAX_BUTTON_MENU_ITEMS
+            ),
+            Some(format!(
+                "at most {} button menu items",
+                crate::limits::MAX_BUTTON_MENU_ITEMS
+            )),
+        ));
+    }
+    Ok(())
+}
+
+/// Policy check on one `ButtonMenuItem` (Phase 3341 / D118): non-blank literal
+/// `label` and non-blank optional `icon`.
+pub(super) fn check_button_menu_item(
+    path: &str,
+    _fields: &Fields,
+    item: &ButtonMenuItem,
+) -> DResult<()> {
+    if let Some(ic) = &item.icon
+        && ic.trim().is_empty()
+    {
+        return Err(wrong_type(
+            &format!("{path}.icon"),
+            "non-empty, non-whitespace icon identifier",
+        ));
+    }
+    if matches!(&item.label, TextSource::Literal(s) if s.trim().is_empty()) {
+        return Err(wrong_type(
+            &format!("{path}.label"),
+            "non-empty, non-whitespace ButtonMenuItem label",
+        ));
+    }
+    Ok(())
+}
+
+/// A `Button` is a CLICK (§31.2), consumes/validates retired `Button.variant` (D79),
+/// and requires `onClick` or at least one `menu` item (Phase 3341 / D118).
 pub(super) fn check_button_affordance(
     path: &str,
     fields: &Fields,
     spec: &ButtonSpec,
 ) -> DResult<()> {
     check_legacy_kind_style(path, fields, "Button")?;
-    check_affordance(path, &spec.affordance, false)
+    check_affordance(path, &spec.affordance, false)?;
+    if spec.on_click.is_none() && spec.menu.is_empty() {
+        if get(fields, "menu").is_some() {
+            return Err(wrong_type(
+                &format!("{path}.menu"),
+                "a non-empty ButtonMenuItem list when 'onClick' is omitted",
+            ));
+        }
+        return Err(missing_field(
+            path,
+            "onClick",
+            "Action 'onClick' or non-empty 'menu' list",
+        ));
+    }
+    Ok(())
 }
 
 /// A `Select` is a SET (§31.2), and its option groups (Phase 2571, §3.6.30) name each option at

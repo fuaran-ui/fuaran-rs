@@ -2398,9 +2398,21 @@ pub(super) const DECODE_CHECKS: &[(&str, &str, Check, &str)] = &[
     ),
     (
         "Button",
+        "check_button_menu_ceiling",
+        Check::Pre,
+        "menu list ceiling (at most 32 items; WIRE_FORMAT 21.13, Phase 3341 / D118)",
+    ),
+    (
+        "ButtonMenuItem",
+        "check_button_menu_item",
+        Check::Post,
+        "non-blank literal label and non-blank optional icon on ButtonMenuItem (Phase 3341 / D118)",
+    ),
+    (
+        "Button",
         "check_button_affordance",
         Check::Post,
-        "a click names no slot (§31.2) and validates/consumes D79 retired Button.variant",
+        "a click names no slot (§31.2), validates/consumes D79 retired Button.variant, and requires onClick or non-empty menu (D118)",
     ),
     (
         "Heading",
