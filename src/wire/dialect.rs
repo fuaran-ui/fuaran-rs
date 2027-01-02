@@ -1376,6 +1376,21 @@ shape as `Tabs.activeIndex` / `Stepper.activeStep`). Omitted on the
 wire when absent."#,
     ),
     (
+        "GridSpec.parent_key_field",
+        r#"Phase 3340 (D117) — names the row field carrying each row's parent key
+(referencing `rowKeyField`), promoting `DataGrid` to a hierarchical
+`role="treegrid"` with cycle-safe pre-order depth derivation. Omitted on
+the wire when absent, leaving flat grids byte-identical."#,
+    ),
+    (
+        "GridSpec.expanded_state_key",
+        r#"Phase 3340 (D117) — names the non-reserved State key holding the array
+of expanded parent row keys (`string[]`) for interactive chevron and
+keyboard (`ArrowRight` / `ArrowLeft`) expand/collapse. When omitted or
+absent in State, all parent rows render expanded (static-expanded SSR
+floor)."#,
+    ),
+    (
         "ChartSpec.value_format",
         r#"Phase 876 — the VALUE axis's number format, reusing the existing
 `Format` vocabulary. A semantic declaration ("these numbers are pounds /

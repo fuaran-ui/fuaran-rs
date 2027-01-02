@@ -573,6 +573,8 @@ fn project_kind(sources: &BindingSources, kind: &NodeKind, depth: usize) -> Node
             // project through untouched.
             window_state_key: spec.window_state_key.clone(),
             row_total: spec.row_total.clone(),
+            parent_key_field: spec.parent_key_field.clone(),
+            expanded_state_key: spec.expanded_state_key.clone(),
         }),
         NodeKind::Chart(spec) => NodeKind::Chart(ChartSpec {
             kind: spec.kind,

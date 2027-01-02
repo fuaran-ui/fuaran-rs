@@ -1258,6 +1258,12 @@ const HOST_CORPUS_FAMILIES: &[(&str, FamilyAnswer)] = &[
     ("lenient-accept", FamilyAnswer::Covered),
     ("limits", FamilyAnswer::Covered),
     ("lowers-to", FamilyAnswer::Covered),
+    (
+        "markdown-streaming",
+        FamilyAnswer::Pending(
+            "this host's Markdown renderer does not yet carry the streaming-tail stabiliser or MarkdownStreamingPolicy (WIRE_FORMAT section 14.2, Phase 3349)",
+        ),
+    ),
     ("merge-conformance", FamilyAnswer::Covered),
     ("node-round-trip", FamilyAnswer::Covered),
     ("op-round-trip", FamilyAnswer::Covered),

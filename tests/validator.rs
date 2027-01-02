@@ -477,3 +477,47 @@ fn an_inserted_fragment_is_not_judged_against_chips_it_cannot_see() {
             .any(|f| f.code == "FUARAN075" && f.node_id == "inserted")
     );
 }
+
+#[test]
+fn treegrid_invalid_parent_key_or_expanded_state_key_reports_fuaran226() {
+    use fuaran_rs::wire::{Node, NodeKind, decode_node};
+
+    let base_grid = |row_key_field: Option<&str>,
+                     parent_key_field: Option<&str>,
+                     expanded_state_key: Option<&str>|
+     -> Node {
+        let mut n = decode_node(
+            r#"{"id":"tg-bad","kind":{"$type":"DataGrid","columns":[{"field":"name","kind":{"$type":"Text"},"label":"Name"}],"source":{"$type":"State","key":"rows"}}}"#,
+        )
+        .expect("base flat grid decodes");
+        if let NodeKind::DataGrid(ref mut spec) = n.kind {
+            spec.row_key_field = row_key_field.map(str::to_string);
+            spec.parent_key_field = parent_key_field.map(str::to_string);
+            spec.expanded_state_key = expanded_state_key.map(str::to_string);
+        }
+        n
+    };
+
+    for bad in [
+        base_grid(None, Some("parentId"), None),
+        base_grid(Some("id"), Some("   "), None),
+        base_grid(Some("id"), Some("id"), None),
+        base_grid(Some("id"), Some("parentId"), Some("")),
+        base_grid(Some("id"), Some("parentId"), Some("host.tree")),
+    ] {
+        let findings = fuaran_rs::validator::validate(&bad);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == "FUARAN226" && f.node_id == "tg-bad"),
+            "expected FUARAN226, got {findings:?}"
+        );
+    }
+
+    let valid = base_grid(Some("id"), Some("parentId"), Some("accounts-expanded"));
+    let findings = fuaran_rs::validator::validate(&valid);
+    assert!(
+        findings.iter().all(|f| f.code != "FUARAN226"),
+        "unexpected FUARAN226 on valid treegrid: {findings:?}"
+    );
+}

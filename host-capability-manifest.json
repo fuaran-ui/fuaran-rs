@@ -96,6 +96,9 @@
     "lenient-accept": "covered",
     "limits": "covered",
     "lowers-to": "covered",
+    "markdown-streaming": {
+      "pending": "this host's Markdown renderer does not yet carry the streaming-tail stabiliser or MarkdownStreamingPolicy (WIRE_FORMAT section 14.2, Phase 3349)"
+    },
     "merge-conformance": "covered",
     "node-round-trip": "covered",
     "op-round-trip": "covered",
@@ -721,11 +724,13 @@
     "Kind.DataGrid.editOpKey",
     "Kind.DataGrid.editStateKey",
     "Kind.DataGrid.editable",
+    "Kind.DataGrid.expandedStateKey",
     "Kind.DataGrid.exportable",
     "Kind.DataGrid.keepRowsTogether",
     "Kind.DataGrid.onRowClick",
     "Kind.DataGrid.pageSize",
     "Kind.DataGrid.pageStateKey",
+    "Kind.DataGrid.parentKeyField",
     "Kind.DataGrid.reorderable",
     "Kind.DataGrid.repeatHeader",
     "Kind.DataGrid.rowKey",

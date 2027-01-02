@@ -2495,3 +2495,108 @@ fn disabled_filter_chip_and_form_field_render_disabled_semantics() {
     assert!(form_html.contains("fuaran-field-disabled"), "{form_html}");
     assert!(form_html.contains(" disabled"), "{form_html}");
 }
+
+// Phase 3340 (D117) — hierarchical expandable multi-column DataGrid (role="treegrid").
+#[test]
+fn treegrid_renders_aria_levels_static_expanded_floor_seeded_collapse_and_cycle_safety() {
+    let treegrid_json = r#"{"id":"datagrid-treegrid-1","kind":{"$type":"DataGrid","columns":[{"field":"account","kind":{"$type":"Text"},"label":"Account"},{"field":"budget","format":{"$type":"Currency","code":"USD","decimals":0},"kind":{"$type":"Numeric"},"label":"Budget"},{"field":"status","kind":{"$type":"TonedPill","field":"status","map":{"on-track":"Success","review":"Warning"}},"label":"Status"}],"expandedStateKey":"accounts-expanded","parentKeyField":"parentId","rowKeyField":"id","source":{"$type":"Transform","pipeline":[],"source":{"columns":{"account":{"validity":[true,true,true,true,true,true],"values":["Operating Expenses","Engineering","Platform Infrastructure","Operations","Capital Expenditure","Unmapped Adjustment"]},"budget":{"validity":[true,true,true,true,true,true],"values":[950000,600000,250000,350000,400000,15000]},"id":{"validity":[true,true,true,true,true,true],"values":["opex","eng","platform","ops","capex","orphan-adj"]},"parentId":{"validity":[true,true,true,true,true,true],"values":["","opex","eng","opex","","legacy-root"]},"status":{"validity":[true,true,true,true,true,true],"values":["on-track","on-track","review","on-track","on-track","review"]}},"schema":[{"name":"id","type":"string"},{"name":"parentId","type":"string"},{"name":"account","type":"string"},{"name":"budget","type":"float"},{"name":"status","type":"string"}]}}}}"#;
+
+    // 1. Canonical round-trip and static-expanded SSR floor (state unset).
+    let decoded = node(treegrid_json);
+    assert_eq!(encode_node(&decoded), treegrid_json);
+    let floor_html = render_to_html(&decoded, &BindingSources::default());
+    assert!(
+        floor_html.contains(r#"<table class="fuaran-grid" role="treegrid">"#),
+        "{floor_html}"
+    );
+    assert!(
+        floor_html.contains(r#"role="row" aria-level="1" aria-expanded="true" tabindex="0""#),
+        "{floor_html}"
+    );
+    assert!(
+        floor_html.contains(r#"role="row" aria-level="2" aria-expanded="true" tabindex="0""#),
+        "{floor_html}"
+    );
+    assert!(
+        floor_html.contains(r#"role="row" aria-level="3">"#),
+        "{floor_html}"
+    );
+    assert_eq!(
+        floor_html.matches(r#"class="fuaran-grid-row""#).count(),
+        6,
+        "{floor_html}"
+    );
+    assert_eq!(
+        floor_html.matches("fuaran-grid-cell-tree-lead").count(),
+        6,
+        "{floor_html}"
+    );
+    assert_eq!(
+        floor_html.matches("fuaran-grid-tree-toggle").count(),
+        2,
+        "{floor_html}"
+    );
+    assert_eq!(
+        floor_html.matches("fuaran-grid-tree-spacer").count(),
+        4,
+        "{floor_html}"
+    );
+
+    // 2. State-seeded collapse: only "opex" expanded -> "eng" is collapsed (aria-expanded="false")
+    // and level-3 "Platform Infrastructure" is omitted (5 rows rendered).
+    let mut collapsed_sources = BindingSources::default();
+    collapsed_sources.state.insert(
+        "accounts-expanded".to_string(),
+        parse(r#"["opex"]"#).expect("valid json"),
+    );
+    let collapsed_html = render_to_html(&decoded, &collapsed_sources);
+    assert_eq!(
+        collapsed_html.matches(r#"class="fuaran-grid-row""#).count(),
+        5,
+        "{collapsed_html}"
+    );
+    assert!(
+        collapsed_html.contains(r#"role="row" aria-level="2" aria-expanded="false" tabindex="0""#),
+        "{collapsed_html}"
+    );
+    assert!(
+        collapsed_html.contains(r#"aria-label="Expand row">"#),
+        "{collapsed_html}"
+    );
+    assert!(
+        !collapsed_html.contains("Platform Infrastructure"),
+        "{collapsed_html}"
+    );
+
+    // 3. Cycle safety: a -> b -> a promotes both cycle participants to deterministic level-1 roots.
+    let cycle_json = r#"{"id":"g-cycle","kind":{"$type":"DataGrid","columns":[{"field":"name","kind":{"$type":"Text"},"label":"Name"}],"parentKeyField":"parentId","rowKeyField":"id","source":{"$type":"State","key":"rows"}}}"#;
+    let mut cycle_sources = BindingSources::default();
+    cycle_sources.state.insert(
+        "rows".to_string(),
+        parse(r#"[{"id":"a","name":"Row A","parentId":"b"},{"id":"b","name":"Row B","parentId":"a"},{"id":"c","name":"Child C","parentId":"a"}]"#).expect("valid json"),
+    );
+    let cycle_html = render_to_html(&node(cycle_json), &cycle_sources);
+    assert_eq!(
+        cycle_html.matches(r#"class="fuaran-grid-row""#).count(),
+        3,
+        "{cycle_html}"
+    );
+    assert!(
+        cycle_html.contains(r#"role="row" aria-level="1" aria-expanded="true">"#),
+        "{cycle_html}"
+    );
+    assert!(
+        cycle_html.contains(r#"role="row" aria-level="2">"#),
+        "{cycle_html}"
+    );
+
+    // 4. Flat DataGrid emits zero treegrid roles or lead classes.
+    let flat_json = r#"{"id":"g-flat","kind":{"$type":"DataGrid","columns":[{"field":"name","kind":{"$type":"Text"},"label":"Name"}],"rowKeyField":"id","source":{"$type":"State","key":"rows"}}}"#;
+    let flat_html = render_to_html(&node(flat_json), &cycle_sources);
+    assert!(!flat_html.contains("treegrid"), "{flat_html}");
+    assert!(!flat_html.contains("aria-level"), "{flat_html}");
+    assert!(
+        !flat_html.contains("fuaran-grid-cell-tree-lead"),
+        "{flat_html}"
+    );
+}

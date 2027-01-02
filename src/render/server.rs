@@ -4501,6 +4501,168 @@ fn render_grid_cell_into(ctx: &Ctx<'_>, col: &ColumnErased, row: &JVal, out: &mu
     }
 }
 
+#[derive(Clone, Copy)]
+struct TreeGridRow {
+    orig_idx: usize,
+    level: usize,
+    has_children: bool,
+    is_expanded: bool,
+}
+
+fn project_tree_key(row: &JVal, field: &str) -> String {
+    if field.is_empty() {
+        return String::new();
+    }
+    match row.field(field) {
+        Some(JVal::Str(v)) => v.clone(),
+        Some(JVal::Bool(v)) => (if *v { "true" } else { "false" }).to_string(),
+        Some(JVal::Num(v)) => format_number(&CellFormat::None, *v),
+        _ => String::new(),
+    }
+}
+
+fn usable_tree_key(k: &str) -> bool {
+    !k.is_empty() && k != "<closure>"
+}
+
+fn read_tree_grid_expanded_override(
+    sources: &BindingSources,
+    expanded_state_key: Option<&str>,
+) -> Option<HashSet<String>> {
+    let key = expanded_state_key?;
+    if key.trim().is_empty() || key.starts_with("host.") {
+        return None;
+    }
+    let held = sources.state.get(key)?;
+    let mut set = HashSet::new();
+    if let JVal::Arr(items) = held {
+        for item in items {
+            if let JVal::Str(s) = item
+                && !s.is_empty()
+            {
+                set.insert(s.clone());
+            }
+        }
+    }
+    Some(set)
+}
+
+fn flatten_tree_grid_rows(
+    row_key_field: &str,
+    parent_key_field: &str,
+    expanded_override: Option<&HashSet<String>>,
+    rows: &[JVal],
+    ordered_indices: &[usize],
+) -> Vec<TreeGridRow> {
+    let n = ordered_indices.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut keys = Vec::with_capacity(n);
+    let mut parent_keys = Vec::with_capacity(n);
+    let mut key_to_first: HashMap<String, usize> = HashMap::with_capacity(n);
+    for (i, &orig_idx) in ordered_indices.iter().enumerate() {
+        let row = &rows[orig_idx];
+        let k = project_tree_key(row, row_key_field);
+        let p = project_tree_key(row, parent_key_field);
+        if usable_tree_key(&k) {
+            key_to_first.entry(k.clone()).or_insert(i);
+        }
+        keys.push(k);
+        parent_keys.push(p);
+    }
+    let raw_parent: Vec<Option<usize>> = parent_keys
+        .iter()
+        .map(|p| {
+            if usable_tree_key(p) {
+                key_to_first.get(p).copied()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let effective_parent: Vec<Option<usize>> = (0..n)
+        .map(|i| {
+            let mut curr = raw_parent[i];
+            let mut steps = 0usize;
+            let mut on_cycle = false;
+            while let Some(c) = curr {
+                if on_cycle || steps > n {
+                    break;
+                }
+                if c == i {
+                    on_cycle = true;
+                } else {
+                    curr = raw_parent[c];
+                    steps += 1;
+                }
+            }
+            if on_cycle { None } else { raw_parent[i] }
+        })
+        .collect();
+    let mut children_buckets: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut roots: Vec<usize> = Vec::new();
+    for (i, &parent) in effective_parent.iter().enumerate() {
+        if let Some(p_idx) = parent {
+            children_buckets[p_idx].push(i);
+        } else {
+            roots.push(i);
+        }
+    }
+    let mut has_children = vec![false; n];
+    let mut is_expanded = vec![false; n];
+    for i in 0..n {
+        let hc = !children_buckets[i].is_empty();
+        has_children[i] = hc;
+        is_expanded[i] = match expanded_override {
+            None => hc,
+            Some(open) => hc && usable_tree_key(&keys[i]) && open.contains(&keys[i]),
+        };
+    }
+    fn visit(
+        idx: usize,
+        level: usize,
+        ordered_indices: &[usize],
+        children_buckets: &[Vec<usize>],
+        has_children: &[bool],
+        is_expanded: &[bool],
+        out: &mut Vec<TreeGridRow>,
+    ) {
+        out.push(TreeGridRow {
+            orig_idx: ordered_indices[idx],
+            level,
+            has_children: has_children[idx],
+            is_expanded: is_expanded[idx],
+        });
+        if is_expanded[idx] {
+            for &child_idx in &children_buckets[idx] {
+                visit(
+                    child_idx,
+                    level + 1,
+                    ordered_indices,
+                    children_buckets,
+                    has_children,
+                    is_expanded,
+                    out,
+                );
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for r in roots {
+        visit(
+            r,
+            1,
+            ordered_indices,
+            &children_buckets,
+            &has_children,
+            &is_expanded,
+            &mut out,
+        );
+    }
+    out
+}
+
 fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out: &mut String) {
     let rows: std::borrow::Cow<'_, [JVal]> = match resolve_rows(ctx.sources, &spec.source) {
         ResolvedRows::NotResolved => {
@@ -4522,7 +4684,34 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
     // Phase 3064 — sort a `Vec<usize>` index table instead of cloning every
     // `JVal` row across the whole dataset before paging/windowing.
     let sorted_indices = grid_effective_sorted_indices(ctx, spec, rows);
-    let ordered_len = sorted_indices.as_ref().map_or(rows.len(), Vec::len);
+    let tree_rows: Option<Vec<TreeGridRow>> = spec
+        .parent_key_field
+        .as_deref()
+        .filter(|pk| !pk.trim().is_empty())
+        .map(|parent_key_field| {
+            let ordered: std::borrow::Cow<'_, [usize]> = match &sorted_indices {
+                Some(indices) => std::borrow::Cow::Borrowed(indices.as_slice()),
+                None => std::borrow::Cow::Owned((0..rows.len()).collect()),
+            };
+            let expanded_override =
+                read_tree_grid_expanded_override(ctx.sources, spec.expanded_state_key.as_deref());
+            flatten_tree_grid_rows(
+                spec.row_key_field.as_deref().unwrap_or(""),
+                parent_key_field,
+                expanded_override.as_ref(),
+                rows,
+                &ordered,
+            )
+        });
+    let has_expanded_key = spec
+        .expanded_state_key
+        .as_deref()
+        .is_some_and(|ek| !ek.trim().is_empty() && !ek.starts_with("host."));
+    let ordered_len = if let Some(ref flat) = tree_rows {
+        flat.len()
+    } else {
+        sorted_indices.as_ref().map_or(rows.len(), Vec::len)
+    };
     let host_windows = spec
         .window_state_key
         .as_ref()
@@ -4530,7 +4719,9 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
     let page = grid_page(ctx.sources, spec, ordered_len);
     let page_len = match &page {
         Some(p) if !p.host_pages && !host_windows => {
-            if let Some(ref indices) = sorted_indices {
+            if let Some(ref flat) = tree_rows {
+                slice_grid_rows_to_page(p.size, p.page, flat).len()
+            } else if let Some(ref indices) = sorted_indices {
                 slice_grid_rows_to_page(p.size, p.page, indices).len()
             } else {
                 slice_grid_rows_to_page(p.size, p.page, rows).len()
@@ -4562,6 +4753,9 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
     if let Some(count) = window.as_ref().and_then(PresentedWindow::row_count) {
         table_attrs.push(("aria-rowcount", s(count.to_string())));
     }
+    if tree_rows.is_some() {
+        table_attrs.push(("role", s("treegrid")));
+    }
     push_open_tag(out, "table", &table_attrs);
     out.push_str("<thead><tr>");
     for col in &spec.columns {
@@ -4572,7 +4766,7 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
     out.push_str("</tr></thead><tbody>");
 
     let row_class_suffix = grid_row_interactive_class(spec.on_row_click.is_some());
-    let mut emit_row = |row_index: usize, row: &JVal| {
+    let mut emit_row = |row_index: usize, row: &JVal, tree_meta: Option<TreeGridRow>| {
         out.push_str("<tr class=\"fuaran-grid-row");
         out.push_str(row_class_suffix);
         out.push('"');
@@ -4581,16 +4775,62 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
             let _ = write!(out, "{index}");
             out.push('"');
         }
+        if let Some(meta) = tree_meta {
+            let _ = write!(out, " role=\"row\" aria-level=\"{}\"", meta.level);
+            if meta.has_children {
+                out.push_str(if meta.is_expanded {
+                    " aria-expanded=\"true\""
+                } else {
+                    " aria-expanded=\"false\""
+                });
+                if has_expanded_key {
+                    out.push_str(" tabindex=\"0\"");
+                }
+            }
+        }
         out.push('>');
-        for col in &spec.columns {
-            out.push_str("<td class=\"fuaran-grid-cell\">");
+        for (col_index, col) in spec.columns.iter().enumerate() {
+            let is_lead = tree_meta.is_some() && col_index == 0;
+            if is_lead {
+                out.push_str("<td class=\"fuaran-grid-cell fuaran-grid-cell-tree-lead\">");
+                if let Some(meta) = tree_meta
+                    && has_expanded_key
+                {
+                    if meta.has_children {
+                        if meta.is_expanded {
+                            out.push_str("<button class=\"fuaran-grid-tree-toggle\" type=\"button\" aria-label=\"Collapse row\">\u{25BE}</button>");
+                        } else {
+                            out.push_str("<button class=\"fuaran-grid-tree-toggle\" type=\"button\" aria-label=\"Expand row\">\u{25B8}</button>");
+                        }
+                    } else {
+                        out.push_str(
+                            "<span class=\"fuaran-grid-tree-spacer\" aria-hidden=\"true\"></span>",
+                        );
+                    }
+                }
+            } else {
+                out.push_str("<td class=\"fuaran-grid-cell\">");
+            }
             render_grid_cell_into(ctx, col, row, out);
             out.push_str("</td>");
         }
         out.push_str("</tr>");
     };
 
-    if let Some(ref indices) = sorted_indices {
+    if let Some(ref flat) = tree_rows {
+        let page_flat = match &page {
+            Some(p) if !p.host_pages && !host_windows => {
+                slice_grid_rows_to_page(p.size, p.page, flat)
+            }
+            _ => flat.as_slice(),
+        };
+        let win_flat = window
+            .as_ref()
+            .map_or(page_flat, |w| &page_flat[w.start..w.end]);
+        for (row_index, item) in win_flat.iter().enumerate() {
+            emit_row(row_index, &rows[item.orig_idx], Some(*item));
+        }
+    } else if let Some(ref indices) = sorted_indices {
         let page_indices = match &page {
             Some(p) if !p.host_pages && !host_windows => {
                 slice_grid_rows_to_page(p.size, p.page, indices)
@@ -4601,7 +4841,7 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
             .as_ref()
             .map_or(page_indices, |w| &page_indices[w.start..w.end]);
         for (row_index, &orig_idx) in win_indices.iter().enumerate() {
-            emit_row(row_index, &rows[orig_idx]);
+            emit_row(row_index, &rows[orig_idx], None);
         }
     } else {
         let page_rows = match &page {
@@ -4614,7 +4854,7 @@ fn render_grid_into(ctx: &Ctx<'_>, state: &StateBehaviour, spec: &GridSpec, out:
             .as_ref()
             .map_or(page_rows, |w| &page_rows[w.start..w.end]);
         for (row_index, row) in win_rows.iter().enumerate() {
-            emit_row(row_index, row);
+            emit_row(row_index, row, None);
         }
     }
 

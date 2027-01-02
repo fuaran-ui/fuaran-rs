@@ -441,6 +441,8 @@ fn walk_node_kind(kind: &NodeKind, seeds: &mut HashMap<String, JVal>) {
             source,
             static_rows,
             on_row_click: _,
+            parent_key_field: _,
+            expanded_state_key: _,
         }) => {
             // "columns" < "rowTotal" < "source" < "staticRows"
             for ColumnErased {

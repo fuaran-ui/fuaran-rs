@@ -61,6 +61,7 @@
 //! | `FUARAN204` | Error | `Box.keyBindings` declares duplicate `BoxKey` bindings (Phase 3180 / D81) |
 //! | `FUARAN205` | Error | `FormFieldKind.Slider` declares non-finite `min`/`max`, `min >= max`, or non-finite/non-positive `step` (Phase 3180 / D81) |
 //! | `FUARAN206` | Warning | `FormFieldKind.Slider` `Static` numeric literal falls outside `[min, max]` (Phase 3180 / D81) |
+//! | `FUARAN226` | Error | `DataGrid` declares invalid treegrid `parentKeyField` (blank, missing `rowKeyField`, or equal to `rowKeyField`) or `expandedStateKey` (blank or `host.*`) (Phase 3340 / D117) |
 
 use std::collections::HashSet;
 
@@ -75,8 +76,8 @@ use crate::render::sanitize::{
     find_src_doc_unsafe_reason, is_fuaran_custom_property_name, is_safe_theme_scope_value,
 };
 use crate::wire::{
-    Action, Binding, BoxRole, FormFieldKind, FragmentArg, MediaKind, Node, NodeKind, StaticValue,
-    SwitchCondition, TextSource, TreeOp, encode_node,
+    Action, Binding, BoxRole, FormFieldKind, FragmentArg, GridSpec, MediaKind, Node, NodeKind,
+    StaticValue, SwitchCondition, TextSource, TreeOp, encode_node,
 };
 
 /// The code of a repeated node id, one finding per occurrence after the first
@@ -493,7 +494,10 @@ impl Walker {
                 self.check_binding(id, &s.open);
                 self.check_text(id, &s.message);
             }
-            NodeKind::DataGrid(s) => self.check_binding(id, &s.source),
+            NodeKind::DataGrid(s) => {
+                self.check_binding(id, &s.source);
+                self.check_tree_grid(id, s);
+            }
             NodeKind::Chart(s) => {
                 self.check_binding(id, &s.source);
                 self.check_chart(id, s);
@@ -1822,6 +1826,63 @@ impl Walker {
 // precede its `Filters` sibling in document order.
 
 impl Walker {
+    fn push_tree_grid_defect(&mut self, id: &str, field: &str, problem: String) {
+        self.push(
+            Severity::Error,
+            "FUARAN226",
+            id,
+            format!("grid '{id}' declares invalid treegrid {field}: {problem} (Phase 3340, D117)"),
+        );
+    }
+
+    fn check_tree_grid(&mut self, id: &str, spec: &GridSpec) {
+        if let Some(pk) = &spec.parent_key_field {
+            if pk.trim().is_empty() {
+                self.push_tree_grid_defect(
+                    id,
+                    "parentKeyField",
+                    "parentKeyField must be a non-empty, non-whitespace field name".to_string(),
+                );
+            } else {
+                match &spec.row_key_field {
+                    Some(rk) if !rk.trim().is_empty() => {
+                        if pk == rk {
+                            self.push_tree_grid_defect(
+                                id,
+                                "parentKeyField",
+                                format!("parentKeyField ('{pk}') must differ from rowKeyField"),
+                            );
+                        }
+                    }
+                    _ => {
+                        self.push_tree_grid_defect(
+                            id,
+                            "parentKeyField",
+                            "parentKeyField requires a non-empty rowKeyField".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(ek) = &spec.expanded_state_key {
+            if ek.trim().is_empty() {
+                self.push_tree_grid_defect(
+                    id,
+                    "expandedStateKey",
+                    "expandedStateKey must be a non-empty, non-whitespace State key".to_string(),
+                );
+            } else if ek.starts_with("host.") {
+                self.push_tree_grid_defect(
+                    id,
+                    "expandedStateKey",
+                    format!(
+                        "expandedStateKey ('{ek}') must not start with the reserved 'host.' prefix"
+                    ),
+                );
+            }
+        }
+    }
+
     fn check_filter_edges(&mut self, tree: &Node) {
         // The canonical encoding of a decoded tree is the document it was
         // decoded from, so this parse cannot fail on one. It CAN fail on a tree

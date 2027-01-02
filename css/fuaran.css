@@ -1274,6 +1274,71 @@ body {
   height: 100%;
 }
 
+.fuaran-grid-cell-tree-lead {
+  white-space: normal;
+}
+
+.fuaran-grid-tree-toggle {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  padding: 0;
+  margin-inline-end: var(--fuaran-space-xs, 4px);
+  overflow-wrap: normal;
+}
+
+.fuaran-grid-tree-spacer {
+  display: inline-block;
+  width: 1.25rem;
+  margin-inline-end: var(--fuaran-space-xs, 4px);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="2"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 1.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="3"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 2.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="4"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 3.75rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="5"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="6"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 6.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="7"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 7.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="8"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 8.75rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="9"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 10rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="10"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 11.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="11"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 12.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="12"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 13.75rem);
+}
+
 .fuaran-chart-title {
   margin-bottom: var(--fuaran-space-sm, 8px);
 }
@@ -2430,7 +2495,7 @@ html[data-fuaran-disconnected]::before {
        symmetric, so no inline-axis mirroring applies.
    ============================================================================ */
 
-/* fuaran-vocabulary-fingerprint: fv1:ab4f9522400b4a51
+/* fuaran-vocabulary-fingerprint: fv1:dd7eb45411eb9429
    The class vocabulary this stylesheet is written against. A host
    serving this file can assert it matches the renderer emitting the classes —
    see docs/HOST-STYLING-CHECKLIST.md §1.5d for the contract and the recommended
@@ -4582,7 +4647,9 @@ body {
 
 .fuaran-grid-ssr-placeholder,
 .fuaran-chart-ssr-placeholder,
-.fuaran-map-ssr-placeholder {
+.fuaran-map-ssr-placeholder,
+.fuaran-grid-loading,
+.fuaran-chart-loading {
   background: var(--fuaran-tone-subdued-bg, #f3f4f6);
   border: var(--fuaran-border-width, 1px) dashed var(--fuaran-tone-default-border, #e5e7eb);
   border-radius: var(--fuaran-radius-md, 6px);
@@ -4756,6 +4823,70 @@ body {
 .fuaran-grid-cell-progress-fill {
   background: var(--fuaran-tone-success-fg, #047857);
   border-radius: var(--fuaran-radius-sm, 4px);
+}
+
+.fuaran-grid-tree-toggle {
+  border: none;
+  background: transparent;
+  color: var(--fuaran-color-text-muted, #6b7280);
+  font-size: var(--fuaran-text-xs, 12px);
+  border-radius: var(--fuaran-radius-sm, 4px);
+}
+
+.fuaran-grid-tree-toggle:hover {
+  color: var(--fuaran-tone-default-fg, #1f2937);
+  background: var(--fuaran-tone-subdued-bg, #f3f4f6);
+}
+
+.fuaran-grid-tree-toggle:focus-visible,
+.fuaran-grid[role="treegrid"] .fuaran-grid-row:focus-visible {
+  outline: var(--fuaran-focus-ring-width, 2px) var(--fuaran-focus-ring-style, solid)
+    var(--fuaran-focus-ring-color, #93c5fd);
+  outline-offset: 0;
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="2"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 1.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="3"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 2.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="4"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 3.75rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="5"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="6"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 6.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="7"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 7.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="8"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 8.75rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="9"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 10rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="10"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 11.25rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="11"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 12.5rem);
+}
+
+.fuaran-grid[role="treegrid"] tr[aria-level="12"] > .fuaran-grid-cell-tree-lead {
+  padding-inline-start: calc(var(--fuaran-space-md, 12px) + 13.75rem);
 }
 
 .fuaran-chart,

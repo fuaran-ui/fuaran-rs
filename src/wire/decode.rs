@@ -4985,13 +4985,52 @@ pub(super) fn check_grid_near_misses(path: &str, fields: &Fields) -> DResult<()>
     check_near_misses(path, fields, GRID_NEAR_MISSES)
 }
 
-/// `DataGrid.pageSize` — a page holds at least one row.
+/// `DataGrid.pageSize` and Phase 3340 (D117) treegrid invariants on
+/// `parentKeyField` and `expandedStateKey`.
 pub(super) fn check_grid(path: &str, _fields: &Fields, spec: &GridSpec) -> DResult<()> {
     if matches!(spec.page_size, Some(n) if n < 1) {
         return Err(wrong_type(
             &format!("{path}.pageSize"),
             "JSON number (integer page size of 1 or more)",
         ));
+    }
+    if let Some(pk) = &spec.parent_key_field {
+        if pk.trim().is_empty() {
+            return Err(wrong_type(
+                &format!("{path}.parentKeyField"),
+                "non-empty, non-whitespace field name",
+            ));
+        }
+        match &spec.row_key_field {
+            Some(rk) if !rk.trim().is_empty() => {
+                if pk == rk {
+                    return Err(wrong_type(
+                        &format!("{path}.parentKeyField"),
+                        "field name distinct from rowKeyField",
+                    ));
+                }
+            }
+            _ => {
+                return Err(wrong_type(
+                    &format!("{path}.parentKeyField"),
+                    "parentKeyField accompanied by a non-empty rowKeyField",
+                ));
+            }
+        }
+    }
+    if let Some(ek) = &spec.expanded_state_key {
+        if ek.trim().is_empty() {
+            return Err(wrong_type(
+                &format!("{path}.expandedStateKey"),
+                "non-empty, non-whitespace State key",
+            ));
+        }
+        if ek.starts_with("host.") {
+            return Err(wrong_type(
+                &format!("{path}.expandedStateKey"),
+                "user-owned State key not starting with reserved 'host.' prefix",
+            ));
+        }
     }
     Ok(())
 }
