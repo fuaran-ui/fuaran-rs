@@ -2020,6 +2020,12 @@ html[data-fuaran-disconnected]::before {
   inset-inline-end: var(--fuaran-space-sm, 8px);
 }
 
+/* Mount isolation boundary: establish an independent stacking context for
+   mounted guest subtrees so host and guest overlay stacking never interleave. */
+.fuaran-mount-boundary {
+  isolation: isolate;
+}
+
 .fuaran-codeblock {
   position: relative;
   margin: var(--fuaran-space-md, 12px) 0;
@@ -2828,6 +2834,207 @@ html[data-fuaran-disconnected]::before {
      remains bijective with the typed Theme record (191 variables), proven by
      ThemeTests and CompilerAndGrammarTests in both directions. Consumers override
      those extension points as documented in HOST-STYLING-CHECKLIST.md §1.4b. */
+}
+
+/* Mount theme-scope boundary re-anchor: reset the typed --fuaran-* theme
+   tokens on unconsenting mount boundaries and placeholders to the host root
+   baseline (--fuaran-root-*) or the reference-skin default so an ancestor
+   Box.themeScope override never cascades across a Mount isolation boundary
+   unless inheritance is explicitly opted into via
+   data-fuaran-theme-inherit="true". */
+.fuaran-mount-boundary:not([data-fuaran-theme-inherit="true"]),
+.fuaran-mount-placeholder:not([data-fuaran-theme-inherit="true"]) {
+  --fuaran-surface-bg: var(--fuaran-root-surface-bg, #ffffff);
+  --fuaran-surface-ink: var(--fuaran-root-surface-ink, #1f2937);
+  --fuaran-surface-secondary-ink: var(--fuaran-root-surface-secondary-ink, #636b79);
+  --fuaran-surface-muted-ink: var(--fuaran-root-surface-muted-ink, #636b79);
+  --fuaran-surface-rule: var(--fuaran-root-surface-rule, #e5e7eb);
+  --fuaran-surface-control-border: var(--fuaran-root-surface-control-border, #d1d5db);
+  --fuaran-focus-ring-color: var(--fuaran-root-focus-ring-color, #93c5fd);
+  --fuaran-selection-bg: var(--fuaran-root-selection-bg, #eff6ff);
+  --fuaran-selection-fg: var(--fuaran-root-selection-fg, #1d4ed8);
+  --fuaran-selection-indicator: var(--fuaran-root-selection-indicator, #1d4ed8);
+  --fuaran-tone-default-bg: var(--fuaran-root-tone-default-bg, #ffffff);
+  --fuaran-tone-default-border: var(--fuaran-root-tone-default-border, #e5e7eb);
+  --fuaran-tone-default-fg: var(--fuaran-root-tone-default-fg, #1f2937);
+  --fuaran-tone-default-outline-border: var(--fuaran-root-tone-default-outline-border, #e5e7eb);
+  --fuaran-tone-default-solid-bg: var(--fuaran-root-tone-default-solid-bg, #1f2937);
+  --fuaran-tone-default-on-solid: var(--fuaran-root-tone-default-on-solid, #ffffff);
+  --fuaran-tone-subdued-bg: var(--fuaran-root-tone-subdued-bg, #f3f4f6);
+  --fuaran-tone-subdued-border: var(--fuaran-root-tone-subdued-border, #d1d5db);
+  --fuaran-tone-subdued-fg: var(--fuaran-root-tone-subdued-fg, #636b79);
+  --fuaran-tone-subdued-outline-border: var(--fuaran-root-tone-subdued-outline-border, #d1d5db);
+  --fuaran-tone-subdued-solid-bg: var(--fuaran-root-tone-subdued-solid-bg, #6b7280);
+  --fuaran-tone-subdued-on-solid: var(--fuaran-root-tone-subdued-on-solid, #ffffff);
+  --fuaran-tone-brand-bg: var(--fuaran-root-tone-brand-bg, #eff6ff);
+  --fuaran-tone-brand-border: var(--fuaran-root-tone-brand-border, #93c5fd);
+  --fuaran-tone-brand-fg: var(--fuaran-root-tone-brand-fg, #1d4ed8);
+  --fuaran-tone-brand-outline-border: var(--fuaran-root-tone-brand-outline-border, #93c5fd);
+  --fuaran-tone-brand-solid-bg: var(--fuaran-root-tone-brand-solid-bg, #1d4ed8);
+  --fuaran-tone-brand-on-solid: var(--fuaran-root-tone-brand-on-solid, #ffffff);
+  --fuaran-tone-success-bg: var(--fuaran-root-tone-success-bg, #ecfdf5);
+  --fuaran-tone-success-border: var(--fuaran-root-tone-success-border, #6ee7b7);
+  --fuaran-tone-success-fg: var(--fuaran-root-tone-success-fg, #047857);
+  --fuaran-tone-success-outline-border: var(--fuaran-root-tone-success-outline-border, #6ee7b7);
+  --fuaran-tone-success-solid-bg: var(--fuaran-root-tone-success-solid-bg, #047857);
+  --fuaran-tone-success-on-solid: var(--fuaran-root-tone-success-on-solid, #ffffff);
+  --fuaran-tone-warning-bg: var(--fuaran-root-tone-warning-bg, #fffbeb);
+  --fuaran-tone-warning-border: var(--fuaran-root-tone-warning-border, #fcd34d);
+  --fuaran-tone-warning-fg: var(--fuaran-root-tone-warning-fg, #b45309);
+  --fuaran-tone-warning-outline-border: var(--fuaran-root-tone-warning-outline-border, #fcd34d);
+  --fuaran-tone-warning-solid-bg: var(--fuaran-root-tone-warning-solid-bg, #b45309);
+  --fuaran-tone-warning-on-solid: var(--fuaran-root-tone-warning-on-solid, #ffffff);
+  --fuaran-tone-critical-bg: var(--fuaran-root-tone-critical-bg, #fef2f2);
+  --fuaran-tone-critical-border: var(--fuaran-root-tone-critical-border, #fca5a5);
+  --fuaran-tone-critical-fg: var(--fuaran-root-tone-critical-fg, #b91c1c);
+  --fuaran-tone-critical-outline-border: var(--fuaran-root-tone-critical-outline-border, #fca5a5);
+  --fuaran-tone-critical-solid-bg: var(--fuaran-root-tone-critical-solid-bg, #b91c1c);
+  --fuaran-tone-critical-on-solid: var(--fuaran-root-tone-critical-on-solid, #ffffff);
+  --fuaran-tone-info-bg: var(--fuaran-root-tone-info-bg, #eff6ff);
+  --fuaran-tone-info-border: var(--fuaran-root-tone-info-border, #93c5fd);
+  --fuaran-tone-info-fg: var(--fuaran-root-tone-info-fg, #1e40af);
+  --fuaran-tone-info-outline-border: var(--fuaran-root-tone-info-outline-border, #93c5fd);
+  --fuaran-tone-info-solid-bg: var(--fuaran-root-tone-info-solid-bg, #1e40af);
+  --fuaran-tone-info-on-solid: var(--fuaran-root-tone-info-on-solid, #ffffff);
+  --fuaran-tone-default-hover-bg: var(--fuaran-root-tone-default-hover-bg, #f9fafb);
+  --fuaran-tone-default-active-bg: var(--fuaran-root-tone-default-active-bg, #f3f4f6);
+  --fuaran-tone-default-hover-fg: var(--fuaran-root-tone-default-hover-fg, #111827);
+  --fuaran-tone-default-active-fg: var(--fuaran-root-tone-default-active-fg, #111827);
+  --fuaran-tone-default-focus-border: var(--fuaran-root-tone-default-focus-border, #93c5fd);
+  --fuaran-tone-default-hover-solid-bg: var(--fuaran-root-tone-default-hover-solid-bg, #16202f);
+  --fuaran-tone-default-active-solid-bg: var(--fuaran-root-tone-default-active-solid-bg, #0e1826);
+  --fuaran-tone-default-disabled-bg: var(--fuaran-root-tone-default-disabled-bg, #f3f4f6);
+  --fuaran-tone-default-disabled-fg: var(--fuaran-root-tone-default-disabled-fg, #6b7280);
+  --fuaran-tone-default-disabled-border: var(--fuaran-root-tone-default-disabled-border, #d1d5db);
+  --fuaran-tone-subdued-hover-bg: var(--fuaran-root-tone-subdued-hover-bg, #e5e7eb);
+  --fuaran-tone-subdued-active-bg: var(--fuaran-root-tone-subdued-active-bg, #d1d5db);
+  --fuaran-tone-subdued-hover-fg: var(--fuaran-root-tone-subdued-hover-fg, #4b5563);
+  --fuaran-tone-subdued-active-fg: var(--fuaran-root-tone-subdued-active-fg, #374151);
+  --fuaran-tone-subdued-focus-border: var(--fuaran-root-tone-subdued-focus-border, #93c5fd);
+  --fuaran-tone-subdued-hover-solid-bg: var(--fuaran-root-tone-subdued-hover-solid-bg, #616876);
+  --fuaran-tone-subdued-active-solid-bg: var(--fuaran-root-tone-subdued-active-solid-bg, #575e6c);
+  --fuaran-tone-subdued-disabled-bg: var(--fuaran-root-tone-subdued-disabled-bg, #f3f4f6);
+  --fuaran-tone-subdued-disabled-fg: var(--fuaran-root-tone-subdued-disabled-fg, #6b7280);
+  --fuaran-tone-subdued-disabled-border: var(--fuaran-root-tone-subdued-disabled-border, #d1d5db);
+  --fuaran-tone-brand-hover-bg: var(--fuaran-root-tone-brand-hover-bg, #dbeafe);
+  --fuaran-tone-brand-active-bg: var(--fuaran-root-tone-brand-active-bg, #bfdbfe);
+  --fuaran-tone-brand-hover-fg: var(--fuaran-root-tone-brand-hover-fg, #1e40af);
+  --fuaran-tone-brand-active-fg: var(--fuaran-root-tone-brand-active-fg, #1e3a8a);
+  --fuaran-tone-brand-focus-border: var(--fuaran-root-tone-brand-focus-border, #93c5fd);
+  --fuaran-tone-brand-hover-solid-bg: var(--fuaran-root-tone-brand-hover-solid-bg, #1140d0);
+  --fuaran-tone-brand-active-solid-bg: var(--fuaran-root-tone-brand-active-solid-bg, #0731c7);
+  --fuaran-tone-brand-disabled-bg: var(--fuaran-root-tone-brand-disabled-bg, #f3f4f6);
+  --fuaran-tone-brand-disabled-fg: var(--fuaran-root-tone-brand-disabled-fg, #6b7280);
+  --fuaran-tone-brand-disabled-border: var(--fuaran-root-tone-brand-disabled-border, #d1d5db);
+  --fuaran-tone-success-hover-bg: var(--fuaran-root-tone-success-hover-bg, #d1fae5);
+  --fuaran-tone-success-active-bg: var(--fuaran-root-tone-success-active-bg, #a7f3d0);
+  --fuaran-tone-success-hover-fg: var(--fuaran-root-tone-success-hover-fg, #065f46);
+  --fuaran-tone-success-active-fg: var(--fuaran-root-tone-success-active-fg, #064e3b);
+  --fuaran-tone-success-focus-border: var(--fuaran-root-tone-success-focus-border, #93c5fd);
+  --fuaran-tone-success-hover-solid-bg: var(--fuaran-root-tone-success-hover-solid-bg, #006d4e);
+  --fuaran-tone-success-active-solid-bg: var(--fuaran-root-tone-success-active-solid-bg, #006146);
+  --fuaran-tone-success-disabled-bg: var(--fuaran-root-tone-success-disabled-bg, #f3f4f6);
+  --fuaran-tone-success-disabled-fg: var(--fuaran-root-tone-success-disabled-fg, #6b7280);
+  --fuaran-tone-success-disabled-border: var(--fuaran-root-tone-success-disabled-border, #d1d5db);
+  --fuaran-tone-warning-hover-bg: var(--fuaran-root-tone-warning-hover-bg, #fef3c7);
+  --fuaran-tone-warning-active-bg: var(--fuaran-root-tone-warning-active-bg, #fde68a);
+  --fuaran-tone-warning-hover-fg: var(--fuaran-root-tone-warning-hover-fg, #92400e);
+  --fuaran-tone-warning-active-fg: var(--fuaran-root-tone-warning-active-fg, #78350f);
+  --fuaran-tone-warning-focus-border: var(--fuaran-root-tone-warning-focus-border, #93c5fd);
+  --fuaran-tone-warning-hover-solid-bg: var(--fuaran-root-tone-warning-hover-solid-bg, #a64a00);
+  --fuaran-tone-warning-active-solid-bg: var(--fuaran-root-tone-warning-active-solid-bg, #974300);
+  --fuaran-tone-warning-disabled-bg: var(--fuaran-root-tone-warning-disabled-bg, #f3f4f6);
+  --fuaran-tone-warning-disabled-fg: var(--fuaran-root-tone-warning-disabled-fg, #6b7280);
+  --fuaran-tone-warning-disabled-border: var(--fuaran-root-tone-warning-disabled-border, #d1d5db);
+  --fuaran-tone-critical-hover-bg: var(--fuaran-root-tone-critical-hover-bg, #fee2e2);
+  --fuaran-tone-critical-active-bg: var(--fuaran-root-tone-critical-active-bg, #fecaca);
+  --fuaran-tone-critical-hover-fg: var(--fuaran-root-tone-critical-hover-fg, #991b1b);
+  --fuaran-tone-critical-active-fg: var(--fuaran-root-tone-critical-active-fg, #7f1d1d);
+  --fuaran-tone-critical-focus-border: var(--fuaran-root-tone-critical-focus-border, #93c5fd);
+  --fuaran-tone-critical-hover-solid-bg: var(--fuaran-root-tone-critical-hover-solid-bg, #ad000d);
+  --fuaran-tone-critical-active-solid-bg: var(--fuaran-root-tone-critical-active-solid-bg, #9c000b);
+  --fuaran-tone-critical-disabled-bg: var(--fuaran-root-tone-critical-disabled-bg, #f3f4f6);
+  --fuaran-tone-critical-disabled-fg: var(--fuaran-root-tone-critical-disabled-fg, #6b7280);
+  --fuaran-tone-critical-disabled-border: var(--fuaran-root-tone-critical-disabled-border, #d1d5db);
+  --fuaran-tone-info-hover-bg: var(--fuaran-root-tone-info-hover-bg, #dbeafe);
+  --fuaran-tone-info-active-bg: var(--fuaran-root-tone-info-active-bg, #bfdbfe);
+  --fuaran-tone-info-hover-fg: var(--fuaran-root-tone-info-hover-fg, #1e3a8a);
+  --fuaran-tone-info-active-fg: var(--fuaran-root-tone-info-active-fg, #172554);
+  --fuaran-tone-info-focus-border: var(--fuaran-root-tone-info-focus-border, #93c5fd);
+  --fuaran-tone-info-hover-solid-bg: var(--fuaran-root-tone-info-hover-solid-bg, #1433a7);
+  --fuaran-tone-info-active-solid-bg: var(--fuaran-root-tone-info-active-solid-bg, #0d259d);
+  --fuaran-tone-info-disabled-bg: var(--fuaran-root-tone-info-disabled-bg, #f3f4f6);
+  --fuaran-tone-info-disabled-fg: var(--fuaran-root-tone-info-disabled-fg, #6b7280);
+  --fuaran-tone-info-disabled-border: var(--fuaran-root-tone-info-disabled-border, #d1d5db);
+  --fuaran-font-display: var(--fuaran-root-font-display, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  --fuaran-font-sans: var(--fuaran-root-font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  --fuaran-font-mono: var(--fuaran-root-font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  --fuaran-text-xs: var(--fuaran-root-text-xs, 12px);
+  --fuaran-text-sm: var(--fuaran-root-text-sm, 13px);
+  --fuaran-text-base: var(--fuaran-root-text-base, 14px);
+  --fuaran-text-lg: var(--fuaran-root-text-lg, 16px);
+  --fuaran-text-xl: var(--fuaran-root-text-xl, 20px);
+  --fuaran-text-2xl: var(--fuaran-root-text-2xl, 24px);
+  --fuaran-text-3xl: var(--fuaran-root-text-3xl, 28px);
+  --fuaran-font-weight-regular: var(--fuaran-root-font-weight-regular, 400);
+  --fuaran-font-weight-medium: var(--fuaran-root-font-weight-medium, 500);
+  --fuaran-font-weight-semibold: var(--fuaran-root-font-weight-semibold, 600);
+  --fuaran-font-weight-bold: var(--fuaran-root-font-weight-bold, 700);
+  --fuaran-line-height-tight: var(--fuaran-root-line-height-tight, 1.25);
+  --fuaran-line-height-normal: var(--fuaran-root-line-height-normal, 1.5);
+  --fuaran-line-height-relaxed: var(--fuaran-root-line-height-relaxed, 1.75);
+  --fuaran-space-xs: var(--fuaran-root-space-xs, 4px);
+  --fuaran-space-sm: var(--fuaran-root-space-sm, 8px);
+  --fuaran-space-md: var(--fuaran-root-space-md, 12px);
+  --fuaran-space-lg: var(--fuaran-root-space-lg, 16px);
+  --fuaran-space-xl: var(--fuaran-root-space-xl, 24px);
+  --fuaran-radius-sm: var(--fuaran-root-radius-sm, 4px);
+  --fuaran-radius-md: var(--fuaran-root-radius-md, 6px);
+  --fuaran-radius-lg: var(--fuaran-root-radius-lg, 8px);
+  --fuaran-radius-full: var(--fuaran-root-radius-full, 9999px);
+  --fuaran-border-width: var(--fuaran-root-border-width, 1px);
+  --fuaran-button-pad-y: var(--fuaran-root-button-pad-y, var(--fuaran-space-sm, 8px));
+  --fuaran-button-pad-x: var(--fuaran-root-button-pad-x, var(--fuaran-space-md, 12px));
+  --fuaran-focus-ring-width: var(--fuaran-root-focus-ring-width, 2px);
+  --fuaran-focus-ring-offset: var(--fuaran-root-focus-ring-offset, 2px);
+  --fuaran-chart-series-1: var(--fuaran-root-chart-series-1, #1a86ac);
+  --fuaran-chart-series-2: var(--fuaran-root-chart-series-2, #bf831c);
+  --fuaran-chart-series-3: var(--fuaran-root-chart-series-3, #a51574);
+  --fuaran-chart-series-4: var(--fuaran-root-chart-series-4, #21a766);
+  --fuaran-chart-series-5: var(--fuaran-root-chart-series-5, #6454e5);
+  --fuaran-chart-series-6: var(--fuaran-root-chart-series-6, #af153d);
+  --fuaran-chart-series-7: var(--fuaran-root-chart-series-7, #21a2b2);
+  --fuaran-chart-series-8: var(--fuaran-root-chart-series-8, #d3241b);
+  --fuaran-chart-positive: var(--fuaran-root-chart-positive, #21a766);
+  --fuaran-chart-negative: var(--fuaran-root-chart-negative, #d3241b);
+  --fuaran-chart-neutral: var(--fuaran-root-chart-neutral, #999999);
+  --fuaran-accent-subtle-bg: var(--fuaran-root-accent-subtle-bg, #f7f4ff);
+  --fuaran-accent-fg: var(--fuaran-root-accent-fg, #6c41a9);
+  --fuaran-accent-graphical: var(--fuaran-root-accent-graphical, #835ac3);
+  --fuaran-accent-outline-border: var(--fuaran-root-accent-outline-border, #835ac3);
+  --fuaran-accent-solid-bg: var(--fuaran-root-accent-solid-bg, #7d54bd);
+  --fuaran-accent-on-solid: var(--fuaran-root-accent-on-solid, #ffffff);
+  --fuaran-code-bg: var(--fuaran-root-code-bg, #191d24);
+  --fuaran-code-fg: var(--fuaran-root-code-fg, #dadee6);
+  --fuaran-code-keyword: var(--fuaran-root-code-keyword, #9dbdff);
+  --fuaran-code-string: var(--fuaran-root-code-string, #e7cc76);
+  --fuaran-code-number: var(--fuaran-root-code-number, #fc9d91);
+  --fuaran-code-comment: var(--fuaran-root-code-comment, #999fa9);
+  --fuaran-code-type: var(--fuaran-root-code-type, #7ddeb6);
+  --fuaran-code-punctuation: var(--fuaran-root-code-punctuation, #bca8e3);
+  --fuaran-control-height-sm: var(--fuaran-root-control-height-sm, 1.8024rem);
+  --fuaran-control-height-md: var(--fuaran-root-control-height-md, 2.2939rem);
+  --fuaran-control-height-lg: var(--fuaran-root-control-height-lg, 2.7654rem);
+  --fuaran-measure: var(--fuaran-root-measure, 54rem);
+  --fuaran-gutter: var(--fuaran-root-gutter, clamp(1rem, 3vw, 2rem));
+  --fuaran-section-auto-bg: var(--fuaran-root-section-auto-bg, transparent);
+  --fuaran-section-auto-border-width: var(--fuaran-root-section-auto-border-width, 0px);
+  --fuaran-section-auto-border-color: var(--fuaran-root-section-auto-border-color, transparent);
+  --fuaran-section-auto-rule-top: var(--fuaran-root-section-auto-rule-top, 1px solid var(--fuaran-surface-rule));
+  --fuaran-section-auto-shadow: var(--fuaran-root-section-auto-shadow, none);
+  --fuaran-section-auto-radius: var(--fuaran-root-section-auto-radius, 0px);
+  --fuaran-section-auto-padding: var(--fuaran-root-section-auto-padding, var(--fuaran-space-lg) 0 0);
+  --fuaran-aside-auto-rule-start: var(--fuaran-root-aside-auto-rule-start, 1px solid var(--fuaran-surface-rule));
 }
 
 /* A box on a Region surface: the surface class sits on the node's wrapper, which

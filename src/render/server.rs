@@ -109,6 +109,101 @@ struct Ctx<'a> {
     skeleton_rows: std::cell::Cell<i64>,
     /// Phase 2804 — whether a lowered chart offers its data table.
     chart_table: ChartTablePolicy,
+    /// Phase 3343 — active merged lexical `Box.themeScope` declarations along this walk.
+    theme_scope: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+}
+
+static DEFAULT_ROOT_THEME_VARS: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+    std::sync::OnceLock::new();
+
+fn default_root_theme_vars() -> &'static std::collections::BTreeMap<String, String> {
+    DEFAULT_ROOT_THEME_VARS.get_or_init(|| {
+        let css = include_str!("../../css/fuaran.css");
+        let mut map = std::collections::BTreeMap::new();
+        let Some(start_root) = css.find("\n:root {") else {
+            return map;
+        };
+        let body_start = &css[start_root + "\n:root {".len()..];
+        let Some(close_brace) = body_start.find("\n}") else {
+            return map;
+        };
+        let body = &body_start[..close_brace];
+        // Strip /* ... */ comments before splitting declarations on ';'.
+        let mut stripped = String::with_capacity(body.len());
+        let mut rest = body;
+        while let Some(c_start) = rest.find("/*") {
+            stripped.push_str(&rest[..c_start]);
+            if let Some(c_end) = rest[c_start + 2..].find("*/") {
+                rest = &rest[c_start + 2 + c_end + 2..];
+            } else {
+                rest = "";
+                break;
+            }
+        }
+        stripped.push_str(rest);
+        for decl in stripped.split(';') {
+            let trimmed = decl.trim();
+            if let Some(colon) = trimmed.find(':') {
+                let name = trimmed[..colon].trim();
+                let value = trimmed[colon + 1..].trim();
+                if name.starts_with("--fuaran-") && !value.is_empty() {
+                    map.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+        map
+    })
+}
+
+fn root_anchor_var_name(name: &str) -> String {
+    if let Some(suffix) = name.strip_prefix("--fuaran-") {
+        format!("--fuaran-root-{suffix}")
+    } else {
+        name.to_string()
+    }
+}
+
+fn merge_theme_scope_from_style(
+    outer: &std::collections::BTreeMap<String, String>,
+    theme_style: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut merged = outer.clone();
+    for part in theme_style.split(';') {
+        if let Some(colon) = part.find(':') {
+            let k = &part[..colon];
+            let v = &part[colon + 1..];
+            if !k.is_empty() {
+                merged.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    merged
+}
+
+fn format_theme_scope_style(scope: &std::collections::BTreeMap<String, String>) -> String {
+    if scope.is_empty() {
+        return String::new();
+    }
+    scope
+        .iter()
+        .map(|(k, v)| format!("{k}:{v}"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn format_mount_reanchor_style(scope: &std::collections::BTreeMap<String, String>) -> String {
+    if scope.is_empty() {
+        return String::new();
+    }
+    let defaults = default_root_theme_vars();
+    scope
+        .keys()
+        .map(|k| match defaults.get(k) {
+            Some(def_val) => format!("{k}:var({}, {def_val})", root_anchor_var_name(k)),
+            None => format!("{k}:initial"),
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 // ─── Fragment collection + namespacing ───────────────────────────────────────
@@ -2137,17 +2232,24 @@ fn render_kind_leaf(ctx: &Ctx<'_>, node: &Node, semantic_attrs: &[Attr]) -> Stri
             ],
             &format!("[fuaran:custom {}.{}]", spec.module_id, spec.component_id),
         ),
-        NodeKind::Mount(spec) => text_el(
-            "div",
-            &[
+        NodeKind::Mount(spec) => {
+            let mut attrs: Vec<Attr> = vec![
                 ("class", s("fuaran-mount-placeholder")),
                 ("data-fuaran-mount-scope", s(spec.scope_id.clone())),
-            ],
-            &format!(
-                "[fuaran:mount '{}' — guest loader not attached]",
-                spec.scope_id
-            ),
-        ),
+            ];
+            let reanchor = format_mount_reanchor_style(&ctx.theme_scope.borrow());
+            if !reanchor.is_empty() {
+                attrs.push(("style", s(reanchor)));
+            }
+            text_el(
+                "div",
+                &attrs,
+                &format!(
+                    "[fuaran:mount '{}' — guest loader not attached]",
+                    spec.scope_id
+                ),
+            )
+        }
     }
 }
 
@@ -2269,6 +2371,12 @@ fn render_box_into(ctx: &Ctx<'_>, spec: &BoxSpec, out: &mut String) {
         }
     };
     let (theme_style, theme_refused) = sanitize_theme_scope(spec.theme_scope.as_deref());
+    let prev_scope = if !theme_style.is_empty() {
+        let next = merge_theme_scope_from_style(&ctx.theme_scope.borrow(), &theme_style);
+        Some(ctx.theme_scope.replace(next))
+    } else {
+        None
+    };
     let key_bindings_str = (!spec.key_bindings.is_empty()).then(|| {
         spec.key_bindings
             .iter()
@@ -2305,6 +2413,9 @@ fn render_box_into(ctx: &Ctx<'_>, spec: &BoxSpec, out: &mut String) {
         render_children_into(ctx, &spec.children, out);
         push_close_tag(out, "div");
         push_close_tag(out, role_tag);
+        if let Some(prev) = prev_scope {
+            ctx.theme_scope.replace(prev);
+        }
         return;
     }
     let combined_style = match (theme_style.is_empty(), inline_style) {
@@ -2328,6 +2439,9 @@ fn render_box_into(ctx: &Ctx<'_>, spec: &BoxSpec, out: &mut String) {
     push_open_tag(out, role_tag, &attrs);
     render_children_into(ctx, &spec.children, out);
     push_close_tag(out, role_tag);
+    if let Some(prev) = prev_scope {
+        ctx.theme_scope.replace(prev);
+    }
 }
 
 fn render_disclosure_into(ctx: &Ctx<'_>, spec: &DisclosureSpec, out: &mut String) {
@@ -2385,6 +2499,10 @@ fn render_modal_into(ctx: &Ctx<'_>, spec: &ModalSpec, out: &mut String) {
         && popover
     {
         outer_attrs.push(("data-fuaran-popover-anchor", s(anchor.clone())));
+    }
+    let overlay_theme_style = format_theme_scope_style(&ctx.theme_scope.borrow());
+    if !overlay_theme_style.is_empty() {
+        outer_attrs.push(("style", s(overlay_theme_style)));
     }
     let mut surface_attrs: Vec<Attr> = vec![("class", s(surface_class)), ("role", s("dialog"))];
     if !popover {
@@ -5930,6 +6048,7 @@ fn render_preseeded_with_chart_table(
         expanded_nodes: std::cell::Cell::new(0),
         skeleton_rows: std::cell::Cell::new(0),
         chart_table,
+        theme_scope: std::cell::RefCell::new(std::collections::BTreeMap::new()),
     };
     let mut out = String::with_capacity(4096);
     render_node_into(&ctx, tree, &mut out);
@@ -6061,6 +6180,7 @@ pub fn render_with_islands_with_egress(
         expanded_nodes: std::cell::Cell::new(0),
         skeleton_rows: std::cell::Cell::new(0),
         chart_table: ChartTablePolicy::default(),
+        theme_scope: std::cell::RefCell::new(std::collections::BTreeMap::new()),
     };
     let mut out = String::with_capacity(4096);
     render_node_into(&ctx, tree, &mut out);
